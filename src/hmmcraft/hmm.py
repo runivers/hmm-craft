@@ -435,7 +435,9 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             observations of each state.  With "spherical" or "diag", a number
             or an array of a shape ``means_prior`` accepts; with "full" or
             "tied", a number only.  The default, 0, puts no prior on the
-            means.
+            means: a state that gets no posterior mass in an iteration of
+            :meth:`fit` that updates the means then keeps its mean and, when
+            the covariances are updated too, its own covariance.
 
         covars_prior : float or array, optional
             Parameters of the prior distribution for the covariance matrix
@@ -721,15 +723,36 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         # Based on Huang, Acero, Hon, "Spoken Language Processing",
         # p. 443 - 445
         denom = stats["post"][:, None]
+        kept = None
         if "m" in self.params:
-            self.means_ = (means_weight * means_prior + stats["obs"]) / (
-                means_weight + denom
-            )
+            m_n = means_weight * means_prior + stats["obs"]
+            m_d = means_weight + denom
+            # 0 / 0: no prior weight and no posterior mass. Comparisons set no
+            # floating-point flag.
+            zero_by_zero = (m_n == 0) & (m_d == 0)
+            if zero_by_zero.any():
+                # hmmlearn 0.3.3 divided here and the state's mean became
+                # NaN. The state keeps its mean; the other entries are the
+                # same division.
+                kept = zero_by_zero
+                means = m_n.copy()
+                means[kept] = np.asarray(self.means_)[kept]
+                np.divide(m_n, m_d, out=means, where=~kept)
+                self.means_ = means
+            else:
+                self.means_ = m_n / m_d
 
         if "c" in self.params:
             covars_prior = self.covars_prior
             covars_weight = self.covars_weight
             meandiff = self.means_ - means_prior
+            # A state whose mean was kept keeps its covariance: the update
+            # would read a mean no sample supports. Read before the lines
+            # below replace it; for "spherical", the one variance per state
+            # that covars_ reports.
+            previous = self._covars_
+            if kept is not None and self.covariance_type == "spherical":
+                previous = np.asarray(self.covars_)[:, 0, 0]
 
             if self.covariance_type in ("spherical", "diag"):
                 c_n = (
@@ -744,6 +767,12 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
                     # One variance per state, shape (n_components,), as
                     # documented for ``covars_``.
                     self._covars_ = self._covars_.mean(1)
+                    if kept is not None:
+                        np.copyto(
+                            self._covars_, previous, where=kept.any(axis=1)
+                        )
+                elif kept is not None:
+                    np.copyto(self._covars_, previous, where=kept)
             elif self.covariance_type in ("tied", "full"):
                 c_n = np.empty(
                     (self.n_components, self.n_features, self.n_features)
@@ -763,10 +792,23 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
                     self._covars_ = (covars_prior + c_n.sum(axis=0)) / (
                         cvweight + stats["post"].sum()
                     )
-                elif self.covariance_type == "full":
+                elif kept is None:
                     self._covars_ = (covars_prior + c_n) / (
                         cvweight + stats["post"][:, None, None]
                     )
+                else:
+                    # The kept states' division is not performed: with the
+                    # kept mean it would divide covars_prior by zero.
+                    c_n = covars_prior + c_n
+                    c_d = cvweight + stats["post"][:, None, None]
+                    covars = np.array(previous, dtype=np.result_type(c_n, c_d))
+                    np.divide(
+                        c_n,
+                        c_d,
+                        out=covars,
+                        where=~kept.any(axis=1)[:, None, None],
+                    )
+                    self._covars_ = covars
 
             # A state that captures exactly repeated values would otherwise
             # shrink its variance towards zero.

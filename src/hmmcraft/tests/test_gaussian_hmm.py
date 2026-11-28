@@ -1,10 +1,74 @@
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 from sklearn.utils import check_random_state
 
 from .. import hmm
 from . import assert_log_likelihood_increasing, make_covar_matrix, normalized
+
+
+class _MStepAsWritten(hmm.GaussianHMM):
+    """
+    The M-step with every division taken as written, whatever the mass of a
+    state: the reference for fits in which every state has mass, and for
+    the results a state without mass gets where its mean is not 0 / 0.
+    """
+
+    def _do_mstep(self, stats):
+        super(hmm.GaussianHMM, self)._do_mstep(stats)
+        means_prior = self.means_prior
+        means_weight = self.means_weight
+        denom = stats["post"][:, None]
+        if "m" in self.params:
+            self.means_ = (means_weight * means_prior + stats["obs"]) / (
+                means_weight + denom
+            )
+        if "c" in self.params:
+            covars_prior = self.covars_prior
+            covars_weight = self.covars_weight
+            meandiff = self.means_ - means_prior
+            if self.covariance_type in ("spherical", "diag"):
+                c_n = (
+                    means_weight * meandiff**2
+                    + stats["obs**2"]
+                    - 2 * self.means_ * stats["obs"]
+                    + self.means_**2 * denom
+                )
+                c_d = max(covars_weight - 1, 0) + denom
+                self._covars_ = (covars_prior + c_n) / np.maximum(c_d, 1e-5)
+                if self.covariance_type == "spherical":
+                    self._covars_ = self._covars_.mean(1)
+            else:
+                c_n = np.empty(
+                    (self.n_components, self.n_features, self.n_features)
+                )
+                for c in range(self.n_components):
+                    obsmean = np.outer(stats["obs"][c], self.means_[c])
+                    c_n[c] = (
+                        means_weight * np.outer(meandiff[c], meandiff[c])
+                        + stats["obs*obs.T"][c]
+                        - obsmean
+                        - obsmean.T
+                        + np.outer(self.means_[c], self.means_[c])
+                        * stats["post"][c]
+                    )
+                cvweight = max(covars_weight - self.n_features, 0)
+                if self.covariance_type == "tied":
+                    self._covars_ = (covars_prior + c_n.sum(axis=0)) / (
+                        cvweight + stats["post"].sum()
+                    )
+                else:
+                    self._covars_ = (covars_prior + c_n) / (
+                        cvweight + stats["post"][:, None, None]
+                    )
+
+
+def _same_bytes(a, b):
+    """Assert that two arrays have the same dtype, shape and bytes."""
+    a, b = np.asarray(a), np.asarray(b)
+    assert a.dtype == b.dtype
+    assert a.shape == b.shape
+    assert a.tobytes() == b.tobytes()
 
 
 class GaussianHMMTestMixin:
@@ -512,6 +576,167 @@ class GaussianHMMTestMixin:
             10,
         )
 
+    def _model(self, cls, implementation, **kw):
+        """A model of this covariance type whose start is set by hand."""
+        covariance_type = self.covariance_type
+        assert covariance_type is not None, "set by the subclass"
+        return cls(
+            self.n_components,
+            covariance_type,
+            implementation=implementation,
+            init_params="",
+            **kw,
+        )
+
+    def _first_state_only(self, implementation, cls=hmm.GaussianHMM, **kw):
+        """
+        A model that starts in its first state and never leaves it: the
+        other two states get no posterior mass, whatever the data.
+        """
+        h = self._model(cls, implementation, **kw)
+        h.startprob_ = np.array([1.0, 0.0, 0.0])
+        h.transmat_ = np.eye(3)
+        h.means_ = self.means.astype(float)
+        h.covars_ = self.covars
+        return h
+
+    def _around_first_state(self):
+        lengths = [10] * 10
+        X = self.means[0] + self.prng.randn(sum(lengths), self.n_features)
+        return X, lengths
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    @pytest.mark.parametrize("params", ["stmc", "mc"])
+    def test_state_without_mass_keeps_its_mean_and_covariance(
+        self, implementation, params
+    ):
+        """
+        After one iteration, a state with no posterior mass has the mean and
+        the covariance it started with, to the bit, and the state with mass
+        has what the M-step as written gives. A tied model keeps the two
+        means and estimates its covariance from the state with mass. The
+        fits run under ``np.errstate(all="ignore")``, so the test reads the
+        values and not a floating-point warning.
+        """
+        X, lengths = self._around_first_state()
+        h = self._first_state_only(implementation, n_iter=1, params=params)
+        ref = self._first_state_only(
+            implementation, _MStepAsWritten, n_iter=1, params=params
+        )
+        start_means = np.asarray(h.means_).copy()
+        start_covars = h._covars_.copy()
+        with np.errstate(all="ignore"):
+            h.fit(X, lengths)
+            ref.fit(X, lengths)
+        means, ref_means = np.asarray(h.means_), np.asarray(ref.means_)
+        _same_bytes(means[1:], start_means[1:])
+        _same_bytes(means[0], ref_means[0])
+        _same_bytes(h.startprob_, ref.startprob_)
+        _same_bytes(h.transmat_, ref.transmat_)
+        if self.covariance_type == "tied":
+            centred = X - X.mean(axis=0)
+            assert_allclose(
+                h._covars_,
+                (h.covars_prior + centred.T @ centred) / len(X),
+                rtol=1e-9,
+            )
+        else:
+            _same_bytes(h._covars_[1:], start_covars[1:])
+            _same_bytes(h._covars_[0], ref._covars_[0])
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_state_without_mass_sets_no_floating_point_flag(
+        self, implementation
+    ):
+        """
+        Under ``np.errstate(all="raise")`` a fit in which two states get no
+        posterior mass returns, with every parameter finite and the two
+        states' means as they started.
+        """
+        X, lengths = self._around_first_state()
+        h = self._first_state_only(implementation, params="mc")
+        start_means = np.asarray(h.means_).copy()
+        with np.errstate(all="raise"):
+            h.fit(X, lengths)
+        means = np.asarray(h.means_)
+        _same_bytes(means[1:], start_means[1:])
+        for value in (means, h._covars_, list(h.monitor_.history)):
+            assert np.isfinite(value).all()
+        assert np.isfinite(h.score(X, lengths))
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    @pytest.mark.parametrize("params", ["stmc", "stm", "stc"])
+    @pytest.mark.parametrize(
+        "priors", [False, True], ids=["default", "priors"]
+    )
+    def test_fit_with_mass_in_every_state_is_the_m_step_as_written(
+        self, implementation, params, priors
+    ):
+        """
+        When every state has posterior mass, the fitted arrays and the
+        history equal, to the bit, those of the M-step with every division
+        taken as written. The priors are those of ``test_fit_with_priors``.
+        """
+        kw = {}
+        if priors:
+            extra = self.n_features * (
+                self.covariance_type in ("full", "tied")
+            )
+            kw = {
+                "means_prior": self.means,
+                "means_weight": 2.0,
+                "covars_prior": self.covars,
+                "covars_weight": 2.0 + extra,
+            }
+            if self.covariance_type == "spherical":
+                kw["covars_prior"] = np.asarray(self.covars)[:, None]
+        lengths = [10] * 6
+        states = np.repeat(np.arange(3), 20)
+        X = self.means[states] + self.prng.randn(60, self.n_features)
+        fitted = []
+        for cls in (hmm.GaussianHMM, _MStepAsWritten):
+            h = self._model(
+                cls,
+                implementation,
+                params=params,
+                n_iter=5,
+                tol=-np.inf,
+                **kw,
+            )
+            h.startprob_ = self.startprob
+            h.transmat_ = self.transmat
+            h.means_ = self.means.astype(float)
+            h.covars_ = self.covars
+            fitted.append(h.fit(X, lengths))
+        h, ref = fitted
+        assert h.monitor_.iter == 5
+        assert np.isfinite(h.means_).all()
+        for name in ("means_", "_covars_", "startprob_", "transmat_"):
+            _same_bytes(getattr(h, name), getattr(ref, name))
+        _same_bytes(list(h.monitor_.history), list(ref.monitor_.history))
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_state_without_mass_takes_a_weighted_prior_mean(
+        self, implementation
+    ):
+        """
+        With a ``means_weight`` above zero a state with no posterior mass
+        takes ``means_prior``, as the M-step as written gives it.
+        """
+        X, lengths = self._around_first_state()
+        kw = {
+            "n_iter": 1,
+            "params": "stm",
+            "means_prior": self.means[::-1],
+            "means_weight": 2.0,
+        }
+        h = self._first_state_only(implementation, **kw)
+        ref = self._first_state_only(implementation, _MStepAsWritten, **kw)
+        h.fit(X, lengths)
+        ref.fit(X, lengths)
+        _same_bytes(h.means_, ref.means_)
+        assert_array_equal(np.asarray(h.means_)[1:], self.means[::-1][1:])
+
 
 class TestGaussianHMMWithSphericalCovars(GaussianHMMTestMixin):
     covariance_type = "spherical"
@@ -572,9 +797,47 @@ class TestGaussianHMMWithSphericalCovars(GaussianHMMTestMixin):
         ):
             assert np.isfinite(value).all()
 
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_state_without_mass_keeps_the_variance_of_the_data_start(
+        self, implementation
+    ):
+        """
+        The covariance start stores one value per state and feature; a state
+        with no posterior mass keeps that value as its one variance.
+        """
+        X, lengths = self._around_first_state()
+        h = hmm.GaussianHMM(
+            3,
+            "spherical",
+            implementation=implementation,
+            init_params="c",
+            n_iter=1,
+        )
+        h.startprob_ = np.array([1.0, 0.0, 0.0])
+        h.transmat_ = np.eye(3)
+        h.means_ = self.means.astype(float)
+        with np.errstate(all="ignore"):
+            h.fit(X, lengths)
+        start = (np.cov(X.T) + h.min_covar * np.eye(3)).mean()
+        assert h._covars_.shape == (3,)
+        assert_array_equal(h._covars_[1:], [start, start])
+
 
 class TestGaussianHMMWithDiagonalCovars(GaussianHMMTestMixin):
     covariance_type = "diag"
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_covars_floor_applies_to_a_kept_variance(self, implementation):
+        """
+        ``covars_floor`` raises the variances a state with no posterior mass
+        keeps, as it raises the updated ones.
+        """
+        X, lengths = self._around_first_state()
+        h = self._first_state_only(implementation, n_iter=1, covars_floor=0.5)
+        assert (h._covars_ < 0.5).all()
+        with np.errstate(all="ignore"):
+            h.fit(X, lengths)
+        assert_array_equal(h._covars_[1:], np.full((2, 3), 0.5))
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_covar_is_writeable(self, implementation):
@@ -706,6 +969,107 @@ def test_covariance_only_fit_is_the_weighted_covariance(
     assert_allclose(
         fitted, np.broadcast_to(expected, fitted.shape), rtol=1e-10
     )
+
+
+def _first_state_start(covariance_type):
+    """
+    Means and covariances for three states and three features, and 100
+    samples around the first state's mean.
+    """
+    prng = np.random.RandomState(10)
+    means = prng.randint(-20, 20, (3, 3)).astype(float)
+    covars = np.asarray(
+        make_covar_matrix(covariance_type, 3, 3, random_state=prng)
+    )
+    X = means[0] + prng.randn(100, 3)
+    return means, covars, X
+
+
+def _first_state_only_fits(covariance_type, implementation, start, **kw):
+    """
+    One iteration of a model that starts in its first state and never
+    leaves it, by the package and by the M-step as written.
+    """
+    means, covars, X = start
+    fitted = []
+    for cls in (hmm.GaussianHMM, _MStepAsWritten):
+        h = cls(
+            3,
+            covariance_type,
+            implementation=implementation,
+            init_params="",
+            n_iter=1,
+            **kw,
+        )
+        h.startprob_ = np.array([1.0, 0.0, 0.0])
+        h.transmat_ = np.eye(3)
+        h.means_ = means
+        h.covars_ = covars
+        fitted.append(h.fit(X, [10] * 10))
+    return fitted
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+@pytest.mark.parametrize("covariance_type", ["spherical", "diag"])
+def test_mean_entries_without_weight_keep_their_value(
+    covariance_type, implementation
+):
+    """
+    ``means_weight`` given per feature, zero for the second: in a state
+    with no posterior mass the second mean keeps its value and the others
+    take ``means_prior``. A diag model keeps the second variance of that
+    state and gives the others what the M-step as written gives; a
+    spherical model keeps the state's one variance. The fits run under
+    ``np.errstate(all="ignore")``.
+    """
+    start = _first_state_start(covariance_type)
+    means, covars, _ = start
+    prior = means[::-1]
+    with np.errstate(all="ignore"):
+        h, ref = _first_state_only_fits(
+            covariance_type,
+            implementation,
+            start,
+            means_prior=prior,
+            means_weight=np.array([2.0, 0.0, 2.0]),
+        )
+    fitted_means = np.asarray(h.means_)
+    assert_array_equal(fitted_means[1:, 1], means[1:, 1])
+    assert_array_equal(fitted_means[1:, [0, 2]], prior[1:, [0, 2]])
+    _same_bytes(fitted_means[0], np.asarray(ref.means_)[0])
+    if covariance_type == "diag":
+        assert_array_equal(h._covars_[1:, 1], covars[1:, 1])
+        _same_bytes(h._covars_[:, [0, 2]], ref._covars_[:, [0, 2]])
+    else:
+        assert_array_equal(h._covars_[1:], covars[1:])
+    _same_bytes(h._covars_[0], ref._covars_[0])
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+@pytest.mark.parametrize("covariance_type", ["spherical", "diag", "tied"])
+def test_covariance_only_fit_leaves_a_state_without_mass_to_the_update(
+    covariance_type, implementation
+):
+    """
+    With ``"c"`` and not ``"m"`` in ``params`` no mean is divided: the
+    covariance of a state with no posterior mass is what the M-step as
+    written gives, a finite value for these covariance types, and for
+    "spherical" and "diag" ``covars_prior`` over the floor of the
+    denominator, 1e-5.
+    """
+    start = _first_state_start(covariance_type)
+    means = start[0]
+    h, ref = _first_state_only_fits(
+        covariance_type, implementation, start, params="stc"
+    )
+    assert np.isfinite(h._covars_).all()
+    _same_bytes(h._covars_, ref._covars_)
+    _same_bytes(h.means_, means)
+    if covariance_type != "tied":
+        expected = h.covars_prior / 1e-5
+        assert_array_equal(
+            h._covars_[1:], np.broadcast_to(expected, h._covars_[1:].shape)
+        )
 
 
 def test_means_give_n_features_on_every_check():
