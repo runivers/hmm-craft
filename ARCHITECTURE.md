@@ -410,12 +410,13 @@ The fork changes fits in two steps.
 
 **Step 1** is the fork as first published: hmmlearn 0.3.3 under a new name,
 with newer minimum versions, wheels, CI, and the changes listed in
-`DIFFERENCES.md`. Three of them change a fit with every option at its
+`DIFFERENCES.md`. Four of them change a fit with every option at its
 default. One replaces a result that hmmlearn 0.3.3 computed wrongly or failed
-to compute (the Gaussian fit of covariances without means). Another keeps the
-mean and covariance of a `GaussianHMM` state that gets no posterior mass,
-where hmmlearn 0.3.3 divided zero by zero and the fit ended with NaN
-parameters or raised. The third makes
+to compute (the Gaussian fit of covariances without means). Two keep
+parameters where hmmlearn 0.3.3 divided zero by zero and the fit ended with
+NaN parameters or raised: the mean and covariance of a `GaussianHMM` state
+that gets no posterior mass, and the covariance of a `GMMHMM` mixture
+component that gets none. The fourth makes
 repeatable a result that hmmlearn 0.3.3 left to memory placement on CPUs
 with AVX-512 and numpy before 2.0.2: the log-determinant of the `full` and
 `tied` log-densities is taken in place on a contiguous copy, which, as read

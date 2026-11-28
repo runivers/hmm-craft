@@ -1,3 +1,4 @@
+import copy
 import itertools
 import logging
 import warnings
@@ -70,7 +71,164 @@ def prep_params(
     return covs, means, startprob, transmat, weights
 
 
+class _MStepAsWritten(GMMHMM):
+    """
+    The M-step with every division taken as written, whatever the mass of a
+    component: the reference for fits in which every component has mass,
+    and for the results a component without mass gets where its covariance
+    update is not 0 / 0.
+    """
+
+    def _do_mstep(self, stats):
+        super(GMMHMM, self)._do_mstep(stats)
+        nf = self.n_features
+        nm = self.n_mix
+        # The priors as fit stores them: arrays of the shapes of
+        # _prior_shapes.
+        prior = {
+            name: np.asarray(getattr(self, name))
+            for name, _ in self._prior_shapes(nf)
+        }
+        lambdas, mus = prior["means_weight"], prior["means_prior"]
+
+        if "w" in self.params:
+            alphas_minus_one = prior["weights_prior"] - 1
+            w_n = stats["post_mix_sum"] + alphas_minus_one
+            w_d = (stats["post_sum"] + alphas_minus_one.sum(axis=1))[:, None]
+            self.weights_ = w_n / w_d
+
+        if "m" in self.params:
+            m_n = stats["m_n"]
+            m_d = stats["post_mix_sum"] + lambdas
+            m_d[(self.weights_ == 0) & (m_n == 0).all(axis=-1)] = 1
+            self.means_ = m_n / m_d[:, :, None]
+
+        if "c" in self.params:
+            centered_means = self.means_ - mus
+
+            def outer_f(x):  # Outer product over features.
+                return x[..., :, None] * x[..., None, :]
+
+            if self.covariance_type == "full":
+                centered_means_dots = outer_f(centered_means)
+
+                psis_t = np.transpose(prior["covars_prior"], axes=(0, 1, 3, 2))
+                nus = prior["covars_weight"]
+
+                c_n = psis_t + lambdas[:, :, None, None] * centered_means_dots
+                c_n += stats["c_n"]
+                c_d = (stats["post_mix_sum"] + 1 + nus + nf + 1)[
+                    :, :, None, None
+                ]
+
+            elif self.covariance_type == "diag":
+                alphas = prior["covars_prior"]
+                betas = prior["covars_weight"]
+                centered_means2 = centered_means**2
+
+                c_n = lambdas[:, :, None] * centered_means2 + 2 * betas
+                c_n += stats["c_n"]
+                c_d = stats["post_mix_sum"][:, :, None] + 1 + 2 * (alphas + 1)
+
+            elif self.covariance_type == "spherical":
+                centered_means_norm2 = np.einsum(
+                    "...i,...i", centered_means, centered_means
+                )
+
+                alphas = prior["covars_prior"]
+                betas = prior["covars_weight"]
+
+                c_n = lambdas * centered_means_norm2 + 2 * betas
+                c_n += stats["c_n"]
+                c_d = nf * (stats["post_mix_sum"] + 1) + 2 * (alphas + 1)
+
+            else:
+                centered_means_dots = outer_f(centered_means)
+
+                psis_t = np.transpose(prior["covars_prior"], axes=(0, 2, 1))
+                nus = prior["covars_weight"]
+
+                c_n = (
+                    np.einsum("ij,ijkl->ikl", lambdas, centered_means_dots)
+                    + psis_t
+                )
+                c_n += stats["c_n"]
+                c_d = (stats["post_sum"] + nm + nus + nf + 1)[:, None, None]
+
+            self.covars_ = c_n / c_d
+
+
+FITTED = ("weights_", "means_", "covars_", "startprob_", "transmat_")
+
+
+def _same_bytes(a, b):
+    """Assert that two arrays have the same dtype, shape and bytes."""
+    a, b = np.asarray(a), np.asarray(b)
+    assert a.dtype == b.dtype
+    assert a.shape == b.shape
+    assert a.tobytes() == b.tobytes()
+
+
+def _started(cls, covariance_type, implementation, **kw):
+    """
+    A model of three states and two mixtures whose start is set by hand
+    (the values of ``GMMHMMTestMixin.new_hmm``; two features unless
+    ``n_features`` is given), and 60 samples drawn from it in six sequences.
+    """
+    n_features = kw.pop("n_features", 2)
+    prng = np.random.RandomState(14)
+    covars, means, startprob, transmat, weights = prep_params(
+        3, 2, n_features, covariance_type, 10, 15, prng
+    )
+    h = cls(
+        n_components=3,
+        n_mix=2,
+        covariance_type=covariance_type,
+        implementation=implementation,
+        init_params="",
+        **kw,
+    )
+    h.startprob_ = startprob
+    h.transmat_ = transmat
+    h.weights_ = weights
+    h.means_ = means
+    h.covars_ = covars
+    lengths = [10] * 6
+    X, _ = h.sample(sum(lengths), random_state=prng)
+    return h, X, lengths
+
+
+def _pair(covariance_type, implementation, **kw):
+    """The model and its reference with the M-step as written."""
+    h, X, lengths = _started(GMMHMM, covariance_type, implementation, **kw)
+    ref, _, _ = _started(
+        _MStepAsWritten, covariance_type, implementation, **kw
+    )
+    return h, ref, X, lengths
+
+
+def _no_weight_on_second_component(*models):
+    """
+    The second mixture component of the first state gets a weight of exactly
+    zero, so no posterior mass, whatever the data.
+    """
+    for h in models:
+        weights = np.array(h.weights_)
+        weights[0] = [1.0, 0.0]
+        h.weights_ = weights
+
+
+def _first_state_unreachable(*models):
+    """No path enters the first state: it gets no posterior mass."""
+    for h in models:
+        h.startprob_ = np.array([0.0, 1.0, 0.0])
+        h.transmat_ = np.array(
+            [[0.0, 0.5, 0.5], [0.0, 0.5, 0.5], [0.0, 0.5, 0.5]]
+        )
+
+
 class GMMHMMTestMixin:
+    covariance_type: str  # set by subclasses
     n_components = 3
     n_mix = 2
     n_features = 2
@@ -298,6 +456,183 @@ class GMMHMMTestMixin:
         # AIC / BIC pick the right model occasionally
         # assert ns[np.argmin(aic)] == self.n_components
         # assert ns[np.argmin(bic)] == self.n_components
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    @pytest.mark.parametrize("params", ["stmcw", "mc", "c"])
+    def test_component_without_mass_keeps_its_covariance(
+        self, implementation, params
+    ):
+        """
+        After one iteration, a mixture component with no posterior mass has
+        the covariance it started with, to the bit, and every other value
+        is what the M-step as written gives: the other covariances, the
+        weights, and the means, where the component's is 0 when the means
+        are updated. A tied model has no covariance per component: its
+        arrays are those of the M-step as written, all finite. The fits run
+        under ``np.errstate(all="ignore")``, so the test reads the values
+        and not a floating-point warning.
+        """
+        h, ref, X, lengths = _pair(
+            self.covariance_type, implementation, n_iter=1, params=params
+        )
+        _no_weight_on_second_component(h, ref)
+        start = np.array(h.covars_)
+        with np.errstate(all="ignore"):
+            h.fit(X, lengths)
+            ref.fit(X, lengths)
+        for name in ("weights_", "means_", "startprob_", "transmat_"):
+            _same_bytes(getattr(h, name), getattr(ref, name))
+            assert np.isfinite(getattr(h, name)).all()
+        covars, ref_covars = np.array(h.covars_), np.array(ref.covars_)
+        assert np.isfinite(covars).all()
+        if self.covariance_type == "tied":
+            _same_bytes(covars, ref_covars)
+        else:
+            _same_bytes(covars[0, 1], start[0, 1])
+            others = np.ones(covars.shape[:2], dtype=bool)
+            others[0, 1] = False
+            _same_bytes(covars[others], ref_covars[others])
+        if "m" in params:
+            assert (np.asarray(h.means_)[0, 1] == 0).all()
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_component_without_mass_reports_no_invalid_value(
+        self, implementation
+    ):
+        """
+        Under ``np.errstate(invalid="raise")`` a fit in which a component
+        gets no posterior mass returns, with every parameter and the
+        history finite, and the model scores. The zero weight's logarithm
+        reports a division by zero at every E-step, so that report is
+        ignored here.
+        """
+        h, X, lengths = _started(GMMHMM, self.covariance_type, implementation)
+        _no_weight_on_second_component(h)
+        with np.errstate(invalid="raise", divide="ignore"):
+            h.fit(X, lengths)
+            for name in FITTED:
+                assert np.isfinite(getattr(h, name)).all()
+            assert np.isfinite(list(h.monitor_.history)).all()
+            assert np.isfinite(h.score(X, lengths))
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    @pytest.mark.parametrize("params", ["stmcw", "mc", "c"])
+    @pytest.mark.parametrize(
+        "priors", [False, True], ids=["default", "priors"]
+    )
+    def test_fit_with_mass_in_every_component_is_the_m_step_as_written(
+        self, implementation, params, priors
+    ):
+        """
+        When every component has posterior mass, the fitted arrays and the
+        history equal, to the bit, those of the M-step with every division
+        taken as written. The priors are the numbers of
+        ``test_gmm_hmm_prior_shapes``.
+        """
+        kw = {}
+        if priors:
+            kw = {
+                "weights_prior": 2.0,
+                "means_prior": 1.0,
+                "means_weight": 2.0,
+                "covars_prior": 1.0,
+                "covars_weight": 2.0,
+            }
+        h, ref, X, lengths = _pair(
+            self.covariance_type,
+            implementation,
+            n_iter=5,
+            tol=-np.inf,
+            params=params,
+            **kw,
+        )
+        h.fit(X, lengths)
+        ref.fit(X, lengths)
+        assert h.monitor_.iter == 5
+        for name in FITTED:
+            assert np.isfinite(getattr(h, name)).all()
+            _same_bytes(getattr(h, name), getattr(ref, name))
+        _same_bytes(list(h.monitor_.history), list(ref.monitor_.history))
+
+    def _m_steps_with_component_mass(self, mass):
+        """
+        The model and its reference after one M-step on the statistics of
+        an E-step in which the share of the second component of the first
+        state is scaled down to ``mass``.
+        """
+        h, ref, X, lengths = _pair(self.covariance_type, "log", n_iter=0)
+        h.fit(X, lengths)
+        ref.fit(X, lengths)
+        stats, _ = h._do_estep(X, lengths)
+        factor = mass / stats["post_mix_sum"][0, 1]
+        stats["post_sum"][0] -= stats["post_mix_sum"][0, 1] * (1 - factor)
+        stats["post_mix_sum"][0, 1] *= factor
+        stats["m_n"][0, 1] *= factor
+        if self.covariance_type != "tied":
+            stats["c_n"][0, 1] *= factor
+        h._do_mstep(copy.deepcopy(stats))
+        ref._do_mstep(copy.deepcopy(stats))
+        return h, ref
+
+    @pytest.mark.parametrize("mass", [1e-10, 1e-3])
+    def test_component_with_a_small_mass_gets_the_m_step_as_written(
+        self, mass
+    ):
+        """
+        A component whose posterior mass is small but not zero is updated
+        by the division as written: every array of the M-step equals the
+        reference's, to the bit, and is finite.
+        """
+        h, ref = self._m_steps_with_component_mass(mass)
+        for name in FITTED:
+            assert np.isfinite(getattr(h, name)).all()
+            _same_bytes(getattr(h, name), getattr(ref, name))
+
+    def test_component_whose_mass_one_absorbs_is_left_to_the_division(self):
+        """
+        A component whose posterior mass is above zero but so small that
+        adding 1 to it gives 1 has, with the default priors, a zero
+        denominator under a numerator that is not zero ("spherical" with as
+        many features as mixtures, "diag", "full"). That is not 0 / 0:
+        every array of the M-step equals the reference's, to the bit, the
+        component's infinite covariance included. A tied model divides by
+        its state's mass and stays finite. The M-steps run under
+        ``np.errstate(all="ignore")``.
+        """
+        with np.errstate(all="ignore"):
+            h, ref = self._m_steps_with_component_mass(1e-300)
+        for name in FITTED:
+            _same_bytes(getattr(h, name), getattr(ref, name))
+        covars = np.asarray(h.covars_)
+        if self.covariance_type == "tied":
+            assert np.isfinite(covars).all()
+        else:
+            assert np.isinf(covars[0, 1]).any()
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_state_without_mass_keeps_its_covariances_when_only_they_update(
+        self, implementation
+    ):
+        """
+        With ``params="c"``, a state that no path enters keeps the
+        covariances it started with, to the bit (for a tied model, its one
+        matrix), and the other states have what the M-step as written
+        gives. The fits run under ``np.errstate(all="ignore")``.
+        """
+        h, ref, X, lengths = _pair(
+            self.covariance_type, implementation, n_iter=1, params="c"
+        )
+        _first_state_unreachable(h, ref)
+        start = np.array(h.covars_)
+        with np.errstate(all="ignore"):
+            h.fit(X, lengths)
+            ref.fit(X, lengths)
+        covars = np.array(h.covars_)
+        assert np.isfinite(covars).all()
+        _same_bytes(covars[0], start[0])
+        _same_bytes(covars[1:], np.array(ref.covars_)[1:])
+        for name in ("weights_", "means_", "startprob_", "transmat_"):
+            _same_bytes(getattr(h, name), getattr(ref, name))
 
 
 class TestGMMHMMWithSphericalCovars(GMMHMMTestMixin):
@@ -752,3 +1087,112 @@ def test_stack_screen_sets_no_floating_point_flag():
     ).reshape(2, 2, 2, 2)
     with np.errstate(all="raise"):
         assert hmm._covars_pass_on_stack(covars)
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+@pytest.mark.parametrize("covariance_type", ["spherical", "diag", "tied"])
+def test_component_without_mass_under_a_covariance_prior_gets_the_update(
+    covariance_type, implementation
+):
+    """
+    With ``covars_prior=1.0`` the covariance update of a component without
+    posterior mass is not 0 / 0, and the model is what the M-step as
+    written gives, to the bit and finite: for "spherical" and "diag" the
+    component's variance is the prior's term over a denominator that is
+    not zero.
+    """
+    h, ref, X, lengths = _pair(
+        covariance_type, implementation, n_iter=1, covars_prior=1.0
+    )
+    _no_weight_on_second_component(h, ref)
+    with np.errstate(all="ignore"):
+        h.fit(X, lengths)
+        ref.fit(X, lengths)
+    for name in FITTED:
+        assert np.isfinite(getattr(h, name)).all()
+        _same_bytes(getattr(h, name), getattr(ref, name))
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+def test_spherical_component_without_mass_keeps_a_finite_update(
+    implementation,
+):
+    """
+    With three features and two mixtures the default ``covars_prior`` of a
+    "spherical" model leaves a denominator that is not zero for a component
+    without posterior mass: its variance is the update's 0, as the M-step
+    as written gives it, and not the variance it started with.
+    """
+    h, ref, X, lengths = _pair(
+        "spherical", implementation, n_features=3, n_iter=1
+    )
+    _no_weight_on_second_component(h, ref)
+    with np.errstate(all="ignore"):
+        h.fit(X, lengths)
+        ref.fit(X, lengths)
+    for name in FITTED:
+        _same_bytes(getattr(h, name), getattr(ref, name))
+    assert np.asarray(h.covars_)[0, 1] == 0
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+def test_diag_variances_are_kept_entry_by_entry(implementation):
+    """
+    A "diag" ``covars_prior`` with the default, -1.5, for the first feature
+    and 1.0 for the second: in a component without posterior mass the first
+    variance is 0 / 0 and keeps its value, to the bit, and the second is
+    what the M-step as written gives.
+    """
+    h, ref, X, lengths = _pair(
+        "diag", implementation, n_iter=1, covars_prior=np.array([-1.5, 1.0])
+    )
+    _no_weight_on_second_component(h, ref)
+    start = np.array(h.covars_)
+    with np.errstate(all="ignore"):
+        h.fit(X, lengths)
+        ref.fit(X, lengths)
+    covars, ref_covars = np.array(h.covars_), np.array(ref.covars_)
+    assert np.isfinite(covars).all()
+    _same_bytes(covars[0, 1, 0], start[0, 1, 0])
+    _same_bytes(covars[0, 1, 1], ref_covars[0, 1, 1])
+    others = np.ones(covars.shape[:2], dtype=bool)
+    others[0, 1] = False
+    _same_bytes(covars[others], ref_covars[others])
+    for name in ("weights_", "means_", "startprob_", "transmat_"):
+        _same_bytes(getattr(h, name), getattr(ref, name))
+
+
+def test_diag_component_far_from_every_sample_keeps_its_covariance():
+    """
+    A "diag" component whose mean is far from every sample gets no
+    posterior mass: after one iteration every covariance is finite, the far
+    component's is the one it started with, to the bit, and the others are
+    what the M-step as written gives. The fits run under
+    ``np.errstate(all="ignore")``.
+    """
+    X = np.random.RandomState(10).normal(size=(200, 3))
+    models = []
+    for cls in (GMMHMM, _MStepAsWritten):
+        model = cls(n_components=2, n_mix=2, init_params="", n_iter=1)
+        model.startprob_ = np.array([0.6, 0.4])
+        model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+        model.weights_ = np.full((2, 2), 0.5)
+        model.means_ = np.array(
+            [
+                [[0.0, 0.0, 0.0], [-40.0, 40.0, 0.0]],
+                [[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]],
+            ]
+        )
+        model.covars_ = np.ones((2, 2, 3))
+        with np.errstate(all="ignore"):
+            model.fit(X)
+        models.append(model)
+    model, ref = models
+    covars, ref_covars = np.array(model.covars_), np.array(ref.covars_)
+    assert np.isfinite(covars).all()
+    _same_bytes(covars[0, 1], np.ones(3))
+    others = np.ones(covars.shape[:2], dtype=bool)
+    others[0, 1] = False
+    _same_bytes(covars[others], ref_covars[others])
+    for name in ("weights_", "means_", "startprob_", "transmat_"):
+        _same_bytes(getattr(model, name), getattr(ref, name))

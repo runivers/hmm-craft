@@ -1398,7 +1398,24 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 c_n += stats["c_n"]
                 c_d = (stats["post_sum"] + nm + nus + nf + 1)[:, None, None]
 
-            self.covars_ = c_n / c_d
+            # 0 / 0: a denominator that is exactly zero under a numerator
+            # that is. Comparisons set no floating-point flag.
+            kept = np.equal(c_d, 0)
+            if kept.any():
+                zero_n = np.equal(c_n, 0)
+                if self.covariance_type in ("full", "tied"):
+                    # One denominator per matrix: all of it, or nothing.
+                    zero_n = zero_n.all(axis=(-2, -1), keepdims=True)
+                kept = np.logical_and(kept, zero_n)
+            if kept.any():
+                # hmmlearn 0.3.3 divided here and the covariance became
+                # NaN. It keeps its value; the other entries are the same
+                # division.
+                covars = np.array(self.covars_, dtype=np.result_type(c_n, c_d))
+                np.divide(c_n, c_d, out=covars, where=np.logical_not(kept))
+                self.covars_ = covars
+            else:
+                self.covars_ = c_n / c_d
 
 
 @_block_estep
