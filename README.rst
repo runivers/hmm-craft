@@ -85,7 +85,9 @@ What differs from hmmlearn 0.3.3
 * A ``PoissonHMM`` with a non-zero ``lambdas_prior`` or ``lambdas_weight``
   updates the rates of each state from that state's own expected number of
   samples. hmmlearn 0.3.3 weighed the prior against the number of all
-  samples in every state, so those fits change. With both at zero, the
+  samples in every state, so those fits change. A prior given as an array
+  of ``n_components`` entries, the documented shape, holds one entry per
+  state; hmmlearn 0.3.3 read it along the features. With both at zero, the
   default, the update is hmmlearn 0.3.3's expression. ``DIFFERENCES.md``
   gives both expressions.
 * A ``GaussianHMM`` state that gets no posterior mass in an iteration of

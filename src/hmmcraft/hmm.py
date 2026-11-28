@@ -70,6 +70,16 @@ def _check_prior_number(name, value, max_ndim, covariance_type=None):
     )
 
 
+def _per_state_column(value, n_components):
+    """
+    Return the prior *value* as a column, one entry per state, when it is
+    one-dimensional with *n_components* entries; any other value as given.
+    """
+    if np.shape(value) == (n_components,):
+        return np.asarray(value)[:, None]
+    return value
+
+
 def _check_prior_symmetric(name, value, shape, covariance_type):
     """
     Raise ValueError unless *value*, broadcast to *shape*, is symmetric in
@@ -1670,9 +1680,10 @@ class PoissonHMM(_emissions.BasePoissonHMM):
 
         lambdas_prior, lambdas_weight : array, shape (n_components,), optional
             The gamma prior on the rates: its shape ``alpha``
-            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``).
-            When either is non-zero, each M-step sets the rates of a state
-            to ``(alpha + s) / (beta + n)``, the mean of the gamma
+            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``),
+            each a number for every state or an array of one entry per
+            state. When either is non-zero, each M-step sets the rates of
+            a state to ``(alpha + s) / (beta + n)``, the mean of the gamma
             posterior, where ``n`` is the expected number of samples in
             that state and ``s`` the sum of the counts weighted by the
             state's posterior probabilities. The default, 0 for both, sets
@@ -1782,7 +1793,11 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             # Based on: Hyvönen & Tolonen, "Bayesian Inference 2019"
             # section 3.2
             # https://vioshyvo.github.io/Bayesian_inference
-            alphas, betas = self.lambdas_prior, self.lambdas_weight
+            # A one-dimensional prior holds one entry per state, as
+            # documented: as a column it applies to every feature of its
+            # state, where numpy alone would read it along the features.
+            alphas = _per_state_column(self.lambdas_prior, self.n_components)
+            betas = _per_state_column(self.lambdas_weight, self.n_components)
             if np.any(np.asarray(alphas) != 0) or np.any(
                 np.asarray(betas) != 0
             ):

@@ -807,8 +807,9 @@ def _prior_keywords(case, truth):
         kw["means_weight"] = 2.0
         kw["covars_prior"] = 1.0
     elif name == "PoissonHMM":
-        # Equal entries: the documented (n_components,) shape is applied
-        # along the features, and equal entries read the same either way.
+        # One entry per state, the documented shape, all equal: hmmlearn
+        # 0.3.3 reads the array along the features, as many here as
+        # states, and equal entries give it the same prior.
         kw["lambdas_prior"] = np.full(nc, 2.0)
         kw["lambdas_weight"] = np.full(nc, 2.0)
     elif name == "CategoricalHMM":

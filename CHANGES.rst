@@ -11,8 +11,8 @@ Unreleased
   covariance with no posterior mass, and gives no ``GMMHMM`` weight below 0; see DIFFERENCES.md.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
-- Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change; see
-  DIFFERENCES.md.
+- Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change; an
+  array of ``n_components`` entries is read per state, not along the features; see DIFFERENCES.md.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 

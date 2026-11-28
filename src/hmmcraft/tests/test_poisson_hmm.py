@@ -167,8 +167,22 @@ class TestPoissonHMM:
             (2.0, 0.0),
             (0.0, 2.0),
             (np.array([[1.0], [2.0]]), np.array([[2.0], [0.5]])),
+            (np.array([[1.0, 2.0, 0.5]]), np.array([[2.0, 0.5, 1.0]])),
+            (
+                np.array([[1.0, 2.0, 0.5], [0.5, 1.0, 2.0]]),
+                np.array([[2.0, 0.5, 1.0], [1.0, 2.0, 0.5]]),
+            ),
+            (np.array([1.0, 2.0, 0.5]), np.array([2.0, 0.5, 1.0])),
         ],
-        ids=["both", "prior-only", "weight-only", "per-state"],
+        ids=[
+            "both",
+            "prior-only",
+            "weight-only",
+            "per-state",
+            "row",
+            "per-state-and-feature",
+            "three-entries",
+        ],
     )
     def test_fit_with_a_prior_updates_each_state_with_its_own_mass(
         self, alpha, beta, lengths, implementation
@@ -177,7 +191,10 @@ class TestPoissonHMM:
         With a non-zero ``lambdas_prior`` (alpha) or ``lambdas_weight``
         (beta), one M-step sets the rates of each state to
         ``(alpha + S) / (beta + N)``, with ``N`` and ``S`` that state's own
-        expected number of samples and weighted sum of counts.
+        expected number of samples and weighted sum of counts. A
+        two-dimensional prior, and a one-dimensional one whose length is
+        not ``n_components``, enter the expression as numpy broadcasts
+        them.
         """
         X = self._counts()
         N, S = self._statistics(self.new_hmm(implementation), X, lengths)
@@ -212,6 +229,80 @@ class TestPoissonHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     @pytest.mark.parametrize(
+        "n_features",
+        [3, 2, 1],
+        ids=["three-features", "as-many-features-as-states", "one-feature"],
+    )
+    @pytest.mark.parametrize(
+        "alpha, beta",
+        [
+            (np.array([1.0, 2.0]), np.array([2.0, 0.5])),
+            (np.array([2.0, 2.0]), np.array([2.0, 2.0])),
+            (np.array([1.0, 2.0]), 2.0),
+            (2.0, np.array([2.0, 0.5])),
+            ([1.0, 2.0], [2.0, 0.5]),
+            (np.array([1.0, 2.0]), np.array([[2.0], [0.5]])),
+        ],
+        ids=[
+            "both",
+            "equal-entries",
+            "prior-with-a-number",
+            "weight-with-a-number",
+            "lists",
+            "prior-with-a-column",
+        ],
+    )
+    def test_prior_of_n_components_entries_is_read_per_state(
+        self, alpha, beta, n_features, implementation
+    ):
+        """
+        A one-dimensional ``lambdas_prior`` or ``lambdas_weight`` with
+        ``n_components`` entries holds one entry per state, whatever the
+        number of features: one M-step gives, to the bit, the rates of the
+        same entries held as an ``(n_components, 1)`` column.
+        """
+
+        def start():
+            h = self.new_hmm(implementation)
+            h.lambdas_ = np.asarray(h.lambdas_)[:, :n_features]
+            return h
+
+        def column(value):
+            return np.reshape(value, (-1, 1)) if np.ndim(value) else value
+
+        X = self._counts()[:, :n_features]
+        lengths = [100, 100]
+        N, S = self._statistics(start(), X, lengths)
+        h = start()
+        h.set_params(
+            n_iter=1, init_params="", lambdas_prior=alpha, lambdas_weight=beta
+        )
+        h.fit(X, lengths)
+        assert_array_equal(
+            h.lambdas_, (column(alpha) + S) / (column(beta) + N[:, None])
+        )
+
+    def test_prior_of_n_components_entries_fits_two_features(self):
+        """
+        With three states, two features and ``np.ones(3)`` for both
+        priors, ``fit`` returns finite rates, and one M-step from the
+        start of the fit sets them to ``(1 + S) / (1 + N)``, to the bit.
+        """
+        X = np.random.default_rng(0).poisson(3.0, size=(100, 2))
+        prior = {"lambdas_prior": np.ones(3), "lambdas_weight": np.ones(3)}
+
+        def model(**kwargs):
+            return hmm.PoissonHMM(n_components=3, random_state=0, **kwargs)
+
+        rates = np.asarray(model(**prior).fit(X).lambdas_)
+        assert rates.shape == (3, 2)
+        assert np.isfinite(rates).all()
+        N, S = self._statistics(model(n_iter=0).fit(X), X, None)
+        h = model(n_iter=1, **prior).fit(X)
+        assert_array_equal(h.lambdas_, (1.0 + S) / (1.0 + N[:, None]))
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    @pytest.mark.parametrize(
         "zero",
         [
             0.0,
@@ -220,6 +311,7 @@ class TestPoissonHMM:
             np.zeros((2, 1)),
             np.zeros(60),
             [0.0] * 60,
+            np.zeros(2),
         ],
         ids=[
             "default",
@@ -228,6 +320,7 @@ class TestPoissonHMM:
             "column",
             "per-feature",
             "list",
+            "per-state",
         ],
     )
     def test_fit_without_a_prior_keeps_the_total_mass_expression(
