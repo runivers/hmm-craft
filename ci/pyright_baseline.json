@@ -69,7 +69,7 @@
   },
   "src/hmmcraft/tests/test_gmm_hmm_new.py": {
     "reportArgumentType": 10,
-    "reportAttributeAccessIssue": 5,
+    "reportAttributeAccessIssue": 1,
     "reportCallIssue": 6,
     "reportIndexIssue": 1,
     "reportOperatorIssue": 2

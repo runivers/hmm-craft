@@ -69,7 +69,7 @@ What differs from hmmlearn 0.3.3
   containing ``"c"`` without ``"m"``) now estimates its covariances. What
   hmmlearn 0.3.3 returned there was not an estimate, or raised; the exact
   result, for the default priors, is in ``DIFFERENCES.md``. This and the next
-  two items are the three changes to a fit made without an option.
+  six items are the seven changes to a fit made without an option.
 * The ``full`` and ``tied`` Gaussian log-densities no longer depend on where
   memory is placed. With NumPy before 2.0.2 on a CPU with AVX-512, hmmlearn
   0.3.3's last bits there could depend on it; this package's can differ from
@@ -82,6 +82,35 @@ What differs from hmmlearn 0.3.3
   start, so a fit from it can differ from hmmlearn 0.3.3's. ``DIFFERENCES.md``
   names the thread pools this covers and the test that compares the starts,
   with its data, versions and thread counts.
+* A ``PoissonHMM`` with a non-zero ``lambdas_prior`` or ``lambdas_weight``
+  updates the rates of each state from that state's own expected number of
+  samples. hmmlearn 0.3.3 weighed the prior against the number of all
+  samples in every state, so those fits change. A prior given as an array
+  of ``n_components`` entries, the documented shape, holds one entry per
+  state; hmmlearn 0.3.3 read it along the features. With both at zero, the
+  default, the update is hmmlearn 0.3.3's expression. ``DIFFERENCES.md``
+  gives both expressions.
+* A ``GaussianHMM`` state that gets no posterior mass in an iteration of
+  ``fit`` keeps its mean and covariance. hmmlearn 0.3.3 divided zero by zero
+  there, and the fit ended with NaN parameters or raised. ``DIFFERENCES.md``
+  gives the exact condition.
+* A ``GMMHMM`` covariance whose update divides zero by zero keeps its value:
+  with the default priors, that of a mixture component that gets no posterior
+  mass in an iteration of ``fit``. hmmlearn 0.3.3 performed the division, and
+  the fit ended with NaN parameters or raised. The component's mean is
+  updated as before, and its weight too, apart from the clip of the next
+  item. ``DIFFERENCES.md`` gives the condition for each covariance type.
+* With a ``weights_prior`` below 1, the ``GMMHMM`` weight update can give a
+  state a negative weight. Each component of that state whose numerator in
+  the update is negative then gets weight 0, and the others are divided by
+  their sum, as the start and transition updates do; hmmlearn 0.3.3 returned
+  the negative weight, or NaN parameters when ``fit`` went on, or raised.
+  ``DIFFERENCES.md`` gives the condition and the rows left as they were.
+* ``fit`` raises ``ValueError`` when a parameter that its last M-step
+  updated holds NaN or an infinity, naming the parameter and the iteration;
+  hmmlearn 0.3.3 returned the model with it. No fitted value changes: a fit
+  whose parameters are finite after its last M-step returns as before,
+  whatever its earlier iterations. ``DIFFERENCES.md`` gives the cases.
 * ``normalize(a, axis=0)`` gives zeros, not NaN, for a slice that sums to
   zero.
 * ``lengths`` must be a one-dimensional array of positive integers; anything

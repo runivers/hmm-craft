@@ -79,10 +79,27 @@ flowchart TD
     X --> D["_do_estep"]
     D --> E["_compute_lower_bound"]
     E --> F["_do_mstep: new parameters<br/>(those named in params)"]
-    F --> G{"ConvergenceMonitor:<br/>n_iter reached, or gain below tol?"}
+    F --> R["_non_finite_mstep_value: the first<br/>value not finite, or None"]
+    R --> G{"ConvergenceMonitor:<br/>n_iter reached, or gain below tol?"}
     G -- no --> D
-    G -- yes --> H["return self"]
+    G -- yes --> N{"a value of the last<br/>M-step not finite?"}
+    N -- no --> H["return self"]
+    N -- yes --> V["raise ValueError"]
 ```
+
+After each M-step, `fit` reads the values that M-step wrote, as the class
+lists them in `_mstep_values`: pairs of a letter of `params` and the
+attribute that update assigns, in the order the M-step computes them. Only
+those whose letter is in `params` are read, and an attribute the M-step never
+assigned is skipped. The test is the comparison `_check_finite` makes, so it
+sets no floating-point flag. Nothing is raised inside the loop: a value can
+be infinite after one M-step and finite after the next, and such a fit
+returns. When the last M-step left a value that is not finite, `fit` raises
+`ValueError` after the loop, naming the value that was first not finite
+since the M-steps last left every one finite, with its iteration, and the
+first such value after the last M-step; `_non_finite_hint` may add a
+sentence. An error raised in the loop, by an E-step or under the caller's
+error state, propagates as before.
 
 `_do_estep` splits `X` by `lengths` and, for each sequence:
 
@@ -221,6 +238,8 @@ A model class supplies these hooks; the loop never changes per class:
 | `_initialize_sufficient_statistics` | the empty dictionary of statistics |
 | `_accumulate_sufficient_statistics` | adds one sequence's statistics |
 | `_do_mstep` | sets the parameters named in `params` from the statistics |
+| `_non_finite_mstep_value` | after each M-step: the name of the first value of `_mstep_values` whose letter is in `params` and that holds NaN or an infinity, or `None`; reads and compares only. A subclass that extends the private table has its own values read |
+| `_non_finite_hint` | a sentence for the error `fit` raises, given the name of the value that was first not finite: `BaseHMM`'s, for `startprob_` when `startprob_prior` has an entry below 1, states what the start update does with such a prior; empty elsewhere |
 | `_generate_sample_from_state` | draws one observation, for `sample` |
 | `_get_n_fit_scalars_per_param` | the free parameters, for the warning on too little data and for `aic` and `bic` |
 | `_n_features_from_emissions` | the number of features the emission parameter implies (`means_`, `means_posterior_`, `emissionprob_`, `emissionprob_posterior_` or `lambdas_`) |
@@ -410,9 +429,13 @@ The fork changes fits in two steps.
 
 **Step 1** is the fork as first published: hmmlearn 0.3.3 under a new name,
 with newer minimum versions, wheels, CI, and the changes listed in
-`DIFFERENCES.md`. Two of them change a fit with every option at its default.
-One replaces a result that hmmlearn 0.3.3 computed wrongly or failed to
-compute (the Gaussian fit of covariances without means). The other makes
+`DIFFERENCES.md`. Four of them change a fit with every option at its
+default. One replaces a result that hmmlearn 0.3.3 computed wrongly or failed
+to compute (the Gaussian fit of covariances without means). Two keep
+parameters where hmmlearn 0.3.3 divided zero by zero and the fit ended with
+NaN parameters or raised: the mean and covariance of a `GaussianHMM` state
+that gets no posterior mass, and the covariance of a `GMMHMM` mixture
+component that gets none. The fourth makes
 repeatable a result that hmmlearn 0.3.3 left to memory placement on CPUs
 with AVX-512 and numpy before 2.0.2: the log-determinant of the `full` and
 `tied` log-densities is taken in place on a contiguous copy, which, as read
@@ -421,8 +444,20 @@ allocator; its last bits can then differ from 0.3.3's.
 `GaussianHMM(covars_floor=...)` changes fits only when it is set. With
 `implementation="scaling"`, a fit on a sequence whose scaled forward pass
 underflows returns here, where hmmlearn 0.3.3 raised the underflow error and
-computed no result (exception E7). In the check above, every other fit equals
-0.3.3's.
+computed no result (exception E7). A `PoissonHMM` fit with a non-zero
+`lambdas_prior` or `lambdas_weight` updates each state's rates with that
+state's own expected number of samples, where hmmlearn 0.3.3 used the number
+of all samples (exception E8). A one-dimensional prior of `n_components`
+entries holds one entry per state, where hmmlearn 0.3.3 read it along the
+features; the check's `PoissonHMM` priors have equal entries and as many
+features as states, so both readings give them the same prior. A `GMMHMM` fit
+with a `weights_prior` below 1 in which hmmlearn 0.3.3's update gave a state
+a negative mixture weight sets that state's negative numerators to 0 and
+divides by the sum of the others; the check has no such fit, and no exception
+for it. A fit that ends with a parameter its last M-step left NaN or infinite
+raises `ValueError` naming it, where hmmlearn 0.3.3 returned the model: no
+fitted value changes, and the check has no such fit. In the check above,
+every other fit equals 0.3.3's.
 
 **Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
 correctly and repeatably. Each one comes behind an option whose default keeps 0.3.3's result,

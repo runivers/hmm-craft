@@ -70,6 +70,16 @@ def _check_prior_number(name, value, max_ndim, covariance_type=None):
     )
 
 
+def _per_state_column(value, n_components):
+    """
+    Return the prior *value* as a column, one entry per state, when it is
+    one-dimensional with *n_components* entries; any other value as given.
+    """
+    if np.shape(value) == (n_components,):
+        return np.asarray(value)[:, None]
+    return value
+
+
 def _check_prior_symmetric(name, value, shape, covariance_type):
     """
     Raise ValueError unless *value*, broadcast to *shape*, is symmetric in
@@ -294,6 +304,7 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
         self.n_features = n_features
 
     emissionprob_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (*BaseHMM._mstep_values, ("e", "emissionprob_"))
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
@@ -435,7 +446,9 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             observations of each state.  With "spherical" or "diag", a number
             or an array of a shape ``means_prior`` accepts; with "full" or
             "tied", a number only.  The default, 0, puts no prior on the
-            means.
+            means: a state that gets no posterior mass in an iteration of
+            :meth:`fit` that updates the means then keeps its mean and, when
+            the covariances are updated too, its own covariance.
 
         covars_prior : float or array, optional
             Parameters of the prior distribution for the covariance matrix
@@ -564,6 +577,11 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         self.covars_floor = covars_floor
 
     means_ = _ConvertedAttribute(np.asarray)
+    _mstep_values = (
+        *BaseHMM._mstep_values,
+        ("m", "means_"),
+        ("c", "_covars_"),
+    )
 
     def __setstate__(self, state):
         """Restore the model from a pickle, defaulting ``covars_floor``."""
@@ -721,15 +739,36 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         # Based on Huang, Acero, Hon, "Spoken Language Processing",
         # p. 443 - 445
         denom = stats["post"][:, None]
+        kept = None
         if "m" in self.params:
-            self.means_ = (means_weight * means_prior + stats["obs"]) / (
-                means_weight + denom
-            )
+            m_n = means_weight * means_prior + stats["obs"]
+            m_d = means_weight + denom
+            # 0 / 0: no prior weight and no posterior mass. Comparisons set no
+            # floating-point flag.
+            zero_by_zero = (m_n == 0) & (m_d == 0)
+            if zero_by_zero.any():
+                # hmmlearn 0.3.3 divided here and the state's mean became
+                # NaN. The state keeps its mean; the other entries are the
+                # same division.
+                kept = zero_by_zero
+                means = m_n.copy()
+                means[kept] = np.asarray(self.means_)[kept]
+                np.divide(m_n, m_d, out=means, where=~kept)
+                self.means_ = means
+            else:
+                self.means_ = m_n / m_d
 
         if "c" in self.params:
             covars_prior = self.covars_prior
             covars_weight = self.covars_weight
             meandiff = self.means_ - means_prior
+            # A state whose mean was kept keeps its covariance: the update
+            # would read a mean no sample supports. Read before the lines
+            # below replace it; for "spherical", the one variance per state
+            # that covars_ reports.
+            previous = self._covars_
+            if kept is not None and self.covariance_type == "spherical":
+                previous = np.asarray(self.covars_)[:, 0, 0]
 
             if self.covariance_type in ("spherical", "diag"):
                 c_n = (
@@ -744,6 +783,12 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
                     # One variance per state, shape (n_components,), as
                     # documented for ``covars_``.
                     self._covars_ = self._covars_.mean(1)
+                    if kept is not None:
+                        np.copyto(
+                            self._covars_, previous, where=kept.any(axis=1)
+                        )
+                elif kept is not None:
+                    np.copyto(self._covars_, previous, where=kept)
             elif self.covariance_type in ("tied", "full"):
                 c_n = np.empty(
                     (self.n_components, self.n_features, self.n_features)
@@ -763,10 +808,23 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
                     self._covars_ = (covars_prior + c_n.sum(axis=0)) / (
                         cvweight + stats["post"].sum()
                     )
-                elif self.covariance_type == "full":
+                elif kept is None:
                     self._covars_ = (covars_prior + c_n) / (
                         cvweight + stats["post"][:, None, None]
                     )
+                else:
+                    # The kept states' division is not performed: with the
+                    # kept mean it would divide covars_prior by zero.
+                    c_n = covars_prior + c_n
+                    c_d = cvweight + stats["post"][:, None, None]
+                    covars = np.array(previous, dtype=np.result_type(c_n, c_d))
+                    np.divide(
+                        c_n,
+                        c_d,
+                        out=covars,
+                        where=~kept.any(axis=1)[:, None, None],
+                    )
+                    self._covars_ = covars
 
             # A state that captures exactly repeated values would otherwise
             # shrink its variance towards zero.
@@ -1017,6 +1075,12 @@ class GMMHMM(_emissions.BaseGMMHMM):
     weights_ = _ConvertedAttribute(np.array)
     means_ = _ConvertedAttribute(np.array)
     covars_ = _ConvertedAttribute(np.array)
+    _mstep_values = (
+        *BaseHMM._mstep_values,
+        ("w", "weights_"),
+        ("m", "means_"),
+        ("c", "covars_"),
+    )
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths=None)
@@ -1288,7 +1352,28 @@ class GMMHMM(_emissions.BaseGMMHMM):
             alphas_minus_one = self.weights_prior - 1
             w_n = stats["post_mix_sum"] + alphas_minus_one
             w_d = (stats["post_sum"] + alphas_minus_one.sum(axis=1))[:, None]
-            self.weights_ = w_n / w_d
+            # A weights_prior below 1 gives a negative numerator to a
+            # component whose mass is less than 1 minus its prior.
+            # Comparisons set no floating-point flag.
+            negative = np.less(w_n, 0)
+            if negative.any():
+                # hmmlearn 0.3.3 divided such a row as it is, which gives a
+                # negative weight. As in the start and transition updates,
+                # the negative numerators become 0 and the row is divided
+                # by the sum of the others. A row with no numerator above
+                # zero has no such sum and is divided as before, like the
+                # rows with no negative numerator.
+                clipped = np.maximum(w_n, 0)
+                total = clipped.sum(axis=1, keepdims=True)
+                moved = np.logical_and(
+                    negative.any(axis=1, keepdims=True), np.greater(total, 0)
+                )
+                weights = np.empty_like(w_n)
+                np.divide(w_n, w_d, out=weights, where=np.logical_not(moved))
+                np.divide(clipped, total, out=weights, where=moved)
+                self.weights_ = weights
+            else:
+                self.weights_ = w_n / w_d
 
         # Maximizing means
         if "m" in self.params:
@@ -1356,7 +1441,24 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 c_n += stats["c_n"]
                 c_d = (stats["post_sum"] + nm + nus + nf + 1)[:, None, None]
 
-            self.covars_ = c_n / c_d
+            # 0 / 0: a denominator that is exactly zero under a numerator
+            # that is. Comparisons set no floating-point flag.
+            kept = np.equal(c_d, 0)
+            if kept.any():
+                zero_n = np.equal(c_n, 0)
+                if self.covariance_type in ("full", "tied"):
+                    # One denominator per matrix: all of it, or nothing.
+                    zero_n = zero_n.all(axis=(-2, -1), keepdims=True)
+                kept = np.logical_and(kept, zero_n)
+            if kept.any():
+                # hmmlearn 0.3.3 divided here and the covariance became
+                # NaN. It keeps its value; the other entries are the same
+                # division.
+                covars = np.array(self.covars_, dtype=np.result_type(c_n, c_d))
+                np.divide(c_n, c_d, out=covars, where=np.logical_not(kept))
+                self.covars_ = covars
+            else:
+                self.covars_ = c_n / c_d
 
 
 @_block_estep
@@ -1496,6 +1598,7 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         self.n_trials = n_trials
 
     emissionprob_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (*BaseHMM._mstep_values, ("e", "emissionprob_"))
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths=None)
@@ -1589,9 +1692,15 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             of the transition probabilities :attr:`transmat_`.
 
         lambdas_prior, lambdas_weight : array, shape (n_components,), optional
-            The gamma prior on the lambda values using alpha-beta notation,
-            respectivley. If None, will be set based on the method of
-            moments.
+            The gamma prior on the rates: its shape ``alpha``
+            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``),
+            each a number for every state or an array of one entry per
+            state. When either is non-zero, each M-step sets the rates of
+            a state to ``(alpha + s) / (beta + n)``, the mean of the gamma
+            posterior, where ``n`` is the expected number of samples in
+            that state and ``s`` the sum of the counts weighted by the
+            state's posterior probabilities. The default, 0 for both, sets
+            no prior.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1663,6 +1772,7 @@ class PoissonHMM(_emissions.BasePoissonHMM):
         self.lambdas_weight = lambdas_weight
 
     lambdas_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (*BaseHMM._mstep_values, ("l", "lambdas_"))
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
@@ -1697,11 +1807,29 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             # Based on: Hyvönen & Tolonen, "Bayesian Inference 2019"
             # section 3.2
             # https://vioshyvo.github.io/Bayesian_inference
-            alphas, betas = self.lambdas_prior, self.lambdas_weight
-            n = stats["post"].sum()
-            y_bar = stats["obs"] / stats["post"][:, None]
-            # the same as kappa notation (more intuitive) but avoids divide by
-            # 0, where:
-            # kappas = betas / (betas + n)
-            # self.lambdas_ = kappas * (alphas / betas) + (1 - kappas) * y_bar
-            self.lambdas_ = (alphas + n * y_bar) / (betas + n)
+            # A one-dimensional prior holds one entry per state, as
+            # documented: as a column it applies to every feature of its
+            # state, where numpy alone would read it along the features.
+            alphas = _per_state_column(self.lambdas_prior, self.n_components)
+            betas = _per_state_column(self.lambdas_weight, self.n_components)
+            if np.any(np.asarray(alphas) != 0) or np.any(
+                np.asarray(betas) != 0
+            ):
+                # The mean of each state's gamma posterior: the prior is
+                # weighed against that state's own mass.
+                self.lambdas_ = (alphas + stats["obs"]) / (
+                    betas + stats["post"][:, None]
+                )
+            else:
+                # No prior: hmmlearn 0.3.3's expression, kept as written. It
+                # equals y_bar in exact arithmetic but not always in the last
+                # bit, so rewriting it would move fits that set no prior.
+                n = stats["post"].sum()
+                y_bar = stats["obs"] / stats["post"][:, None]
+                # the same as kappa notation (more intuitive) but avoids
+                # divide by 0, where:
+                # kappas = betas / (betas + n)
+                # self.lambdas_ = (
+                #     kappas * (alphas / betas) + (1 - kappas) * y_bar
+                # )
+                self.lambdas_ = (alphas + n * y_bar) / (betas + n)

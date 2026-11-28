@@ -157,6 +157,33 @@ def _estep_blocks(n_rows, n_components, n_threads=1):
     return blocks
 
 
+def _all_finite(value):
+    """Whether *value* holds no NaN and no infinity."""
+    # A comparison, not np.isfinite: it judges an array of any numeric or
+    # object dtype by its values, where np.isfinite raises TypeError on an
+    # object array. It sets no floating-point flag.
+    return bool(np.all(np.abs(value) < np.inf))
+
+
+def _non_finite_fit_message(first, last, hint):
+    """
+    The message of the error :meth:`_AbstractHMM.fit` raises when it ends
+    with a value of its M-step that is not finite: *first* and *last* are
+    (name, iteration) of the first such value of the streak and of the
+    last M-step, *hint* a sentence or an empty string.
+    """
+    since = (
+        ", and every M-step since left a value that is not finite"
+        if last[1] > first[1]
+        else ""
+    )
+    return (
+        f"{first[0]} was not finite (NaN or infinite) after the M-step of "
+        f"iteration {first[1]}{since}; fit ended at iteration {last[1]} "
+        f"with {last[0]} not finite.{hint}"
+    )
+
+
 def _block_estep(cls):
     """Mark *cls* as the owner of its E-step: it may compute it by blocks."""
     cls._estep_owner = cls
@@ -336,6 +363,12 @@ class _AbstractHMM(BaseEstimator):
     # What the start of fit derives from X; a fit refused before its first
     # iteration puts it back (_restore_derived_from_X).
     _derived_from_X = ("n_features",)
+    # What the M-step writes, in the order it computes it: the letter of
+    # ``params`` that selects the update, and the attribute it assigns
+    # (reported without a leading underscore). fit reads them after each
+    # M-step (_non_finite_mstep_value) and raises when it ends with one
+    # that is not finite.
+    _mstep_values: tuple[tuple[str, str], ...] = ()
 
     def __init__(
         self,
@@ -844,6 +877,16 @@ class _AbstractHMM(BaseEstimator):
             than the model's number of features, and for the multinomial
             and Poisson models a count that is not a non-negative whole
             number.
+
+            If a parameter that the last M-step updated holds NaN or an
+            infinity. The message names the parameter that was first not
+            finite since the M-steps last left every one finite, and the
+            iteration; the model holds the parameters and ``monitor_`` as
+            the loop left them. A fit whose parameters are finite after its
+            last M-step returns, whatever its earlier iterations, and an
+            error raised before the loop ends, such as the
+            ``FloatingPointError`` of ``np.errstate(all="raise")``, is
+            raised there.
         """
         # Refuse an invalid number of states before anything is computed
         # or written.
@@ -877,7 +920,13 @@ class _AbstractHMM(BaseEstimator):
             raise
         self.monitor_._reset()
 
-        for _iter in range(self.n_iter):
+        # Since the values the M-step writes were last all finite: the
+        # first that was not, with its iteration. A value can be infinite
+        # after one M-step and finite after the next, and such a fit
+        # returns, so nothing is raised before the last M-step.
+        first = None
+        last = None
+        for iteration in range(1, self.n_iter + 1):
             stats, curr_logprob = self._do_estep(X, lengths)
 
             # Compute lower bound before updating model parameters
@@ -886,6 +935,13 @@ class _AbstractHMM(BaseEstimator):
             # XXX must be before convergence check, because otherwise
             #     there won't be any updates for the case ``n_iter=1``.
             self._do_mstep(stats)
+            name = self._non_finite_mstep_value()
+            if name is None:
+                first = last = None
+            else:
+                last = (name, iteration)
+                if first is None:
+                    first = last
             self.monitor_.report(lower_bound)
             if self.monitor_.converged:
                 break
@@ -895,6 +951,12 @@ class _AbstractHMM(BaseEstimator):
                     "Some rows of transmat_ have zero sum because no "
                     "transition from the state was ever observed."
                 )
+        if first is not None and last is not None:
+            raise ValueError(
+                _non_finite_fit_message(
+                    first, last, self._non_finite_hint(first[0])
+                )
+            )
         return self
 
     def _fit_scaling(self, X):
@@ -1086,11 +1148,35 @@ class _AbstractHMM(BaseEstimator):
         ValueError
             If an entry of ``value`` is NaN or infinite.
         """
-        # A comparison, not np.isfinite: it judges an array of any numeric
-        # or object dtype by its values, where np.isfinite raises TypeError
-        # on an object array.
-        if not np.all(np.abs(value) < np.inf):
+        if not _all_finite(value):
             raise ValueError(f"{name} must contain only finite values")
+
+    def _non_finite_mstep_value(self):
+        """
+        Return the name of the first value the M-step :meth:`fit` has just
+        run left with NaN or an infinity, or ``None`` when every one is
+        finite.
+
+        The values are those of ``_mstep_values`` whose letter is in
+        ``params``, in the order the M-step computes them. It reads the
+        model, compares, and sets no floating-point flag.
+        """
+        for letter, attribute in self._mstep_values:
+            if letter not in self.params:
+                continue
+            # None: a subclass whose M-step never assigns the attribute.
+            value = getattr(self, attribute, None)
+            if value is not None and not _all_finite(value):
+                return attribute.lstrip("_")
+        return None
+
+    def _non_finite_hint(self, name):
+        """
+        Return a sentence for the error :meth:`fit` raises when *name* was
+        the first value not finite, or an empty string: a fact about the
+        model that is read now, never a cause, which fit does not record.
+        """
+        return ""
 
     @staticmethod
     def _check_not_nan(name, value):
@@ -1821,6 +1907,22 @@ class BaseHMM(_AbstractHMM):
 
     startprob_ = _ConvertedAttribute(np.asarray)
     transmat_ = _ConvertedAttribute(np.asarray)
+    _mstep_values = (("s", "startprob_"), ("t", "transmat_"))
+
+    def _non_finite_hint(self, name):
+        # The start update takes 1 from the prior, clips at zero and
+        # divides by the sum as it is: all zeros give 0 / 0.
+        if name == "startprob_" and np.any(
+            np.asarray(self.startprob_prior) < 1
+        ):
+            return (
+                " startprob_prior has an entry below 1: the start update "
+                "sets to zero each state whose start probability is 0 "
+                "and each state in which no more sequences are expected "
+                "to start than 1 minus its prior, and has nothing to "
+                "normalize when that is every state."
+            )
+        return ""
 
     def get_stationary_distribution(self):
         """Compute the stationary distribution of states."""
@@ -2051,6 +2153,12 @@ class VariationalBaseHMM(_AbstractHMM):
     transmat_posterior_ = _ConvertedAttribute(np.asarray)
     startprob_ = _ConvertedAttribute(np.asarray)
     transmat_ = _ConvertedAttribute(np.asarray)
+    _mstep_values = (
+        ("s", "startprob_posterior_"),
+        ("s", "startprob_"),
+        ("t", "transmat_posterior_"),
+        ("t", "transmat_"),
+    )
 
     def _init(self, X, lengths=None):
         """

@@ -108,6 +108,14 @@ EXCEPTIONS = {
             "computed with the log functions"
         ),
     ),
+    "E8": (
+        "hmm-craft issue 38",
+        (
+            "a PoissonHMM fit with a non-zero lambdas_prior or "
+            "lambdas_weight updates each state's rates with that state's "
+            "own mass"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -799,8 +807,9 @@ def _prior_keywords(case, truth):
         kw["means_weight"] = 2.0
         kw["covars_prior"] = 1.0
     elif name == "PoissonHMM":
-        # Equal entries: the documented (n_components,) shape is applied
-        # along the features, and equal entries read the same either way.
+        # One entry per state, the documented shape, all equal: hmmlearn
+        # 0.3.3 reads the array along the features, as many here as
+        # states, and equal entries give it the same prior.
         kw["lambdas_prior"] = np.full(nc, 2.0)
         kw["lambdas_weight"] = np.full(nc, 2.0)
     elif name == "CategoricalHMM":
@@ -1495,6 +1504,30 @@ _E7_STEPS = {
 }
 
 
+# The parameters whose non-zero value makes E8 apply, and the keys it
+# excuses: everything the fitted rates move, but the state occupancy, which
+# E6 checks against the fork's own recorded sums.
+_E8_PRIORS = ("lambdas_prior", "lambdas_weight")
+_E8_KEYS = (
+    "lambdas_",
+    "startprob_",
+    "transmat_",
+    "monitor_history",
+    "score",
+    "aic",
+    "bic",
+    "decode_viterbi_logprob",
+    "decode_viterbi_states",
+    "decode_map_logprob",
+    "decode_map_states",
+    "predict_proba",
+    "sample_X",
+    "sample_states",
+    "m01_post_sum_last",
+    "m01_stat_last",
+)
+
+
 class Result:
     """Outcome of a comparison."""
 
@@ -1686,8 +1719,15 @@ class _Case:
                 for exception, rule in _KEY_RULES:
                     if exception in allow and rule(self, key):
                         break
+        e8_clean = False
+        if (
+            "E8" in allow
+            and self._e8_applies()
+            and any(key in self.pending for key in _E8_KEYS)
+        ):
+            e8_clean = self._rule_e8()
         if "E6" in allow:
-            self._rule_e6(skip_ref=e4_clean)
+            self._rule_e6(skip_ref=e4_clean or e8_clean)
         for key, text in self.pending.items():
             self.problem(key, text)
 
@@ -1809,6 +1849,60 @@ class _Case:
             return
         self.pending.clear()
         self.result.fire("E7", self.name)
+
+    # E8 -----------------------------------------------------------------
+
+    def _e8_applies(self):
+        params = self.fork["params"] or {}
+        return (
+            self.meta["kind"] == "fit"
+            and self.meta["cls"] == "PoissonHMM"
+            and any(
+                params.get(name) is not None
+                and bool(np.any(np.asarray(params[name], dtype=float) != 0))
+                for name in _E8_PRIORS
+            )
+        )
+
+    def _rule_e8(self):
+        ref, fork = self.ref["arrays"], self.fork["arrays"]
+        if self.ref["errors"] or self.fork["errors"]:
+            self.problem(
+                "E8",
+                f"a fit or probe raised: reference {self.ref['errors']}, "
+                f"fork {self.fork['errors']}",
+            )
+            return False
+        bad = [k for k, v in fork.items() if not _finite(v)]
+        if bad:
+            self.problem("E8", f"non-finite in the fork: {bad}")
+            return False
+        # The log-likelihood of the first E-step comes before any M-step.
+        a, b = ref.get("monitor_history"), fork.get("monitor_history")
+        if (
+            a is None
+            or b is None
+            or not _same(a.reshape(-1)[:1], b.reshape(-1)[:1])
+        ):
+            self.problem(
+                "E8",
+                "the first value of monitor_history differs or is missing",
+            )
+            return False
+        keys = [
+            k for k in _E8_KEYS if k in self.pending and k in ref and k in fork
+        ]
+        changed = [
+            k
+            for k in keys
+            if ref[k].dtype != fork[k].dtype or ref[k].shape != fork[k].shape
+        ]
+        if changed:
+            self.problem("E8", f"dtype or shape differs: {changed}")
+            return False
+        for key in keys:
+            self.excuse("E8", key)
+        return True
 
     # E6 -----------------------------------------------------------------
 
