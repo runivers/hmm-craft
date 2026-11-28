@@ -193,6 +193,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
     emissionprob_prior_ = _ConvertedAttribute(np.atleast_2d)
     emissionprob_posterior_ = _ConvertedAttribute(np.atleast_2d)
     emissionprob_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (
+        *VariationalBaseHMM._mstep_values,
+        ("e", "emissionprob_posterior_"),
+        ("e", "emissionprob_"),
+    )
 
     def _init(self, X, lengths):
         """
@@ -569,6 +574,14 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     dof_posterior_ = _ConvertedAttribute(_as_dof)
     scale_prior_ = _ConvertedAttribute(_as_float_array)
     scale_posterior_ = _ConvertedAttribute(_as_float_array)
+    _mstep_values = (
+        *VariationalBaseHMM._mstep_values,
+        ("m", "beta_posterior_"),
+        ("m", "means_posterior_"),
+        ("c", "dof_posterior_"),
+        ("c", "scale_posterior_"),
+        ("c", "_covars_"),
+    )
 
     @property
     def means_(self):

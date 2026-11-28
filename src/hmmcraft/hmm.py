@@ -304,6 +304,7 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
         self.n_features = n_features
 
     emissionprob_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (*BaseHMM._mstep_values, ("e", "emissionprob_"))
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
@@ -576,6 +577,11 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         self.covars_floor = covars_floor
 
     means_ = _ConvertedAttribute(np.asarray)
+    _mstep_values = (
+        *BaseHMM._mstep_values,
+        ("m", "means_"),
+        ("c", "_covars_"),
+    )
 
     def __setstate__(self, state):
         """Restore the model from a pickle, defaulting ``covars_floor``."""
@@ -1069,6 +1075,12 @@ class GMMHMM(_emissions.BaseGMMHMM):
     weights_ = _ConvertedAttribute(np.array)
     means_ = _ConvertedAttribute(np.array)
     covars_ = _ConvertedAttribute(np.array)
+    _mstep_values = (
+        *BaseHMM._mstep_values,
+        ("w", "weights_"),
+        ("m", "means_"),
+        ("c", "covars_"),
+    )
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths=None)
@@ -1586,6 +1598,7 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         self.n_trials = n_trials
 
     emissionprob_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (*BaseHMM._mstep_values, ("e", "emissionprob_"))
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths=None)
@@ -1759,6 +1772,7 @@ class PoissonHMM(_emissions.BasePoissonHMM):
         self.lambdas_weight = lambdas_weight
 
     lambdas_ = _ConvertedAttribute(np.atleast_2d)
+    _mstep_values = (*BaseHMM._mstep_values, ("l", "lambdas_"))
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths)

@@ -2546,3 +2546,532 @@ def test_e_step_values_are_removed_after_a_fit_and_when_a_hook_raises(case):
         name for name in set(vars(model)) - before if not name.endswith("_")
     }
     assert added <= {"n_features"}
+
+
+# A value the last M-step left NaN or infinite --------------------------------
+
+
+def _finite_values(value):
+    """Whether ``value``, as floats, holds no NaN and no infinity."""
+    return bool(np.all(np.isfinite(np.asarray(value, dtype=float))))
+
+
+def _without_reads(model):
+    """
+    Make ``model`` fit as a loop that reads nothing after an M-step: its
+    ``_non_finite_mstep_value`` finds no value that is not finite.
+    """
+    cls = type(model)
+
+    class WithoutReads(cls):
+        def _non_finite_mstep_value(self):
+            """Read nothing."""
+
+    model.__class__ = WithoutReads
+    return model
+
+
+def _counting_reads(model):
+    """Make ``model`` count the calls of ``_non_finite_mstep_value``."""
+    cls = type(model)
+
+    class CountingReads(cls):
+        reads = 0
+
+        def _non_finite_mstep_value(self):
+            self.reads += 1
+            return super()._non_finite_mstep_value()
+
+    model.__class__ = CountingReads
+    return model
+
+
+def _fit_outcome(model, X, lengths, state, caplog):
+    """
+    Fit ``model`` under the error state ``state`` and return what can be
+    seen of it: the error, the fitted arrays and the history as bytes, the
+    warnings and the ``hmmcraft.base`` log records.
+    """
+    caplog.clear()
+    error = None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with (
+            caplog.at_level("DEBUG", logger="hmmcraft.base"),
+            np.errstate(**state),
+        ):
+            try:
+                model.fit(X, lengths)
+            except (ValueError, FloatingPointError, RuntimeWarning) as exc:
+                error = (type(exc), str(exc))
+    arrays = {
+        name: (value.dtype, value.shape, value.tobytes())
+        for name, value in _fitted_arrays(model).items()
+    }
+    history = np.asarray(list(model.monitor_.history)).tobytes()
+    return (
+        error,
+        arrays,
+        history,
+        [(w.category, str(w.message)) for w in caught],
+        [
+            (r.levelno, r.getMessage())
+            for r in caplog.records
+            if r.name == "hmmcraft.base"
+        ],
+    )
+
+
+ERROR_STATES = [{}, {"all": "raise"}, {"all": "ignore"}]
+ERROR_STATE_IDS = ["suite", "all=raise", "all=ignore"]
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+@pytest.mark.parametrize("case", OCCUPANCY_CASES, ids=OCCUPANCY_IDS)
+def test_a_finite_fit_is_the_fit_without_reads(case, state, caplog):
+    """
+    A fit whose values are finite after every M-step returns what a loop
+    that reads nothing after an M-step returns: the fitted arrays and the
+    history as bytes, the warnings and the log records, or the same error,
+    under the suite's error state (``all="warn"``), ``all="raise"`` and
+    ``all="ignore"``: the reads are comparisons and set no floating-point
+    flag.
+    """
+    _, factory, X, _ = case
+    got = _fit_outcome(factory(), X, LENGTHS, state, caplog)
+    expected = _fit_outcome(
+        _without_reads(factory()), X, LENGTHS, state, caplog
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize("case", OCCUPANCY_CASES, ids=OCCUPANCY_IDS)
+def test_fit_reads_the_m_step_values_once_per_iteration(case):
+    """``fit`` reads the M-step's values after each of its M-steps."""
+    _, factory, X, _ = case
+    model = _counting_reads(factory()).fit(X, LENGTHS)
+    assert model.monitor_.iter == 4
+    assert model.reads == model.monitor_.iter
+
+
+def _start_prior_below_one(n_iter=3):
+    """
+    A two-state ``CategoricalHMM`` whose ``startprob_prior`` of 0.2 sets
+    every start probability to 0 in its first start update, which then
+    divides 0 by 0.
+    """
+    model = hmm.CategoricalHMM(
+        n_components=2,
+        startprob_prior=0.2,
+        n_iter=n_iter,
+        init_params="",
+        params="st",
+    )
+    model.startprob_ = np.array([0.6, 0.4])
+    model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+    model.emissionprob_ = np.array([[0.1, 0.4, 0.5], [0.6, 0.3, 0.1]])
+    return model, np.array([[1, 0, 2, 1, 2, 0]]).T
+
+
+def test_fit_raises_when_a_start_prior_below_one_leaves_no_start():
+    """
+    ``fit`` runs its three iterations and raises ``ValueError`` naming
+    ``startprob_``, the iteration it was first not finite and the start
+    prior; the model and its history are those the loop left. Error state
+    ``all="ignore"``: the suite turns the warning of the 0 / 0 into an
+    error.
+    """
+    model, X = _start_prior_below_one()
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(
+            ValueError,
+            match=r"^startprob_\b.*\biteration 1\b.*\bstartprob_prior\b",
+        ),
+    ):
+        model.fit(X)
+    history = list(model.monitor_.history)
+    assert len(history) == 3
+    assert history[0] == -6.880135753982005
+    assert np.isnan(history[1:]).all()
+    assert np.isnan(np.asarray(model.startprob_)).all()
+
+
+def test_start_prior_below_one_keeps_the_error_of_all_raise():
+    """
+    Under ``all="raise"`` the start update's 0 / 0 raises
+    ``FloatingPointError`` in the first M-step, as before.
+    """
+    model, X = _start_prior_below_one()
+    with np.errstate(all="raise"), pytest.raises(FloatingPointError):
+        model.fit(X)
+    assert list(model.monitor_.history) == []
+
+
+NON_FINITE_START = np.array([0.5, 0.5])
+NON_FINITE_TRANSMAT = np.full((2, 2), 0.5)
+NON_FINITE_SYMBOLS = np.array([[0, 1, 0, 1, 1, 0]]).T
+NON_FINITE_POINTS = np.array([[0.0], [0.5], [1.0], [4.0], [4.5], [5.0]])
+
+
+def _with_start(model):
+    model.startprob_ = NON_FINITE_START
+    model.transmat_ = NON_FINITE_TRANSMAT
+    return model
+
+
+def _categorical(n_iter, **kwargs):
+    model = _with_start(
+        hmm.CategoricalHMM(
+            2, init_params="", n_iter=n_iter, tol=-np.inf, **kwargs
+        )
+    )
+    model.emissionprob_ = np.array([[0.7, 0.3], [0.2, 0.8]])
+    return model, NON_FINITE_SYMBOLS, None
+
+
+def _multinomial_without_mass(n_iter):
+    # State 1 gives the second symbol probability 0 and every row holds it.
+    model = _with_start(
+        hmm.MultinomialHMM(
+            2, n_trials=3, init_params="", n_iter=n_iter, tol=-np.inf
+        )
+    )
+    model.emissionprob_ = np.array([[0.5, 0.5], [1.0, 0.0]])
+    return model, np.array([[2, 1], [1, 2], [1, 2], [2, 1]]), None
+
+
+def _poisson_without_mass(n_iter, **kwargs):
+    # State 1 has rate 0 for a feature whose counts are all positive.
+    model = _with_start(
+        hmm.PoissonHMM(2, init_params="", n_iter=n_iter, tol=-np.inf, **kwargs)
+    )
+    model.lambdas_ = np.array([[1.0, 1.0], [0.0, 1.0]])
+    return model, np.array([[1, 0], [2, 1], [1, 3], [1, 1]]), None
+
+
+def _gaussian(n_iter, covariance_type="diag", params="stmc", **kwargs):
+    model = _with_start(
+        hmm.GaussianHMM(
+            2,
+            covariance_type,
+            init_params="",
+            params=params,
+            n_iter=n_iter,
+            tol=-np.inf,
+            **kwargs,
+        )
+    )
+    model.means_ = np.array([[0.5], [4.5]])
+    model.covars_ = {"diag": np.ones((2, 1)), "full": np.ones((2, 1, 1))}[
+        covariance_type
+    ]
+    return model, NON_FINITE_POINTS, None
+
+
+def _gmm_without_mass(n_iter, params="stmcw"):
+    # State 1 is so far from every sample that its posterior is 0.
+    model = _with_start(
+        hmm.GMMHMM(
+            2,
+            n_mix=2,
+            init_params="",
+            params=params,
+            n_iter=n_iter,
+            tol=-np.inf,
+        )
+    )
+    model.weights_ = np.full((2, 2), 0.5)
+    model.means_ = np.array([[[0.0], [5.0]], [[1e6], [2e6]]])
+    model.covars_ = np.ones((2, 2, 1))
+    return model, NON_FINITE_POINTS, None
+
+
+def _variational_categorical_zero_row(n_iter):
+    model = vhmm.VariationalCategoricalHMM(
+        2, n_features=2, init_params="", n_iter=n_iter, tol=-np.inf
+    )
+    model.startprob_prior_ = model.startprob_posterior_ = np.ones(2)
+    model.transmat_prior_ = model.transmat_posterior_ = np.ones((2, 2))
+    model.emissionprob_prior_ = np.ones((2, 2))
+    model.emissionprob_posterior_ = np.array([[1.0, 2.0], [0.0, 0.0]])
+    return model, NON_FINITE_SYMBOLS, None
+
+
+def _variational_gaussian_negative_determinant(n_iter):
+    # A fitted model whose first scale matrix is given an inverse with a
+    # negative determinant: its likelihood is NaN.
+    _, _, X, _ = OCCUPANCY_CASES[OCCUPANCY_IDS.index("VariationalGaussianHMM")]
+    model = vhmm.VariationalGaussianHMM(
+        2, "full", n_iter=4, random_state=0
+    ).fit(X, LENGTHS)
+    model.init_params, model.n_iter = "", n_iter
+    model.scale_posterior_ = np.array(model.scale_posterior_)
+    model.scale_posterior_[0] = [[1.0, 2.0], [2.0, 1.0]]
+    return model, X, LENGTHS
+
+
+NON_FINITE_FITS = {
+    "CategoricalHMM-infinite-startprob_prior": (
+        lambda n: _categorical(n, startprob_prior=np.inf),
+        "startprob_",
+    ),
+    "CategoricalHMM-infinite-transmat_prior": (
+        lambda n: _categorical(n, transmat_prior=np.inf),
+        "transmat_",
+    ),
+    "CategoricalHMM-infinite-emissionprob_prior": (
+        lambda n: _categorical(n, emissionprob_prior=np.inf),
+        "emissionprob_",
+    ),
+    "MultinomialHMM-state-without-mass": (
+        _multinomial_without_mass,
+        "emissionprob_",
+    ),
+    "PoissonHMM-state-without-mass": (_poisson_without_mass, "lambdas_"),
+    "PoissonHMM-state-without-mass-lambdas_prior": (
+        lambda n: _poisson_without_mass(n, lambdas_prior=1.0),
+        "lambdas_",
+    ),
+    "GaussianHMM-infinite-means_prior": (
+        lambda n: _gaussian(n, means_prior=np.inf, means_weight=1.0),
+        "means_",
+    ),
+    "GaussianHMM-infinite-covars_prior": (
+        lambda n: _gaussian(n, covars_prior=np.inf),
+        "covars_",
+    ),
+    "GMMHMM-state-without-mass": (_gmm_without_mass, "weights_"),
+    "GMMHMM-state-without-mass-mc": (
+        lambda n: _gmm_without_mass(n, params="mc"),
+        "means_",
+    ),
+    "VariationalCategoricalHMM-zero-posterior-row": (
+        _variational_categorical_zero_row,
+        "startprob_posterior_",
+    ),
+    "VariationalGaussianHMM-negative-determinant": (
+        _variational_gaussian_negative_determinant,
+        "startprob_posterior_",
+    ),
+}
+
+
+# The likelihood of the variational Gaussian row warns through ``warnings``.
+NON_FINITE_NAMES = [
+    pytest.param(
+        name,
+        marks=pytest.mark.filterwarnings(
+            "ignore:invalid value encountered in log:RuntimeWarning"
+        )
+        if name.startswith("VariationalGaussianHMM")
+        else (),
+    )
+    for name in NON_FINITE_FITS
+]
+
+
+@pytest.mark.parametrize("n_iter", [1, 3])
+@pytest.mark.parametrize("name", NON_FINITE_NAMES)
+def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
+    """
+    A fit that ends with a value its M-step wrote NaN or infinite raises
+    ``ValueError`` naming the value that was first not finite, in the order
+    the M-step computes them, and the iteration, also after NaN has spread
+    to the other values; it says that every M-step since left a value not
+    finite only when there was one since. Error state ``all="ignore"``: the
+    suite turns the warnings of these divisions into errors.
+    """
+    build, first = NON_FINITE_FITS[name]
+    model, X, lengths = build(n_iter)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(
+            ValueError, match=rf"^{first}\b.*\biteration 1\b"
+        ) as raised,
+    ):
+        model.fit(X, lengths)
+    message = str(raised.value)
+    assert ("every M-step since" in message) == (n_iter > 1)
+    assert re.search(rf"\bended at iteration {n_iter}\b", message)
+    if name == "CategoricalHMM-infinite-startprob_prior":
+        # No entry below 1: the sentence on the prior is left out.
+        assert "startprob_prior" not in message
+    assert model.monitor_.iter == n_iter
+    assert not _finite_values(getattr(model, first))
+
+
+def test_full_covariance_without_mass_raises_naming_it():
+    """
+    A ``full`` state without posterior mass, ``params="c"``: its covariance
+    is infinite after the first M-step, and a fit of one iteration raises
+    naming ``covars_``. Error state ``all="ignore"``.
+    """
+    model, X, _ = _gaussian(1, "full", "c")
+    model.means_ = np.array([[0.5], [1e6]])
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=r"^covars_\b.*\biteration 1\b"),
+    ):
+        model.fit(X)
+
+
+def test_an_e_step_error_after_a_non_finite_m_step_is_kept():
+    """
+    The same fit with three iterations stops in its second E-step on
+    SciPy's error for an infinite covariance: ``fit`` raises that error, as
+    before. Error state ``all="ignore"``.
+    """
+    model, X, _ = _gaussian(3, "full", "c")
+    model.means_ = np.array([[0.5], [1e6]])
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match="must not contain infs or NaNs"),
+    ):
+        model.fit(X)
+    assert model.monitor_.iter == 1
+
+
+def _overflow_gaussian(n_iter):
+    """
+    Ten samples from -3 to 3 and one at 1.3e154: the variance of the state
+    that takes the far sample overflows to infinity in every second
+    M-step, from the second, and is finite again after the next.
+    """
+    model = _with_start(
+        hmm.GaussianHMM(
+            2,
+            "diag",
+            means_weight=1,
+            params="mc",
+            init_params="",
+            n_iter=n_iter,
+            tol=-np.inf,
+        )
+    )
+    model.means_ = np.array([[100.0], [0.0]])
+    model.covars_ = np.array([[4.0], [1.0]])
+    X = np.concatenate([np.linspace(-3.0, 3.0, 10), [1.3e154]])[:, None]
+    return model, X
+
+
+@pytest.mark.parametrize("n_iter", [1, 3, 5])
+def test_a_fit_finite_at_its_end_returns_whatever_came_before(n_iter, caplog):
+    """
+    A fit whose values were infinite after an earlier M-step and are finite
+    after its last returns what a loop that reads nothing returns, finite.
+    Error state ``all="ignore"``: the suite turns the overflow warning into
+    an error.
+    """
+    state = {"all": "ignore"}
+    model, X = _overflow_gaussian(n_iter)
+    got = _fit_outcome(model, X, None, state, caplog)
+    expected = _fit_outcome(
+        _without_reads(_overflow_gaussian(n_iter)[0]), X, None, state, caplog
+    )
+    assert got == expected
+    assert got[0] is None
+    assert all(_finite_values(v) for v in _fitted_arrays(model).values())
+
+
+@pytest.mark.parametrize("n_iter", [2, 4, 10])
+def test_a_fit_infinite_at_its_end_raises_naming_its_last_iteration(
+    n_iter, caplog
+):
+    """
+    The same fit ending after an M-step that left the variance infinite
+    raises ``ValueError`` naming ``covars_`` and that iteration; the model
+    holds what a loop that reads nothing leaves. Error state
+    ``all="ignore"``.
+    """
+    state = {"all": "ignore"}
+    model, X = _overflow_gaussian(n_iter)
+    got = _fit_outcome(model, X, None, state, caplog)
+    expected = _fit_outcome(
+        _without_reads(_overflow_gaussian(n_iter)[0]), X, None, state, caplog
+    )
+    assert got[0] is not None
+    assert got[0][0] is ValueError
+    assert re.match(rf"^covars_\b.*\biteration {n_iter}\b", got[0][1])
+    # The streak is the last M-step alone.
+    assert "every M-step since" not in got[0][1]
+    assert expected[0] is None
+    assert got[1:] == expected[1:]
+    assert np.isinf(np.asarray(model.covars_)).any()
+
+
+def test_fit_without_iterations_reads_nothing():
+    """``n_iter=0`` runs no M-step: ``fit`` returns, also on a variational
+    model that has no ``startprob_`` yet."""
+    model = vhmm.VariationalCategoricalHMM(2, n_iter=0, random_state=0)
+    model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
+    assert not hasattr(model, "startprob_")
+
+
+def test_a_value_params_leaves_out_is_not_read():
+    """
+    A NaN ``startprob_`` assigned before a fit that does not update it
+    (``params`` without ``"s"``) is no value of the M-step: ``fit``
+    returns, as before.
+    """
+    model = vhmm.VariationalCategoricalHMM(
+        2, n_iter=2, random_state=0, params="te"
+    )
+    model.startprob_ = np.array([np.nan, np.nan])
+    model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
+    assert np.isnan(model.startprob_).all()
+    assert np.isfinite(model.monitor_.history).all()
+
+
+class _MStepWithoutStart(vhmm.VariationalCategoricalHMM):
+    """An M-step of its own that never assigns ``startprob_``."""
+
+    def _do_mstep(self, stats):
+        self.startprob_posterior_ = self.startprob_prior_ + stats["start"]
+        self.transmat_posterior_ = self.transmat_prior_ + stats["trans"]
+        self.transmat_ = (
+            self.transmat_posterior_
+            / (self.transmat_posterior_.sum(axis=1)[:, None])
+        )
+        self.emissionprob_posterior_ = self.emissionprob_prior_ + stats["obs"]
+
+
+def test_a_value_the_m_step_never_assigns_is_skipped():
+    """A subclass whose M-step assigns no ``startprob_`` fits, as before."""
+    model = _MStepWithoutStart(2, n_iter=2, random_state=0)
+    model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
+    assert not hasattr(model, "startprob_")
+    assert len(model.monitor_.history) == 2
+
+
+def test_a_state_no_transition_leaves_logs_and_returns(caplog):
+    """
+    A state the fit never visits gets a zero row of ``transmat_``, which is
+    finite: ``fit`` logs its warning and returns.
+    """
+    model = hmm.CategoricalHMM(
+        2, init_params="", params="st", n_iter=2, tol=-np.inf
+    )
+    model.startprob_ = np.array([1.0, 0.0])
+    model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
+    model.emissionprob_ = np.array([[0.5, 0.5], [0.5, 0.5]])
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        model.fit(NON_FINITE_SYMBOLS)
+    assert_array_equal(model.transmat_, [[1.0, 0.0], [0.0, 0.0]])
+    assert any(
+        "Some rows of transmat_ have zero sum" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_an_object_start_prior_fits_with_finite_values():
+    """
+    A start prior of object dtype gives an object ``startprob_``; its
+    values are finite and ``fit`` returns, as before.
+    """
+    model, X, _ = _categorical(
+        3, startprob_prior=np.array([1.5, 1.5], dtype=object)
+    )
+    model.fit(X)
+    assert np.asarray(model.startprob_).dtype == object
+    assert _finite_values(model.startprob_)

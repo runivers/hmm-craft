@@ -106,6 +106,11 @@ What differs from hmmlearn 0.3.3
   their sum, as the start and transition updates do; hmmlearn 0.3.3 returned
   the negative weight, or NaN parameters when ``fit`` went on, or raised.
   ``DIFFERENCES.md`` gives the condition and the rows left as they were.
+* ``fit`` raises ``ValueError`` when a parameter that its last M-step
+  updated holds NaN or an infinity, naming the parameter and the iteration;
+  hmmlearn 0.3.3 returned the model with it. No fitted value changes: a fit
+  whose parameters are finite after its last M-step returns as before,
+  whatever its earlier iterations. ``DIFFERENCES.md`` gives the cases.
 * ``normalize(a, axis=0)`` gives zeros, not NaN, for a slice that sums to
   zero.
 * ``lengths`` must be a one-dimensional array of positive integers; anything

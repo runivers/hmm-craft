@@ -79,6 +79,9 @@ class _MStepAsWritten(GMMHMM):
     update is not 0 / 0, and for the weight rows that are not clipped.
     """
 
+    def _non_finite_mstep_value(self):
+        """As written: hmmlearn 0.3.3 read nothing after an M-step."""
+
     def _do_mstep(self, stats):
         super(GMMHMM, self)._do_mstep(stats)
         nf = self.n_features

@@ -14,6 +14,9 @@ class _MStepAsWritten(hmm.GaussianHMM):
     the results a state without mass gets where its mean is not 0 / 0.
     """
 
+    def _non_finite_mstep_value(self):
+        """As written: hmmlearn 0.3.3 read nothing after an M-step."""
+
     def _do_mstep(self, stats):
         super(hmm.GaussianHMM, self)._do_mstep(stats)
         means_prior = self.means_prior
