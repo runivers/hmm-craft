@@ -1589,9 +1589,14 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             of the transition probabilities :attr:`transmat_`.
 
         lambdas_prior, lambdas_weight : array, shape (n_components,), optional
-            The gamma prior on the lambda values using alpha-beta notation,
-            respectivley. If None, will be set based on the method of
-            moments.
+            The gamma prior on the rates: its shape ``alpha``
+            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``).
+            When either is non-zero, each M-step sets the rates of a state
+            to ``(alpha + s) / (beta + n)``, the mean of the gamma
+            posterior, where ``n`` is the expected number of samples in
+            that state and ``s`` the sum of the counts weighted by the
+            state's posterior probabilities. The default, 0 for both, sets
+            no prior.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1698,10 +1703,24 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             # section 3.2
             # https://vioshyvo.github.io/Bayesian_inference
             alphas, betas = self.lambdas_prior, self.lambdas_weight
-            n = stats["post"].sum()
-            y_bar = stats["obs"] / stats["post"][:, None]
-            # the same as kappa notation (more intuitive) but avoids divide by
-            # 0, where:
-            # kappas = betas / (betas + n)
-            # self.lambdas_ = kappas * (alphas / betas) + (1 - kappas) * y_bar
-            self.lambdas_ = (alphas + n * y_bar) / (betas + n)
+            if np.any(np.asarray(alphas) != 0) or np.any(
+                np.asarray(betas) != 0
+            ):
+                # The mean of each state's gamma posterior: the prior is
+                # weighed against that state's own mass.
+                self.lambdas_ = (alphas + stats["obs"]) / (
+                    betas + stats["post"][:, None]
+                )
+            else:
+                # No prior: hmmlearn 0.3.3's expression, kept as written. It
+                # equals y_bar in exact arithmetic but not always in the last
+                # bit, so rewriting it would move fits that set no prior.
+                n = stats["post"].sum()
+                y_bar = stats["obs"] / stats["post"][:, None]
+                # the same as kappa notation (more intuitive) but avoids
+                # divide by 0, where:
+                # kappas = betas / (betas + n)
+                # self.lambdas_ = (
+                #     kappas * (alphas / betas) + (1 - kappas) * y_bar
+                # )
+                self.lambdas_ = (alphas + n * y_bar) / (betas + n)

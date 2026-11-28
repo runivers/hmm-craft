@@ -42,6 +42,7 @@ ENVIRONMENT = {
 DATA_SHA256 = {"d": "0" * 64}
 MASS = np.array([1.0, 2.0, 3.0])
 ALL_BUT_E6 = tuple(e for e in be.EXCEPTIONS if e != "E6")
+ALL_BUT_E8 = tuple(e for e in be.EXCEPTIONS if e != "E8")
 
 
 def _posteriors():
@@ -1383,3 +1384,182 @@ def test_ci_script_allows_every_exception():
     script = (be.Path(be.__file__).parent / "ci_bit_equality.sh").read_text()
     (line,) = [x for x in script.splitlines() if x.startswith("allow=")]
     assert line.split("=", 1)[1].split(",") == list(be.EXCEPTIONS)
+
+
+# E8: a PoissonHMM fit with a prior ---------------------------------------
+
+E8_MOVED = (
+    "lambdas_",
+    "startprob_",
+    "transmat_",
+    "monitor_history",
+    "score",
+    "aic",
+    "bic",
+    "decode_viterbi_logprob",
+    "decode_viterbi_states",
+    "decode_map_logprob",
+    "decode_map_states",
+    "predict_proba",
+    "sample_X",
+    "sample_states",
+    "m01_post_sum_last",
+    "m01_stat_last",
+)
+
+
+def poisson_case(prior=2.0, weight=2.0):
+    """
+    A fitted ``PoissonHMM`` case with the keys ``dump`` writes for one, and
+    ``lambdas_prior`` and ``lambdas_weight`` in its parameters.
+    """
+    case = fit_case("p", cls="PoissonHMM")
+    arrays = case["arrays"]
+    arrays["lambdas_"] = arrays.pop("means_") + 1
+    del arrays["_covars_"], arrays["covars_"]
+    rs = np.random.RandomState(3)
+    arrays.update(
+        aic=np.asarray(rs.rand()),
+        bic=np.asarray(rs.rand()),
+        n_features=np.asarray(NF),
+        monitor_iter=np.asarray(3),
+        monitor_converged=np.asarray(True),
+        random_state_key=rs.randint(0, 2**31, 4).astype(np.uint32),
+        random_state_pos=np.asarray(4),
+        global_random_key=rs.randint(0, 2**31, 4).astype(np.uint32),
+        global_random_pos=np.asarray(5),
+    )
+    case["meta"]["cov"] = None
+    case["params"] = {
+        "n_iter": 10,
+        "lambdas_prior": prior,
+        "lambdas_weight": weight,
+    }
+    return case
+
+
+def poisson_prior_pair(prior=2.0, weight=2.0):
+    """
+    The reference fit and a fork fit of it whose every array the per-state
+    rate update moves, all but the first log-likelihood, which comes before
+    any M-step.
+    """
+    ref = poisson_case(prior, weight)
+    fork = copy.deepcopy(ref)
+    arrays = fork["arrays"]
+    for key in E8_MOVED:
+        value = arrays[key]
+        if value.dtype.kind == "f":
+            moved = np.nextafter(value, np.inf)
+        else:
+            moved = (value + 1) % NC
+        if key == "monitor_history":
+            moved[0] = value[0]
+        arrays[key] = moved
+    arrays["state_occupancy_"] = arrays["m01_post_sum_last"].copy()
+    return ref, fork
+
+
+def test_e8_excuses_a_poisson_fit_with_a_prior_only_when_allowed(tmp_path):
+    ref, fork = poisson_prior_pair()
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E8)
+    assert result.code == 1
+    assert not result.fired["E8"]
+    assert {d.key for d in result.differences} >= set(E8_MOVED)
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E8"] == len(E8_MOVED)
+    assert result.examples["E8"] == ["p"]
+
+
+def _break_e8(ref, fork, change):
+    if change == "fork-raised":
+        fork["errors"] = {"score": ["ValueError", "boom"]}
+    elif change == "reference-raised":
+        ref["errors"] = {"score": ["ValueError", "boom"]}
+    elif change == "fork-nan":
+        fork["arrays"]["lambdas_"][0, 0] = np.nan
+    elif change == "first-log-likelihood":
+        value = fork["arrays"]["monitor_history"]
+        value[0] = np.nextafter(value[0], np.inf)
+    elif change == "shape":
+        fork["arrays"]["sample_X"] = fork["arrays"]["sample_X"][:-1]
+    elif change == "monitor-iter":
+        fork["arrays"]["monitor_iter"] = np.asarray(4)
+    elif change == "random-state":
+        fork["arrays"]["random_state_pos"] = np.asarray(5)
+    elif change == "parameter":
+        fork["params"]["lambdas_weight"] = 3.0
+
+
+@pytest.mark.parametrize(
+    "change, key",
+    [
+        pytest.param("fork-raised", "E8", id="fork-raised"),
+        pytest.param("reference-raised", "E8", id="reference-raised"),
+        pytest.param("fork-nan", "E8", id="fork-nan"),
+        pytest.param("first-log-likelihood", "E8", id="first-log-likelihood"),
+        pytest.param("shape", "E8", id="shape"),
+        pytest.param("monitor-iter", "monitor_iter", id="monitor-iter"),
+        pytest.param("random-state", "random_state_pos", id="random-state"),
+        pytest.param("parameter", "params:lambdas_weight", id="parameter"),
+    ],
+)
+def test_e8_fails_outside_its_shape(tmp_path, change, key):
+    """
+    E8 excuses nothing when a side raised, a fork array is not finite, the
+    first log-likelihood or an array's shape differs; the number of
+    iterations, the random state and the parameters are never excused.
+    """
+    ref, fork = poisson_prior_pair()
+    _break_e8(ref, fork, change)
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    if key == "E8":
+        assert "E8" in keys
+        assert not result.fired["E8"]
+    else:
+        assert keys == {key}
+        assert result.fired["E8"] == len(E8_MOVED)
+
+
+@pytest.mark.parametrize(
+    "zero", [0.0, [0.0, 0.0, 0.0]], ids=["scalar", "array"]
+)
+def test_e8_does_not_apply_to_a_poisson_fit_without_a_prior(tmp_path, zero):
+    ref, fork = poisson_prior_pair(prior=zero, weight=zero)
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert not result.fired["E8"]
+
+
+def test_e8_does_not_apply_to_another_class(tmp_path):
+    ref, fork = poisson_prior_pair()
+    for side in (ref, fork):
+        side["meta"]["cls"] = "GaussianHMM"
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert not result.fired["E8"]
+
+
+def test_e8_does_not_apply_to_a_pickled_model(tmp_path):
+    ref, fork = poisson_prior_pair()
+    fork_fit = copy.deepcopy(ref)
+    fork_fit["arrays"]["state_occupancy_"] = MASS.copy()
+    fork["meta"] = dict(fork["meta"], name="pickled:p", kind="pickled")
+    fork["arrays"] = {
+        k: fork["arrays"][k] for k in ("score", "predict_proba", "lambdas_")
+    }
+    result = run(tmp_path, [ref], [fork_fit, fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.case for d in result.differences} == {"pickled:p"}
+    assert not result.fired["E8"]
+
+
+def test_e8_stays_silent_when_the_two_fits_are_equal(tmp_path):
+    ref = poisson_case()
+    fork = with_occupancy(copy.deepcopy(ref))
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert not result.fired["E8"]

@@ -69,7 +69,7 @@ What differs from hmmlearn 0.3.3
   containing ``"c"`` without ``"m"``) now estimates its covariances. What
   hmmlearn 0.3.3 returned there was not an estimate, or raised; the exact
   result, for the default priors, is in ``DIFFERENCES.md``. This and the next
-  two items are the three changes to a fit made without an option.
+  three items are the four changes to a fit made without an option.
 * The ``full`` and ``tied`` Gaussian log-densities no longer depend on where
   memory is placed. With NumPy before 2.0.2 on a CPU with AVX-512, hmmlearn
   0.3.3's last bits there could depend on it; this package's can differ from
@@ -82,6 +82,12 @@ What differs from hmmlearn 0.3.3
   start, so a fit from it can differ from hmmlearn 0.3.3's. ``DIFFERENCES.md``
   names the thread pools this covers and the test that compares the starts,
   with its data, versions and thread counts.
+* A ``PoissonHMM`` with a non-zero ``lambdas_prior`` or ``lambdas_weight``
+  updates the rates of each state from that state's own expected number of
+  samples. hmmlearn 0.3.3 weighed the prior against the number of all
+  samples in every state, so those fits change. With both at zero, the
+  default, the update is hmmlearn 0.3.3's expression. ``DIFFERENCES.md``
+  gives both expressions.
 * ``normalize(a, axis=0)`` gives zeros, not NaN, for a slice that sums to
   zero.
 * ``lengths`` must be a one-dimensional array of positive integers; anything

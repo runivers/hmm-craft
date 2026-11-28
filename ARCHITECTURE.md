@@ -421,7 +421,10 @@ allocator; its last bits can then differ from 0.3.3's.
 `GaussianHMM(covars_floor=...)` changes fits only when it is set. With
 `implementation="scaling"`, a fit on a sequence whose scaled forward pass
 underflows returns here, where hmmlearn 0.3.3 raised the underflow error and
-computed no result (exception E7). In the check above, every other fit equals
+computed no result (exception E7). A `PoissonHMM` fit with a non-zero
+`lambdas_prior` or `lambdas_weight` updates each state's rates with that
+state's own expected number of samples, where hmmlearn 0.3.3 used the number
+of all samples (exception E8). In the check above, every other fit equals
 0.3.3's.
 
 **Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
