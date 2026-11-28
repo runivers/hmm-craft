@@ -1330,7 +1330,28 @@ class GMMHMM(_emissions.BaseGMMHMM):
             alphas_minus_one = self.weights_prior - 1
             w_n = stats["post_mix_sum"] + alphas_minus_one
             w_d = (stats["post_sum"] + alphas_minus_one.sum(axis=1))[:, None]
-            self.weights_ = w_n / w_d
+            # A weights_prior below 1 gives a negative numerator to a
+            # component whose mass is less than 1 minus its prior.
+            # Comparisons set no floating-point flag.
+            negative = np.less(w_n, 0)
+            if negative.any():
+                # hmmlearn 0.3.3 divided such a row as it is, which gives a
+                # negative weight. As in the start and transition updates,
+                # the negative numerators become 0 and the row is divided
+                # by the sum of the others. A row with no numerator above
+                # zero has no such sum and is divided as before, like the
+                # rows with no negative numerator.
+                clipped = np.maximum(w_n, 0)
+                total = clipped.sum(axis=1, keepdims=True)
+                moved = np.logical_and(
+                    negative.any(axis=1, keepdims=True), np.greater(total, 0)
+                )
+                weights = np.empty_like(w_n)
+                np.divide(w_n, w_d, out=weights, where=np.logical_not(moved))
+                np.divide(clipped, total, out=weights, where=moved)
+                self.weights_ = weights
+            else:
+                self.weights_ = w_n / w_d
 
         # Maximizing means
         if "m" in self.params:

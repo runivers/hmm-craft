@@ -428,8 +428,11 @@ underflows returns here, where hmmlearn 0.3.3 raised the underflow error and
 computed no result (exception E7). A `PoissonHMM` fit with a non-zero
 `lambdas_prior` or `lambdas_weight` updates each state's rates with that
 state's own expected number of samples, where hmmlearn 0.3.3 used the number
-of all samples (exception E8). In the check above, every other fit equals
-0.3.3's.
+of all samples (exception E8). A `GMMHMM` fit with a `weights_prior` below
+1 in which hmmlearn 0.3.3's update gave a state a negative mixture weight
+sets that state's negative numerators to 0 and divides by the sum of the
+others; the check has no such fit, and no exception for it. In the check
+above, every other fit equals 0.3.3's.
 
 **Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
 correctly and repeatably. Each one comes behind an option whose default keeps 0.3.3's result,

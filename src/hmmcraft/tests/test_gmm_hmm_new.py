@@ -75,8 +75,8 @@ class _MStepAsWritten(GMMHMM):
     """
     The M-step with every division taken as written, whatever the mass of a
     component: the reference for fits in which every component has mass,
-    and for the results a component without mass gets where its covariance
-    update is not 0 / 0.
+    for the results a component without mass gets where its covariance
+    update is not 0 / 0, and for the weight rows that are not clipped.
     """
 
     def _do_mstep(self, stats):
@@ -518,7 +518,7 @@ class GMMHMMTestMixin:
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     @pytest.mark.parametrize("params", ["stmcw", "mc", "c"])
     @pytest.mark.parametrize(
-        "priors", [False, True], ids=["default", "priors"]
+        "priors", ["default", "priors", "weights-prior-below-one"]
     )
     def test_fit_with_mass_in_every_component_is_the_m_step_as_written(
         self, implementation, params, priors
@@ -527,10 +527,12 @@ class GMMHMMTestMixin:
         When every component has posterior mass, the fitted arrays and the
         history equal, to the bit, those of the M-step with every division
         taken as written. The priors are the numbers of
-        ``test_gmm_hmm_prior_shapes``.
+        ``test_gmm_hmm_prior_shapes``. Under ``weights_prior=0.5`` every
+        component has more mass than the 0.5 the prior takes from it, so
+        no numerator of the weight update is negative and no weight is.
         """
         kw = {}
-        if priors:
+        if priors == "priors":
             kw = {
                 "weights_prior": 2.0,
                 "means_prior": 1.0,
@@ -538,6 +540,8 @@ class GMMHMMTestMixin:
                 "covars_prior": 1.0,
                 "covars_weight": 2.0,
             }
+        elif priors == "weights-prior-below-one":
+            kw = {"weights_prior": 0.5}
         h, ref, X, lengths = _pair(
             self.covariance_type,
             implementation,
@@ -549,6 +553,7 @@ class GMMHMMTestMixin:
         h.fit(X, lengths)
         ref.fit(X, lengths)
         assert h.monitor_.iter == 5
+        assert (np.asarray(ref.weights_) > 0).all()
         for name in FITTED:
             assert np.isfinite(getattr(h, name)).all()
             _same_bytes(getattr(h, name), getattr(ref, name))
@@ -633,6 +638,82 @@ class GMMHMMTestMixin:
         _same_bytes(covars[1:], np.array(ref.covars_)[1:])
         for name in ("weights_", "means_", "startprob_", "transmat_"):
             _same_bytes(getattr(h, name), getattr(ref, name))
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    @pytest.mark.parametrize("params", ["stmcw", "mcw", "w"])
+    def test_component_without_mass_gets_weight_zero_under_a_small_prior(
+        self, implementation, params
+    ):
+        """
+        With ``weights_prior=0.5`` a mixture component with no posterior
+        mass has a numerator of -0.5 in the weight update. After one
+        iteration its weight is exactly 0 and the other weight of its state
+        exactly 1, where the M-step as written gives a negative weight; the
+        weights of the other states, the start and the transitions are the
+        M-step as written's, to the bit, and so are the means and
+        covariances of the other components. Every array is finite: the
+        component's mean is 0 when the means are updated and, apart from a
+        tied model, its covariance is the one it started with. The fits run
+        under ``np.errstate(all="ignore")``.
+        """
+        h, ref, X, lengths = _pair(
+            self.covariance_type,
+            implementation,
+            n_iter=1,
+            params=params,
+            weights_prior=0.5,
+        )
+        _no_weight_on_second_component(h, ref)
+        start = np.array(h.covars_)
+        with np.errstate(all="ignore"):
+            h.fit(X, lengths)
+            ref.fit(X, lengths)
+        weights, ref_weights = np.array(h.weights_), np.array(ref.weights_)
+        assert ref_weights[0, 1] < 0
+        _same_bytes(weights[0], np.array([1.0, 0.0]))
+        _same_bytes(weights[1:], ref_weights[1:])
+        for name in ("startprob_", "transmat_"):
+            _same_bytes(getattr(h, name), getattr(ref, name))
+        for name in FITTED:
+            assert np.isfinite(getattr(h, name)).all()
+        others = np.ones(weights.shape, dtype=bool)
+        others[0, 1] = False
+        means, ref_means = np.array(h.means_), np.array(ref.means_)
+        _same_bytes(means[others], ref_means[others])
+        if "m" in params:
+            assert (means[0, 1] == 0).all()
+        covars, ref_covars = np.array(h.covars_), np.array(ref.covars_)
+        if self.covariance_type == "tied":
+            _same_bytes(covars[1:], ref_covars[1:])
+        else:
+            _same_bytes(covars[0, 1], start[0, 1])
+            _same_bytes(covars[others], ref_covars[others])
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_fit_that_clips_a_weight_reports_no_invalid_value(
+        self, implementation
+    ):
+        """
+        Under ``np.errstate(invalid="raise")`` a fit with
+        ``weights_prior=0.5`` in which a component gets no posterior mass
+        returns: no weight is negative, each row of weights sums to 1,
+        every parameter and the history are finite, and the model scores.
+        The zero weight's logarithm reports a division by zero at every
+        E-step, so that report is ignored here.
+        """
+        h, X, lengths = _started(
+            GMMHMM, self.covariance_type, implementation, weights_prior=0.5
+        )
+        _no_weight_on_second_component(h)
+        with np.errstate(invalid="raise", divide="ignore"):
+            h.fit(X, lengths)
+            weights = np.asarray(h.weights_)
+            assert (weights >= 0).all()
+            assert_allclose(weights.sum(axis=1), 1)
+            for name in FITTED:
+                assert np.isfinite(getattr(h, name)).all()
+            assert np.isfinite(list(h.monitor_.history)).all()
+            assert np.isfinite(h.score(X, lengths))
 
 
 class TestGMMHMMWithSphericalCovars(GMMHMMTestMixin):
@@ -1196,3 +1277,214 @@ def test_diag_component_far_from_every_sample_keeps_its_covariance():
     _same_bytes(covars[others], ref_covars[others])
     for name in ("weights_", "means_", "startprob_", "transmat_"):
         _same_bytes(getattr(model, name), getattr(ref, name))
+
+
+IGNORE = {"all": "ignore"}
+
+
+def _weight_updates(weights_prior, mix_mass, errstate):
+    """
+    The weights of the model and of its reference after one M-step that
+    updates only them, on hand-written masses per state and component
+    (the mass of a state is their sum), under ``np.errstate(**errstate)``.
+    Returns ``(weights, reference weights, warnings, reference
+    warnings)``; a ``FloatingPointError`` is returned in place of the
+    weights.
+    """
+    h, ref, X, lengths = _pair(
+        "diag", "log", n_iter=0, params="w", weights_prior=weights_prior
+    )
+    h.fit(X, lengths)
+    ref.fit(X, lengths)
+    stats, _ = h._do_estep(X, lengths)
+    stats["post_mix_sum"] = np.array(mix_mass, dtype=float)
+    stats["post_sum"] = stats["post_mix_sum"].sum(axis=1)
+    out = []
+    for model in (h, ref):
+        result = None
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with np.errstate(**errstate):
+                try:
+                    model._do_mstep(copy.deepcopy(stats))
+                    result = np.array(model.weights_)
+                except FloatingPointError as exc:
+                    result = exc
+        out.append((result, sorted(str(w.message) for w in caught)))
+    return out[0][0], out[1][0], out[0][1], out[1][1]
+
+
+@pytest.mark.parametrize(
+    "weights_prior, mix_mass, expected",
+    [
+        # numerators: [-0.25, 4], [2.5, 4.5], [-0.5, 2]
+        (
+            0.5,
+            [[0.25, 4.5], [3.0, 5.0], [0.0, 2.5]],
+            [[0.0, 1.0], [2.5 / 7.0, 4.5 / 7.0], [0.0, 1.0]],
+        ),
+        # numerators: [-0.375, 0.125] with a total of -0.25, [2.5, 4.5],
+        # [4, 12]
+        (
+            0.5,
+            [[0.125, 0.625], [3.0, 5.0], [4.5, 12.5]],
+            [[0.0, 1.0], [2.5 / 7.0, 4.5 / 7.0], [0.25, 0.75]],
+        ),
+        # numerators: [-0.25, 2], [1.5, 6.5], [-0.5, 2]
+        (
+            np.array([0.5, 3.0]),
+            [[0.25, 0.0], [2.0, 4.5], [0.0, 0.0]],
+            [[0.0, 1.0], [0.1875, 0.8125], [0.0, 1.0]],
+        ),
+    ],
+    ids=["total-above-zero", "total-below-zero", "per-component-prior"],
+)
+def test_negative_weight_numerator_becomes_zero_and_the_row_sums_to_one(
+    weights_prior, mix_mass, expected
+):
+    """
+    The weight update divides ``mass + weights_prior - 1`` by the row's
+    total. In a row with a numerator below zero and one above, the
+    negative numerators become 0 and the row is divided by the sum of the
+    others, where the M-step as written returns a negative weight. A row
+    with no negative numerator is the division as written, to the bit.
+    The expected values are worked out by hand from the masses.
+    """
+    weights, ref_weights, _, _ = _weight_updates(
+        weights_prior, mix_mass, IGNORE
+    )
+    _same_bytes(weights, np.array(expected))
+    assert (ref_weights[0] < 0).any()
+    _same_bytes(weights[1], ref_weights[1])
+
+
+@pytest.mark.parametrize(
+    "weights_prior, mix_mass, first_row",
+    [
+        # numerators [-0.375, -0.25] over -0.625
+        (0.5, [[0.125, 0.25], [3.0, 5.0], [3.0, 5.0]], [0.6, 0.4]),
+        # a state without mass: [-0.5, -0.5] over -1
+        (0.5, [[0.0, 0.0], [3.0, 5.0], [3.0, 5.0]], [0.5, 0.5]),
+        # numerators [-0.375, 0] over -0.375
+        (0.5, [[0.125, 0.5], [3.0, 5.0], [3.0, 5.0]], [1.0, -0.0]),
+        # 0 / 0 under the default prior and under a prior below 1
+        (1.0, [[0.0, 0.0], [3.0, 5.0], [3.0, 5.0]], [np.nan, np.nan]),
+        (0.5, [[0.5, 0.5], [3.0, 5.0], [3.0, 5.0]], [np.nan, np.nan]),
+    ],
+    ids=[
+        "all-negative",
+        "state-without-mass",
+        "negative-and-zero",
+        "zero-over-zero-default-prior",
+        "zero-over-zero",
+    ],
+)
+def test_weight_row_with_no_numerator_above_zero_is_the_division_as_written(
+    weights_prior, mix_mass, first_row
+):
+    """
+    A row of the weight update with no numerator above zero has nothing
+    to be divided by once the negative ones are set to 0: it is the
+    division as written, to the bit. Numerators that are all negative
+    over their negative total give weights that sum to 1; numerators that
+    are all zero give 0 / 0, NaN. The expected values are worked out by
+    hand and compared as values, the sign of a zero or of a NaN through
+    the reference's bytes; the M-steps run under
+    ``np.errstate(all="ignore")``.
+    """
+    weights, ref_weights, _, _ = _weight_updates(
+        weights_prior, mix_mass, IGNORE
+    )
+    _same_bytes(weights, ref_weights)
+    np.testing.assert_array_equal(weights[0], np.array(first_row))
+
+
+@pytest.mark.parametrize("state", ["warn", "raise", "ignore"])
+@pytest.mark.parametrize(
+    "weights_prior, mix_mass",
+    [
+        (1.0, [[3.0, 5.0], [0.0, 2.0], [1e-300, 4.0]]),
+        (1.0, [[0.0, 0.0], [3.0, 5.0], [3.0, 5.0]]),
+        (2.0, [[0.0, 0.0], [3.0, 5.0], [0.0, 1.0]]),
+        (0.5, [[3.0, 5.0], [0.5, 2.0], [0.75, 4.0]]),
+        (0.5, [[0.5, 0.5], [3.0, 5.0], [3.0, 5.0]]),
+        (0.5, [[0.125, 0.25], [0.0, 0.0], [3.0, 5.0]]),
+    ],
+    ids=[
+        "default-prior",
+        "default-prior-state-without-mass",
+        "prior-above-one",
+        "prior-below-one",
+        "prior-below-one-zero-over-zero",
+        "prior-below-one-no-numerator-above-zero",
+    ],
+)
+def test_weight_update_that_clips_nothing_reports_what_the_division_does(
+    weights_prior, mix_mass, state
+):
+    """
+    When no row has a numerator below zero and one above, the weight
+    update gives the bytes of the M-step as written and reports what it
+    reports: the same warnings under ``np.errstate(all="warn")``, the same
+    ``FloatingPointError`` under ``all="raise"``, nothing under
+    ``all="ignore"``.
+    """
+    weights, ref_weights, caught, ref_caught = _weight_updates(
+        weights_prior, mix_mass, {"all": state}
+    )
+    assert caught == ref_caught
+    if isinstance(ref_weights, FloatingPointError):
+        assert isinstance(weights, FloatingPointError)
+        assert str(weights) == str(ref_weights)
+    else:
+        _same_bytes(weights, ref_weights)
+
+
+def test_clipped_weight_row_whose_total_was_zero_reports_nothing():
+    """
+    Masses of 0.25 and 0.75 under ``weights_prior=0.5`` give numerators
+    of -0.25 and 0.25 over a total of exactly 0: the M-step as written
+    divides by zero. The clipped row is ``[0, 1]`` and, under
+    ``np.errstate(all="raise")``, the update reports nothing.
+    """
+    mix_mass = [[0.25, 0.75], [3.0, 5.0], [3.0, 5.0]]
+    weights, ref_weights, caught, _ = _weight_updates(
+        0.5, mix_mass, {"all": "raise"}
+    )
+    assert isinstance(ref_weights, FloatingPointError)
+    assert caught == []
+    row = [2.5 / 7.0, 4.5 / 7.0]
+    _same_bytes(weights, np.array([[0.0, 1.0], row, row]))
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+@pytest.mark.parametrize("n_iter", [6, 7])
+def test_fit_with_weights_prior_below_one_returns_a_valid_model(
+    implementation, n_iter
+):
+    """
+    Two states and two mixtures fitted with ``weights_prior=0.5`` to 100
+    standard normal samples of two features: after 6 and after 7
+    iterations no weight is negative, each row of weights sums to 1, no
+    parameter is NaN or infinite, and the model scores. The fit runs under
+    ``np.errstate(all="ignore")``: a weight of zero reports a division by
+    zero at every later E-step.
+    """
+    X = np.random.RandomState(3).normal(size=(100, 2))
+    model = GMMHMM(
+        n_components=2,
+        n_mix=2,
+        covariance_type="diag",
+        weights_prior=0.5,
+        n_iter=n_iter,
+        random_state=3,
+        implementation=implementation,
+    )
+    with np.errstate(all="ignore"):
+        model.fit(X)
+        weights = np.asarray(model.weights_)
+        assert (weights >= 0).all()
+        assert_allclose(weights.sum(axis=1), 1)
+        for name in FITTED:
+            assert np.isfinite(getattr(model, name)).all()
+        assert np.isfinite(model.score(X))

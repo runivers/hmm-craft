@@ -7,8 +7,8 @@ The changes of hmm-craft, a fork of hmmlearn, come first. The entries from
 Unreleased
 ~~~~~~~~~~
 
-- Fixed: with no posterior mass in an iteration of ``fit``, a ``GaussianHMM`` state keeps its mean
-  and covariance and a ``GMMHMM`` component its covariance, where both gave NaN; see DIFFERENCES.md.
+- Fixed: ``fit`` keeps a ``GaussianHMM`` state's mean and covariance and a ``GMMHMM`` component's
+  covariance with no posterior mass, and gives no ``GMMHMM`` weight below 0; see DIFFERENCES.md.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change; see
