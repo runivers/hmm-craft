@@ -1,6 +1,6 @@
 import hmmcraft
 
-needs_sphinx = "2.0"
+needs_sphinx = "8.2"
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
