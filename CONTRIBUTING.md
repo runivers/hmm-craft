@@ -52,7 +52,9 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    that adds no measured line passes. A line the pull request changes counts
    as added, also when only its style changed. To run the same
    check, with the suite already run under coverage.py and the kernel built
-   with `--coverage` as `.github/workflows/instrumented.yml` does:
+   with `--coverage -fprofile-update=atomic` as
+   `.github/workflows/instrumented.yml` does (the kernel's threads share its
+   counters):
 
        python -m coverage json --fail-under=0 -o python.json
        python -m gcovr --root . --fail-under-line 0 --json kernel.json
