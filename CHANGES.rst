@@ -13,6 +13,7 @@ Unreleased
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an
   array read per state; ``fit`` raises if a parameter ends NaN or infinite; see DIFFERENCES.md.
+- Changed: the ``docs`` extra needs Sphinx 8.2 or newer, which its theme requires.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 

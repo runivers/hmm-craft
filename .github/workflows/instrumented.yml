@@ -65,10 +65,13 @@ jobs:
     - name: Build the kernel with --coverage, unoptimised
       # setuptools puts CXXFLAGS in place of the interpreter's CFLAGS on the
       # C++ compile line, so -DNDEBUG is given here again; -g in CFLAGS keeps
-      # pybind11 from adding -g0.
+      # pybind11 from adding -g0. The kernel's threads update the same
+      # counters, so they are updated atomically: without
+      # -fprofile-update=atomic, which GCC selects by itself only with
+      # -pthread, gcov can read a negative count and gcovr stops.
       env:
-        CFLAGS: "-O0 -g --coverage"
-        CXXFLAGS: "-O0 -g -DNDEBUG --coverage"
+        CFLAGS: "-O0 -g --coverage -fprofile-update=atomic"
+        CXXFLAGS: "-O0 -g -DNDEBUG --coverage -fprofile-update=atomic"
         LDFLAGS: "--coverage"
       run: |
         rm -rf build src/hmm_craft.egg-info

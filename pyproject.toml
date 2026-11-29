@@ -70,7 +70,7 @@ tests = [
 docs = [
     "matplotlib",
     "pydata_sphinx_theme",
-    "sphinx>=2.0",
+    "sphinx>=8.2",
     "sphinx-gallery",
 ]
 

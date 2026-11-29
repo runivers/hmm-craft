@@ -48,7 +48,7 @@ jobs:
       run: |
         python3 -m pip install --require-hashes --only-binary :all: \
           -r ci/lint_requirements.txt
-    - name: ruff check (pyflakes and syntax errors)
+    - name: ruff check (the rules selected in pyproject.toml)
       run: ruff check .
     - name: ruff format (every Python file in the formatter's style)
       run: ruff format --check .
