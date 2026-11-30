@@ -1099,6 +1099,10 @@ class GMMHMM(_emissions.BaseGMMHMM):
             n_clusters=nc, random_state=self.random_state, n_init=10
         )  # sklearn >=1.2 compat.
         cv = None  # covariance matrix
+        # The means of a state whose cluster has fewer samples than n_mix are
+        # drawn from random_state. One generator for the start, so that with
+        # an int seed two such states get different means.
+        random_state = check_random_state(self.random_state)
         # One thread, as in GaussianHMM._init. One block for all the k-means
         # calls of the start, since each entry into the limit has a cost.
         with threadpool_limits(limits=1):
@@ -1116,7 +1120,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 else:
                     if cv is None:
                         cv = compute_cv()
-                    m_cluster = np.random.multivariate_normal(
+                    m_cluster = random_state.multivariate_normal(
                         main_centroid, cov=cv, size=nm
                     )
                     means.append(m_cluster)

@@ -752,6 +752,111 @@ class TestGMMHMM_KmeansInit:
         assert_array_less(0, model.means_)
         assert_array_less(model.means_, 6)
 
+    @pytest.mark.parametrize(
+        "covariance_type", ["spherical", "diag", "full", "tied"]
+    )
+    def test_sparse_cluster_start_does_not_read_numpys_global_generator(
+        self, covariance_type
+    ):
+        """
+        With ``random_state=0``, the means drawn for a state whose k-means
+        cluster has fewer samples than ``n_mix`` are the same whatever
+        ``np.random.seed`` was called with.
+        """
+        X = _one_far_row()
+        np.random.seed(0)
+        first = _start_means(X, 0, covariance_type)
+        np.random.seed(1)
+        second = _start_means(X, 0, covariance_type)
+        assert first.tobytes() == second.tobytes()
+
+    @pytest.mark.parametrize(
+        "random_state",
+        [lambda: 0, lambda: np.random.RandomState(0)],
+        ids=["int", "RandomState"],
+    )
+    def test_sparse_cluster_start_repeats_with_the_same_random_state(
+        self, random_state
+    ):
+        """Two fits with the same seed, one after the other, start alike."""
+        X = _one_far_row()
+        first = _start_means(X, random_state())
+        second = _start_means(X, random_state())
+        assert first.tobytes() == second.tobytes()
+
+    @pytest.mark.parametrize(
+        "random_state",
+        [lambda: 0, lambda: np.random.RandomState(0)],
+        ids=["int", "RandomState"],
+    )
+    @pytest.mark.parametrize("far", [True, False], ids=["sparse", "dense"])
+    def test_start_with_a_random_state_leaves_numpys_global_generator(
+        self, far, random_state
+    ):
+        """
+        A start given ``random_state`` leaves numpy's global generator where
+        it was, with or without a cluster smaller than ``n_mix``.
+        """
+        X = _one_far_row(far)
+        np.random.seed(0)
+        before = np.random.get_state()
+        _start_means(X, random_state())
+        after = np.random.get_state()
+        assert before[1].tobytes() == after[1].tobytes()
+        assert before[2:] == after[2:]
+
+    def test_sparse_cluster_start_without_random_state_draws_from_numpy(self):
+        """
+        With ``random_state=None`` the start draws from numpy's global
+        ``RandomState``, the generator ``np.random.multivariate_normal``
+        draws from, in the order a ``RandomState`` passed in the same state
+        is drawn from.
+        """
+        assert np.random.multivariate_normal.__self__ is check_random_state(
+            None
+        )
+        X = _one_far_row()
+        np.random.seed(0)
+        from_numpy = _start_means(X, None)
+        from_instance = _start_means(X, np.random.RandomState(0))
+        assert from_numpy.tobytes() == from_instance.tobytes()
+
+    def test_two_sparse_clusters_get_different_means(self):
+        """
+        One generator serves the whole start: with an int ``random_state``,
+        two states whose clusters are smaller than ``n_mix`` draw different
+        means.
+        """
+        X = _one_far_row()
+        X[-2] = -1000
+        means = _start_means(X, 0, n_components=3)
+        assert len({state.tobytes() for state in means}) == 3
+
+
+def _one_far_row(far=True):
+    """
+    40 samples of two features. With ``far``, the last row is moved far from
+    the others: a k-means of two clusters gives it a cluster of its own, with
+    fewer samples than ``n_mix=2``.
+    """
+    X = np.random.RandomState(3).normal(size=(40, 2))
+    if far:
+        X[-1] = 1000
+    return X
+
+
+def _start_means(X, random_state, covariance_type="diag", n_components=2):
+    """The ``means_`` ``fit`` starts from, with no iteration."""
+    model = GMMHMM(
+        n_components,
+        n_mix=2,
+        covariance_type=covariance_type,
+        random_state=random_state,
+        n_iter=0,
+    )
+    model.fit(X)
+    return np.asarray(model.means_)
+
 
 class TestGMMHMM_MultiSequence:
     @pytest.mark.parametrize("covtype", ["diag", "spherical", "tied", "full"])

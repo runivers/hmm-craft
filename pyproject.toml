@@ -103,14 +103,11 @@ ignore = ["D107", "SIM300"]
 # Test functions are named for what they check. The tests seed and read
 # numpy's global generator; another generator would draw other data.
 "src/hmmcraft/tests/**" = ["D1", "NPY002"]
-# GMMHMM's start draws from numpy's global generator, as hmmlearn 0.3.3's
-# does, until the start uses a Generator.
-"src/hmmcraft/hmm.py" = ["NPY002"]
 # Command-line tools, documented by their usage text, and their tests.
 "scripts/**" = ["D1"]
 # The bit-equality check seeds numpy's global generator before each model,
-# since GMMHMM's start draws from it, and records its state; its tests check
-# that state.
+# since hmmlearn 0.3.3's GMMHMM start draws from it, and records its state;
+# its tests check that state.
 "scripts/bit_equality.py" = ["NPY002"]
 "scripts/test_bit_equality.py" = ["NPY002"]
 # The Sphinx configuration.

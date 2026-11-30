@@ -447,17 +447,21 @@ underflows returns here, where hmmlearn 0.3.3 raised the underflow error and
 computed no result (exception E7). A `PoissonHMM` fit with a non-zero
 `lambdas_prior` or `lambdas_weight` updates each state's rates with that
 state's own expected number of samples, where hmmlearn 0.3.3 used the number
-of all samples (exception E8). A one-dimensional prior of `n_components`
-entries holds one entry per state, where hmmlearn 0.3.3 read it along the
-features; the check's `PoissonHMM` priors have equal entries and as many
-features as states, so both readings give them the same prior. A `GMMHMM` fit
-with a `weights_prior` below 1 in which hmmlearn 0.3.3's update gave a state
-a negative mixture weight sets that state's negative numerators to 0 and
-divides by the sum of the others; the check has no such fit, and no exception
-for it. A fit that ends with a parameter its last M-step left NaN or infinite
-raises `ValueError` naming it, where hmmlearn 0.3.3 returned the model: no
-fitted value changes, and the check has no such fit. In the check above,
-every other fit equals 0.3.3's.
+of all samples (exception E8). Where the k-means of a `GMMHMM` start gives a
+state fewer samples than `n_mix`, that state's means are drawn from
+`random_state`, where hmmlearn 0.3.3 drew them from numpy's global generator;
+in the check only the `GMMHMM` underflow fits reach it, from a fixed start, so
+only the state of numpy's global generator after the fit differs (exception
+E9). A one-dimensional prior of `n_components` entries holds one entry per
+state, where hmmlearn 0.3.3 read it along the features; the check's
+`PoissonHMM` priors have equal entries and as many features as states, so both
+readings give them the same prior. A `GMMHMM` fit with a `weights_prior` below
+1 in which hmmlearn 0.3.3's update gave a state a negative mixture weight sets
+that state's negative numerators to 0 and divides by the sum of the others; the
+check has no such fit, and no exception for it. A fit that ends with a
+parameter its last M-step left NaN or infinite raises `ValueError` naming it,
+where hmmlearn 0.3.3 returned the model: no fitted value changes, and the check
+has no such fit. In the check above, every other fit equals 0.3.3's.
 
 **Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
 correctly and repeatably. Each one comes behind an option whose default keeps 0.3.3's result,
