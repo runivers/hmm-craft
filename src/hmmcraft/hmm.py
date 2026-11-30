@@ -401,6 +401,7 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         implementation="log",
         covars_floor=None,
         n_threads=1,
+        kmeans_params=None,
     ):
         """
         Parameters
@@ -553,6 +554,21 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             default, 1, starts no thread. A value that is not an integer
             of at least 1 (a boolean is not one) raises ValueError in
             :meth:`fit`.
+
+        kmeans_params : dict, optional
+            Keyword arguments for the :class:`sklearn.cluster.KMeans` that
+            starts :attr:`means_` (with "m" in ``init_params``, or when
+            :attr:`means_` is not set), such as ``n_init``, ``max_iter`` or
+            ``tol``. ``n_init`` is 10 unless the dict gives it; ``n_clusters``
+            is ``n_components``, and ``random_state`` is the model's. The
+            default, None, and an empty dict give ``n_init=10`` and
+            scikit-learn's defaults for the rest. :meth:`fit` raises ValueError
+            for a value that is neither None nor a dict and for a dict with
+            ``n_clusters`` or ``random_state``; scikit-learn raises for a key
+            or a value it does not accept. The dict is passed on as given and
+            is not modified. With ``copy_x=False`` scikit-learn centres ``X``
+            in place and restores it, which can change the caller's array in
+            the last bits; the fit then reads that array.
         """
         super().__init__(
             n_components,
@@ -575,6 +591,7 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         self.covars_prior = covars_prior
         self.covars_weight = covars_weight
         self.covars_floor = covars_floor
+        self.kmeans_params = kmeans_params
 
     means_ = _ConvertedAttribute(np.asarray)
     _mstep_values = (
@@ -584,9 +601,13 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
     )
 
     def __setstate__(self, state):
-        """Restore the model from a pickle, defaulting ``covars_floor``."""
-        # A model pickled before covars_floor existed has no such entry.
+        """
+        Restore the model from a pickle, defaulting ``covars_floor`` and
+        ``kmeans_params``.
+        """
+        # A model pickled before either existed has no such entry.
         state.setdefault("covars_floor", None)
+        state.setdefault("kmeans_params", None)
         super().__setstate__(state)
 
     def _compute_estep_factors(self):
@@ -601,14 +622,19 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         return None if factors is None else (covars, factors)
 
     def _init(self, X, lengths=None):
+        # Refused before the start draws anything. getattr: a subclass
+        # whose constructor never calls this class's.
+        kmeans_options = _utils.kmeans_options(
+            getattr(self, "kmeans_params", None)
+        )
         super()._init(X, lengths)
 
         if self._needs_init("m", "means_"):
             kmeans = cluster.KMeans(
                 n_clusters=self.n_components,
                 random_state=self.random_state,
-                n_init=10,
-            )  # sklearn <1.4 backcompat.
+                **kmeans_options,
+            )
             # One thread: scikit-learn's k-means adds per-thread partial
             # sums, so a seeded start would depend on the thread count.
             with threadpool_limits(limits=1):
@@ -894,6 +920,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
         init_params="stmcw",
         implementation="log",
         n_threads=1,
+        kmeans_params=None,
     ):
         """
         Parameters
@@ -1047,6 +1074,22 @@ class GMMHMM(_emissions.BaseGMMHMM):
             default, 1, starts no thread. A value that is not an integer
             of at least 1 (a boolean is not one) raises ValueError in
             :meth:`fit`.
+
+        kmeans_params : dict, optional
+            Keyword arguments for each :class:`sklearn.cluster.KMeans` that
+            starts :attr:`means_`, the one over all samples that assigns them
+            to the states and the one over each state's samples, such as
+            ``n_init``, ``max_iter`` or ``tol``. ``n_init`` is 10 unless the
+            dict gives it; ``n_clusters`` is ``n_components`` for the first and
+            ``n_mix`` for the others, and ``random_state`` is the model's. The
+            default, None, and an empty dict give ``n_init=10`` and
+            scikit-learn's defaults for the rest. :meth:`fit` raises ValueError
+            for a value that is neither None nor a dict and for a dict with
+            ``n_clusters`` or ``random_state``; scikit-learn raises for a key
+            or a value it does not accept. The dict is passed on as given and
+            is not modified. With ``copy_x=False`` scikit-learn centres ``X``
+            in place and restores it, which can change the caller's array in
+            the last bits; the fit then reads that array.
         """
         BaseHMM.__init__(
             self,
@@ -1071,6 +1114,13 @@ class GMMHMM(_emissions.BaseGMMHMM):
         self.means_weight = means_weight
         self.covars_prior = covars_prior
         self.covars_weight = covars_weight
+        self.kmeans_params = kmeans_params
+
+    def __setstate__(self, state):
+        """Restore the model from a pickle, defaulting ``kmeans_params``."""
+        # A model pickled before kmeans_params existed has no such entry.
+        state.setdefault("kmeans_params", None)
+        super().__setstate__(state)
 
     weights_ = _ConvertedAttribute(np.array)
     means_ = _ConvertedAttribute(np.array)
@@ -1083,6 +1133,11 @@ class GMMHMM(_emissions.BaseGMMHMM):
     )
 
     def _init(self, X, lengths=None):
+        # Refused before the start draws anything. getattr: a subclass
+        # whose constructor never calls this class's.
+        kmeans_options = _utils.kmeans_options(
+            getattr(self, "kmeans_params", None)
+        )
         super()._init(X, lengths=None)
         nc = self.n_components
         nf = self.n_features
@@ -1096,8 +1151,8 @@ class GMMHMM(_emissions.BaseGMMHMM):
         self._fix_priors_shape()
 
         main_kmeans = cluster.KMeans(
-            n_clusters=nc, random_state=self.random_state, n_init=10
-        )  # sklearn >=1.2 compat.
+            n_clusters=nc, random_state=self.random_state, **kmeans_options
+        )
         cv = None  # covariance matrix
         # The means of a state whose cluster has fewer samples than n_mix are
         # drawn from random_state. One generator for the start, so that with
@@ -1111,8 +1166,10 @@ class GMMHMM(_emissions.BaseGMMHMM):
             means = []
             for label in range(nc):
                 kmeans = cluster.KMeans(
-                    n_clusters=nm, random_state=self.random_state, n_init=10
-                )  # sklearn >=1.2 compat.
+                    n_clusters=nm,
+                    random_state=self.random_state,
+                    **kmeans_options,
+                )
                 X_cluster = X[np.where(labels == label)]
                 if X_cluster.shape[0] >= nm:
                     kmeans.fit(X_cluster)

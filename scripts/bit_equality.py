@@ -101,7 +101,10 @@ EXCEPTIONS = {
     ),
     "E6": (
         "fork additions",
-        "state_occupancy_ and the covars_floor and n_threads parameters",
+        (
+            "state_occupancy_ and the covars_floor, kmeans_params and "
+            "n_threads parameters"
+        ),
     ),
     "E7": (
         "hmm-craft issue 40",
@@ -136,7 +139,11 @@ UNDERFLOW_ERROR = [
 ]
 
 FORK_ONLY_ARRAYS = ("state_occupancy_",)
-FORK_ONLY_PARAMS = {"covars_floor": None, "n_threads": 1}
+FORK_ONLY_PARAMS = {
+    "covars_floor": None,
+    "kmeans_params": None,
+    "n_threads": 1,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1777,7 +1784,7 @@ class _Case:
             return False
         for key in list(self.pending):
             if key not in FORK_ONLY_ARRAYS and not key.startswith(
-                "params:covars_floor"
+                ("params:covars_floor", "params:kmeans_params")
             ):
                 self.pending.pop(key)
         self.result.fire("E4", self.name)

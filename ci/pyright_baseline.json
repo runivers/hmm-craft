@@ -11,7 +11,7 @@
     "reportIndexIssue": 2
   },
   "src/hmmcraft/hmm.py": {
-    "reportArgumentType": 8,
+    "reportArgumentType": 5,
     "reportAttributeAccessIssue": 9,
     "reportCallIssue": 2,
     "reportIndexIssue": 5,
@@ -111,7 +111,7 @@
     "reportOptionalMemberAccess": 5
   },
   "src/hmmcraft/vhmm.py": {
-    "reportArgumentType": 39,
+    "reportArgumentType": 38,
     "reportAttributeAccessIssue": 12,
     "reportCallIssue": 21,
     "reportIndexIssue": 12,

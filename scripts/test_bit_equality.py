@@ -215,8 +215,13 @@ def test_extra_fork_key_fails_unless_named(tmp_path):
 
 @pytest.mark.parametrize(
     "name, default, other",
-    [("covars_floor", None, 0.5), ("n_threads", 1, 2)],
-    ids=["covars_floor", "n_threads"],
+    [
+        ("covars_floor", None, 0.5),
+        ("kmeans_params", None, {"n_init": 1}),
+        ("kmeans_params", None, {}),
+        ("n_threads", 1, 2),
+    ],
+    ids=["covars_floor", "kmeans_params", "kmeans_params-empty", "n_threads"],
 )
 def test_extra_fork_parameter_fails_unless_named(
     tmp_path, name, default, other
@@ -383,6 +388,25 @@ def test_e4_applies_only_where_covariances_are_fitted_without_means(tmp_path):
     ref, fork = pair(params="st")
     fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
     assert run(tmp_path / "st", [ref], [fork], allow=("E4",)).code == 1
+
+
+@pytest.mark.parametrize(
+    "name, default, other",
+    [("covars_floor", None, 0.5), ("kmeans_params", None, {"n_init": 1})],
+    ids=["covars_floor", "kmeans_params"],
+)
+def test_e4_leaves_a_fork_parameter_to_e6(tmp_path, name, default, other):
+    """E4 excuses the fitted arrays, not a ``GaussianHMM`` parameter the
+    fork adds: its value is still compared, by E6."""
+    ref, fork = pair(params="stc")
+    fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
+    with_occupancy(fork)
+    fork["params"][name] = default
+    result = run(tmp_path / "default", [ref], [fork], allow=("E4", "E6"))
+    assert result.code == 0
+    fork["params"][name] = other
+    result = run(tmp_path / "set", [ref], [fork], allow=("E4", "E6"))
+    assert [d.key for d in result.differences] == ["params:" + name]
 
 
 def test_e4_stays_silent_when_the_two_fits_are_equal(tmp_path):

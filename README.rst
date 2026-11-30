@@ -65,6 +65,10 @@ What differs from hmmlearn 0.3.3
   E-step on several threads, one sequence per thread at a time.
   ``DIFFERENCES.md`` names the data and versions on which two and four threads
   give the fits of one. The default, 1, starts no thread.
+* ``kmeans_params``: options for the scikit-learn ``KMeans`` that starts
+  ``GaussianHMM``, ``GMMHMM`` and ``VariationalGaussianHMM``, such as
+  ``n_init`` or ``max_iter``. The default, ``None``, gives hmmlearn 0.3.3's
+  start.
 * A ``GaussianHMM`` that updates covariances but not means (``params``
   containing ``"c"`` without ``"m"``) now estimates its covariances. What
   hmmlearn 0.3.3 returned there was not an estimate, or raised; the exact

@@ -16,6 +16,8 @@ Unreleased
 - Changed: a ``GMMHMM`` start whose k-means gives a state fewer samples than ``n_mix`` draws its
   means from ``random_state`` when set, not numpy's global generator; such fits change.
 - Changed: the ``docs`` extra needs Sphinx 8.2 or newer, which its theme requires.
+- Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
+  their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 

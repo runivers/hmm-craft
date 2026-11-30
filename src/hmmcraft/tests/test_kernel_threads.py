@@ -309,13 +309,23 @@ def test_one_thread_cuts_the_blocks_of_the_default(monkeypatch):
 
 # The parameter ---------------------------------------------------------------
 
+KMEANS_LAST = ["n_threads", "kmeans_params"]
+LAST_PARAMETERS = {
+    hmm.GaussianHMM: KMEANS_LAST,
+    hmm.GMMHMM: KMEANS_LAST,
+    vhmm.VariationalGaussianHMM: KMEANS_LAST,
+}
+
 
 @pytest.mark.parametrize("cls", CLASSES, ids=lambda cls: cls.__name__)
-def test_n_threads_is_the_last_parameter_of_every_model(cls):
-    """Default 1; stored as given, read by ``get_params``, kept by
-    ``clone``; a value is tested by ``fit`` only."""
+def test_n_threads_keeps_its_place_in_every_model(cls):
+    """``n_threads`` is the last parameter, or the one before
+    ``kmeans_params`` where a model has that last. Default 1; stored as
+    given, read by ``get_params``, kept by ``clone``; a value is tested by
+    ``fit`` only."""
     parameters = inspect.signature(cls.__init__).parameters
-    assert list(parameters)[-1] == "n_threads"
+    last = LAST_PARAMETERS.get(cls, ["n_threads"])
+    assert list(parameters)[-len(last) :] == last
     assert parameters["n_threads"].default == 1
     assert cls().n_threads == 1
     assert cls().get_params()["n_threads"] == 1
