@@ -1,6 +1,8 @@
 """Private utilities."""
 
 import warnings
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 
@@ -35,6 +37,33 @@ def split_X_lengths(X, lengths):
         )
     cs = np.cumsum(lengths, dtype=np.intp)
     return np.split(X, cs)[:-1]
+
+
+def kmeans_options(kmeans_params):
+    """
+    Return the keyword arguments of the ``KMeans`` that start a model,
+    other than ``n_clusters`` and ``random_state``: ``n_init=10`` updated
+    with *kmeans_params*, in a new dict. Raise ValueError if
+    *kmeans_params* is neither None nor a mapping, or holds ``n_clusters``
+    or ``random_state``, which the model sets.
+    """
+    # n_init is given, as hmmlearn 0.3.3 gives it: scikit-learn 1.2 and 1.3
+    # warn when it is not, and 1.4 changed its default to "auto".
+    options: dict[str, Any] = {"n_init": 10}
+    if kmeans_params is None:
+        return options
+    if not isinstance(kmeans_params, Mapping):
+        # ValueError for every invalid value, as the parameter documents.
+        raise ValueError(  # noqa: TRY004
+            f"kmeans_params must be None or a dict, got {kmeans_params!r}"
+        )
+    for key in ("n_clusters", "random_state"):
+        if key in kmeans_params:
+            raise ValueError(
+                f"kmeans_params cannot contain {key!r}: the model sets it"
+            )
+    options.update(kmeans_params)
+    return options
 
 
 # Copied from scikit-learn 0.19.

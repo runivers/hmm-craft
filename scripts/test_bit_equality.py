@@ -43,6 +43,7 @@ DATA_SHA256 = {"d": "0" * 64}
 MASS = np.array([1.0, 2.0, 3.0])
 ALL_BUT_E6 = tuple(e for e in be.EXCEPTIONS if e != "E6")
 ALL_BUT_E8 = tuple(e for e in be.EXCEPTIONS if e != "E8")
+ALL_BUT_E9 = tuple(e for e in be.EXCEPTIONS if e != "E9")
 
 
 def _posteriors():
@@ -214,8 +215,13 @@ def test_extra_fork_key_fails_unless_named(tmp_path):
 
 @pytest.mark.parametrize(
     "name, default, other",
-    [("covars_floor", None, 0.5), ("n_threads", 1, 2)],
-    ids=["covars_floor", "n_threads"],
+    [
+        ("covars_floor", None, 0.5),
+        ("kmeans_params", None, {"n_init": 1}),
+        ("kmeans_params", None, {}),
+        ("n_threads", 1, 2),
+    ],
+    ids=["covars_floor", "kmeans_params", "kmeans_params-empty", "n_threads"],
 )
 def test_extra_fork_parameter_fails_unless_named(
     tmp_path, name, default, other
@@ -382,6 +388,25 @@ def test_e4_applies_only_where_covariances_are_fitted_without_means(tmp_path):
     ref, fork = pair(params="st")
     fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
     assert run(tmp_path / "st", [ref], [fork], allow=("E4",)).code == 1
+
+
+@pytest.mark.parametrize(
+    "name, default, other",
+    [("covars_floor", None, 0.5), ("kmeans_params", None, {"n_init": 1})],
+    ids=["covars_floor", "kmeans_params"],
+)
+def test_e4_leaves_a_fork_parameter_to_e6(tmp_path, name, default, other):
+    """E4 excuses the fitted arrays, not a ``GaussianHMM`` parameter the
+    fork adds: its value is still compared, by E6."""
+    ref, fork = pair(params="stc")
+    fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
+    with_occupancy(fork)
+    fork["params"][name] = default
+    result = run(tmp_path / "default", [ref], [fork], allow=("E4", "E6"))
+    assert result.code == 0
+    fork["params"][name] = other
+    result = run(tmp_path / "set", [ref], [fork], allow=("E4", "E6"))
+    assert [d.key for d in result.differences] == ["params:" + name]
 
 
 def test_e4_stays_silent_when_the_two_fits_are_equal(tmp_path):
@@ -611,8 +636,10 @@ def test_cli_exit_status_follows_the_result(tmp_path, capsys):
     assert be.main(["compare", str(ref_dir), str(fork_dir)]) == 1
     out = capsys.readouterr().out
     assert "means_" in out
+    unknown = f"E{len(be.EXCEPTIONS) + 1}"
+    assert unknown not in be.EXCEPTIONS
     with pytest.raises(SystemExit):
-        be.main(["compare", str(ref_dir), str(fork_dir), "--allow", "E9"])
+        be.main(["compare", str(ref_dir), str(fork_dir), "--allow", unknown])
 
 
 def test_data_are_reproducible_and_pure_numpy():
@@ -1563,3 +1590,154 @@ def test_e8_stays_silent_when_the_two_fits_are_equal(tmp_path):
     result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
     assert result.code == 0, result.differences
     assert not result.fired["E8"]
+
+
+# E9: a GMMHMM start that draws from random_state ----------------------------
+
+GLOBAL_KEYS = {"global_random_key", "global_random_pos"}
+
+
+def _global_state(seed, draws):
+    """The global generator's two recorded keys after ``draws`` normals."""
+    rs = np.random.RandomState(seed)
+    rs.standard_normal(draws)
+    _, key, pos, _, _ = rs.get_state()
+    return {"global_random_key": key, "global_random_pos": np.asarray(pos)}
+
+
+def gmm_fit_pair():
+    """
+    A ``GMMHMM`` fit given ``random_state=0``: the reference drew from
+    numpy's global generator, the fork left it as the dump seeded it.
+    """
+    ref = fit_case("g", cls="GMMHMM")
+    ref["params"] = {"n_iter": 10, "random_state": 0}
+    ref["arrays"].update(
+        random_state_key=np.arange(4, dtype=np.uint32),
+        random_state_pos=np.asarray(4),
+        **_global_state(be.GLOBAL_SEED, 8),
+    )
+    fork = with_occupancy(copy.deepcopy(ref))
+    fork["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
+    return ref, fork
+
+
+def gmm_underflow_fit_pair():
+    """An underflow fit of a ``GMMHMM``, built as ``underflow_fit_pair``."""
+    ref, fork = underflow_fit_pair()
+    for side in (ref, fork):
+        side["meta"]["cls"] = "GMMHMM"
+    fork["params"] = {"n_iter": 10, "random_state": 0}
+    ref["arrays"].update(_global_state(be.GLOBAL_SEED, 8))
+    fork["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
+    return ref, fork
+
+
+def test_e9_excuses_the_global_generator_of_a_gmm_fit_only_when_allowed(
+    tmp_path,
+):
+    ref, fork = gmm_fit_pair()
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E9)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == GLOBAL_KEYS
+    assert not result.fired["E9"]
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E9"] == 2
+    assert result.examples["E9"] == ["g"]
+
+
+def test_e7_leaves_the_global_generator_of_an_underflow_fit_compared(
+    tmp_path,
+):
+    """
+    E7 excuses every result of an underflow fit but the global generator's
+    state; E9 excuses that state for a ``GMMHMM`` given ``random_state``.
+    """
+    ref, fork = gmm_underflow_fit_pair()
+    result = run(tmp_path / "off", [ref], [fork], allow=("E7",))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == GLOBAL_KEYS
+    assert result.fired["E7"] == 1
+    result = run(tmp_path / "on", [ref], [fork], allow=("E7", "E9"))
+    assert result.code == 0, result.differences
+    assert result.fired["E7"] == 1
+    assert result.fired["E9"] == 2
+
+
+def _break_e9(ref, fork, change):
+    if change == "fork-moved":
+        fork["arrays"].update(_global_state(be.GLOBAL_SEED + 1, 8))
+    elif change == "another-class":
+        for side in (ref, fork):
+            side["meta"]["cls"] = "GaussianHMM"
+    elif change == "random-state-none":
+        for side in (ref, fork):
+            side["params"]["random_state"] = None
+    elif change == "fit-raised":
+        fork["params"] = None
+        fork["errors"] = {"fit": ["ValueError", "boom"]}
+    elif change == "one-ulp":
+        value = fork["arrays"]["means_"]
+        value[0, 0] = np.nextafter(value[0, 0], np.inf)
+    elif change == "model-random-state":
+        fork["arrays"]["random_state_pos"] = np.asarray(5)
+
+
+@pytest.mark.parametrize(
+    "change, keys, fired",
+    [
+        pytest.param("fork-moved", {"E9", *GLOBAL_KEYS}, 0, id="fork-moved"),
+        pytest.param("another-class", GLOBAL_KEYS, 0, id="another-class"),
+        pytest.param(
+            "random-state-none", GLOBAL_KEYS, 0, id="random-state-none"
+        ),
+        pytest.param(
+            "fit-raised",
+            {"errors:fit", "params", "state_occupancy_", *GLOBAL_KEYS},
+            0,
+            id="fit-raised",
+        ),
+        pytest.param("one-ulp", {"means_"}, 2, id="one-ulp"),
+        pytest.param(
+            "model-random-state",
+            {"random_state_pos"},
+            2,
+            id="model-random-state",
+        ),
+    ],
+)
+def test_e9_fails_outside_its_shape(tmp_path, change, keys, fired):
+    """
+    E9 excuses only the two keys of the global generator, only in a
+    ``GMMHMM`` fit given ``random_state``, and only where the fork left that
+    generator as the dump seeded it; every other difference stays.
+    """
+    ref, fork = gmm_fit_pair()
+    _break_e9(ref, fork, change)
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == keys
+    assert result.fired["E9"] == fired
+
+
+def test_e9_does_not_apply_to_a_pickled_model(tmp_path):
+    ref, fork = gmm_fit_pair()
+    fork_fit = with_occupancy(copy.deepcopy(ref))
+    fork["meta"] = dict(fork["meta"], name="pickled:g", kind="pickled")
+    fork["arrays"] = {
+        k: fork["arrays"][k] for k in ("score", "means_", *GLOBAL_KEYS)
+    }
+    result = run(tmp_path, [ref], [fork_fit, fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.case for d in result.differences} == {"pickled:g"}
+    assert {d.key for d in result.differences} == GLOBAL_KEYS
+    assert not result.fired["E9"]
+
+
+def test_e9_stays_silent_when_the_two_fits_are_equal(tmp_path):
+    ref, _ = gmm_fit_pair()
+    fork = with_occupancy(copy.deepcopy(ref))
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert not result.fired["E9"]

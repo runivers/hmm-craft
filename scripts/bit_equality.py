@@ -61,6 +61,8 @@ SEQUENCE_LENGTHS = (300, 200)
 SHORT_LENGTHS = np.tile([1, 2, 3, 5, 8, 13, 21, 34, 55, 89], 22)
 N_TRIALS = 5
 MODEL_SEED = 0
+# The seed of numpy's global generator before each model of the dump.
+GLOBAL_SEED = 0
 SAMPLE_SEED = 1
 N_SAMPLES = 50
 COVARIANCE_TYPES = ("spherical", "diag", "full", "tied")
@@ -99,7 +101,10 @@ EXCEPTIONS = {
     ),
     "E6": (
         "fork additions",
-        "state_occupancy_ and the covars_floor and n_threads parameters",
+        (
+            "state_occupancy_ and the covars_floor, kmeans_params and "
+            "n_threads parameters"
+        ),
     ),
     "E7": (
         "hmm-craft issue 40",
@@ -116,6 +121,13 @@ EXCEPTIONS = {
             "own mass"
         ),
     ),
+    "E9": (
+        "hmm-craft issue 43",
+        (
+            "the GMMHMM start draws the means of a cluster smaller than "
+            "n_mix from random_state, not numpy's global generator"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -127,7 +139,11 @@ UNDERFLOW_ERROR = [
 ]
 
 FORK_ONLY_ARRAYS = ("state_occupancy_",)
-FORK_ONLY_PARAMS = {"covars_floor": None, "n_threads": 1}
+FORK_ONLY_PARAMS = {
+    "covars_floor": None,
+    "kmeans_params": None,
+    "n_threads": 1,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1014,7 +1030,7 @@ def _fit_recorded(modules, case, data, plain_arrays):
         getattr(modules[_CLASSES[case["cls"]][0]], case["cls"]),
         case["stat_key"],
     )
-    np.random.seed(0)
+    np.random.seed(GLOBAL_SEED)
     model = build_model(modules, case, data)
     model.__class__ = recorder_cls
     model.fit(data["X"], data["lengths"])
@@ -1037,7 +1053,7 @@ def _fit_recorded(modules, case, data, plain_arrays):
 def _dump_fit(modules, case, data, pickle_dir):
     arrays, errors = {}, {}
     X, lengths = data["X"], data["lengths"]
-    np.random.seed(0)
+    np.random.seed(GLOBAL_SEED)
     model = build_model(modules, case, data)
     params = None
     try:
@@ -1084,7 +1100,7 @@ def _dump_underflow(modules, case, data):
     arrays, errors = {}, {}
     family = data[case["data"]]
     X, lengths = family["X"], family["lengths"]
-    np.random.seed(0)
+    np.random.seed(GLOBAL_SEED)
     model = _underflow_model(modules, case, data)
     params = None
     if case["step"] == "predict":
@@ -1496,6 +1512,9 @@ _PROBE_STEPS = (
     "bic",
 )
 _PICKLED = "pickled:"
+# The state of numpy's global generator after a fit, as ``_model_arrays``
+# records it.
+_GLOBAL_RANDOM_KEYS = ("global_random_key", "global_random_pos")
 # The prediction steps E7 applies to -> the keys each records.
 _E7_STEPS = {
     "score": ("score",),
@@ -1726,6 +1745,12 @@ class _Case:
             and any(key in self.pending for key in _E8_KEYS)
         ):
             e8_clean = self._rule_e8()
+        if (
+            "E9" in allow
+            and self._e9_applies()
+            and any(key in self.pending for key in _GLOBAL_RANDOM_KEYS)
+        ):
+            self._rule_e9()
         if "E6" in allow:
             self._rule_e6(skip_ref=e4_clean or e8_clean)
         for key, text in self.pending.items():
@@ -1759,7 +1784,7 @@ class _Case:
             return False
         for key in list(self.pending):
             if key not in FORK_ONLY_ARRAYS and not key.startswith(
-                "params:covars_floor"
+                ("params:covars_floor", "params:kmeans_params")
             ):
                 self.pending.pop(key)
         self.result.fire("E4", self.name)
@@ -1847,7 +1872,11 @@ class _Case:
         if bad:
             self.problem("E7", f"non-finite in the fork: {bad}")
             return
-        self.pending.clear()
+        # The state of numpy's global generator is not a result of the fit:
+        # it stays compared.
+        for key in list(self.pending):
+            if key not in _GLOBAL_RANDOM_KEYS:
+                self.pending.pop(key)
         self.result.fire("E7", self.name)
 
     # E8 -----------------------------------------------------------------
@@ -1903,6 +1932,39 @@ class _Case:
         for key in keys:
             self.excuse("E8", key)
         return True
+
+    # E9 -----------------------------------------------------------------
+
+    def _e9_applies(self):
+        meta, params = self.meta, self.fork.get("params")
+        return (
+            meta.get("cls") == "GMMHMM"
+            and (
+                meta["kind"] == "fit"
+                or (meta["kind"] == "underflow" and meta.get("step") == "fit")
+            )
+            and params is not None
+            and params.get("random_state") is not None
+        )
+
+    def _rule_e9(self):
+        # Excused only where the fork left numpy's global generator as the
+        # dump seeded it before the model: nothing of the fit drew from it.
+        _, key, pos, _, _ = np.random.RandomState(GLOBAL_SEED).get_state()
+        seeded = {"global_random_key": key, "global_random_pos": pos}
+        fork = self.fork["arrays"]
+        for name in _GLOBAL_RANDOM_KEYS:
+            if name not in self.pending:
+                continue
+            if name not in fork or not _same(
+                np.asarray(seeded[name]), fork[name]
+            ):
+                self.problem(
+                    "E9",
+                    f"{name}: the fork moved numpy's global generator",
+                )
+                continue
+            self.excuse("E9", name)
 
     # E6 -----------------------------------------------------------------
 

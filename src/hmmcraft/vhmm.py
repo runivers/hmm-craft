@@ -450,6 +450,7 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         init_params="stmc",
         implementation="log",
         n_threads=1,
+        kmeans_params=None,
     ):
         """
         Parameters
@@ -545,6 +546,23 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
             default, 1, starts no thread. A value that is not an integer
             of at least 1 (a boolean is not one) raises ValueError in
             :meth:`fit`.
+
+        kmeans_params : dict, optional
+            Keyword arguments for the :class:`sklearn.cluster.KMeans` that
+            starts the fit, whatever ``init_params`` says (it gives
+            :attr:`means_posterior_` and :attr:`beta_posterior_` under "m" and
+            :attr:`dof_posterior_` and :attr:`scale_posterior_` under "c"),
+            such as ``n_init``, ``max_iter`` or ``tol``. ``n_init`` is 10
+            unless the dict gives it; ``n_clusters`` is ``n_components``, and
+            ``random_state`` is the model's. The default, None, and an empty
+            dict give ``n_init=10`` and scikit-learn's defaults for the rest.
+            :meth:`fit` raises ValueError for a value that is neither None nor
+            a dict and for a dict with ``n_clusters`` or ``random_state``;
+            scikit-learn raises for a key or a value it does not accept. The
+            dict is passed on as given and is not modified. With
+            ``copy_x=False`` scikit-learn centres ``X`` in place and restores
+            it, which can change the caller's array in the last bits; the fit
+            then reads that array.
         """
         super().__init__(
             n_components=n_components,
@@ -565,6 +583,13 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         self.beta_prior = beta_prior
         self.dof_prior = dof_prior
         self.scale_prior = scale_prior
+        self.kmeans_params = kmeans_params
+
+    def __setstate__(self, state):
+        """Restore the model from a pickle, defaulting ``kmeans_params``."""
+        # A model pickled before kmeans_params existed has no such entry.
+        state.setdefault("kmeans_params", None)
+        super().__setstate__(state)
 
     means_prior_ = _ConvertedAttribute(_as_float_array)
     means_posterior_ = _ConvertedAttribute(_as_float_array)
@@ -603,6 +628,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
             Lengths of the individual sequences in ``X``. The sum of
             these should be ``n_samples``.
         """
+        # Refused before the start draws anything. getattr: a subclass
+        # whose constructor never calls this class's.
+        kmeans_options = _utils.kmeans_options(
+            getattr(self, "kmeans_params", None)
+        )
         super()._init(X, lengths)
 
         X_mean = X.mean(axis=0)
@@ -611,8 +641,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         kmeans = cluster.KMeans(
             n_clusters=self.n_components,
             random_state=self.random_state,
-            n_init=10,
-        )  # sklearn >=1.2 compat.
+            **kmeans_options,
+        )
         # One thread: scikit-learn's k-means adds per-thread partial sums,
         # so a seeded start would depend on the thread count.
         with threadpool_limits(limits=1):

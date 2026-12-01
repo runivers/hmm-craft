@@ -229,7 +229,7 @@ A model class supplies these hooks; the loop never changes per class:
 
 | Hook | Does |
 |---|---|
-| `_init` | sets the starting parameters named in `init_params`, and any that is not yet set (k-means for Gaussian means, for instance, run on one thread) |
+| `_init` | sets the starting parameters named in `init_params`, and any that is not yet set (k-means for Gaussian means, for instance, run on one thread with the options of `kmeans_params`, which the three classes that run it refuse there, first, when invalid) |
 | `_check` | validates shapes (`GaussianHMM`'s `means_` among them), reading the model and writing nothing; in the five expectation-maximization models, also that probabilities sum to one with no negative entry and that emission parameters are finite; in the variational models only what both `fit` and a prediction read (`VariationalGaussianHMM`: no NaN in `means_posterior_`). `VariationalGaussianHMM` does not test there the shapes of its start and transition priors and posteriors, which no prediction reads |
 | `_store_checked` | called by `fit` alone, after `_check`: stores what the checked parameters imply (`GaussianHMM`: `n_features` from `means_`, then the shapes of the priors the M-step reads under `params`, and the symmetry of a `full` or `tied` `covars_prior`); `GMMHMM`: the symmetry of a `full` or `tied` `covars_prior` under `"c"`; the variational models test there the values only `fit` reads: the shapes of the start and transition priors and posteriors, every prior and posterior finite (`beta_posterior_`: no NaN, and no infinity when `"m"` is not in `params`); the base class tests `n_threads` and stores nothing |
 | `_check_for_prediction` | called by `score`/`score_samples`, `decode` and `sample` after `_check`, never by `fit`: the variational models test there the values only a prediction reads, `startprob_`, `transmat_` and `emissionprob_` finite and non-negative, `covars_` without NaN; the base class tests nothing |
@@ -441,23 +441,28 @@ with AVX-512 and numpy before 2.0.2: the log-determinant of the `full` and
 `tied` log-densities is taken in place on a contiguous copy, which, as read
 from numpy's code, always gets numpy's vector loop there, whatever the
 allocator; its last bits can then differ from 0.3.3's.
-`GaussianHMM(covars_floor=...)` changes fits only when it is set. With
+`GaussianHMM(covars_floor=...)` and the `kmeans_params` of the three k-means
+starts change fits only when set. With
 `implementation="scaling"`, a fit on a sequence whose scaled forward pass
 underflows returns here, where hmmlearn 0.3.3 raised the underflow error and
 computed no result (exception E7). A `PoissonHMM` fit with a non-zero
 `lambdas_prior` or `lambdas_weight` updates each state's rates with that
 state's own expected number of samples, where hmmlearn 0.3.3 used the number
-of all samples (exception E8). A one-dimensional prior of `n_components`
-entries holds one entry per state, where hmmlearn 0.3.3 read it along the
-features; the check's `PoissonHMM` priors have equal entries and as many
-features as states, so both readings give them the same prior. A `GMMHMM` fit
-with a `weights_prior` below 1 in which hmmlearn 0.3.3's update gave a state
-a negative mixture weight sets that state's negative numerators to 0 and
-divides by the sum of the others; the check has no such fit, and no exception
-for it. A fit that ends with a parameter its last M-step left NaN or infinite
-raises `ValueError` naming it, where hmmlearn 0.3.3 returned the model: no
-fitted value changes, and the check has no such fit. In the check above,
-every other fit equals 0.3.3's.
+of all samples (exception E8). Where the k-means of a `GMMHMM` start gives a
+state fewer samples than `n_mix`, that state's means are drawn from
+`random_state`, where hmmlearn 0.3.3 drew them from numpy's global generator;
+in the check only the `GMMHMM` underflow fits reach it, from a fixed start, so
+only the state of numpy's global generator after the fit differs (exception
+E9). A one-dimensional prior of `n_components` entries holds one entry per
+state, where hmmlearn 0.3.3 read it along the features; the check's
+`PoissonHMM` priors have equal entries and as many features as states, so both
+readings give them the same prior. A `GMMHMM` fit with a `weights_prior` below
+1 in which hmmlearn 0.3.3's update gave a state a negative mixture weight sets
+that state's negative numerators to 0 and divides by the sum of the others; the
+check has no such fit, and no exception for it. A fit that ends with a
+parameter its last M-step left NaN or infinite raises `ValueError` naming it,
+where hmmlearn 0.3.3 returned the model: no fitted value changes, and the check
+has no such fit. In the check above, every other fit equals 0.3.3's.
 
 **Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
 correctly and repeatably. Each one comes behind an option whose default keeps 0.3.3's result,
