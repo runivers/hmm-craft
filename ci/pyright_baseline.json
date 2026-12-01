@@ -1,7 +1,7 @@
 {
   "src/hmmcraft/_emissions.py": {
     "reportArgumentType": 39,
-    "reportAttributeAccessIssue": 62,
+    "reportAttributeAccessIssue": 61,
     "reportOptionalSubscript": 3
   },
   "src/hmmcraft/base.py": {

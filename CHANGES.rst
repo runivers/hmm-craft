@@ -9,6 +9,8 @@ Unreleased
 
 - Fixed: ``fit`` keeps a ``GaussianHMM`` state's mean and covariance and a ``GMMHMM`` component's
   covariance with no posterior mass, and gives no ``GMMHMM`` weight below 0; see DIFFERENCES.md.
+- Fixed: with scipy 1.18, float16 and finite long double give the same results and no warning; a
+  float64 ``MultinomialHMM`` row off 1 works; ``GMMHMM`` ``aic``/``bic`` change; see DIFFERENCES.md.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an
@@ -16,6 +18,8 @@ Unreleased
 - Changed: a ``GMMHMM`` start whose k-means gives a state fewer samples than ``n_mix`` draws its
   means from ``random_state`` when set, not numpy's global generator; such fits change.
 - Changed: the ``docs`` extra needs Sphinx 8.2 or newer, which its theme requires.
+- Changed: ``GMMHMM.fit`` with ``full`` or ``tied`` covariances factors each covariance once per
+  E-step, not at every sequence; same results in DIFFERENCES.md's check.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,

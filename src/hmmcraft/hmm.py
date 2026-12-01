@@ -150,7 +150,7 @@ def _floor_covars(covars, covariance_type, min_covar):
         return np.maximum(covars, min_covar)
 
     def floor_matrix(cv):
-        eigvals, eigvecs = linalg.eigh(cv)
+        eigvals, eigvecs = linalg.eigh(_utils.as_lapack_dtype(cv))
         if eigvals.min() >= min_covar:
             return cv
         return (eigvecs * np.maximum(eigvals, min_covar)) @ eigvecs.T
@@ -1132,6 +1132,32 @@ class GMMHMM(_emissions.BaseGMMHMM):
         ("c", "covars_"),
     )
 
+    def _compute_estep_factors(self):
+        # The covariance array and, per state, the factors of its mixture
+        # covariances as the full and tied densities compute them (tied:
+        # the state's one covariance, factored once); None for the other
+        # types, and when any state's are not held (stats._covar_factors):
+        # every density call then factors as without them.
+        means = getattr(self, "means_", None)
+        covars = getattr(self, "covars_", None)
+        if not (
+            type(means) is np.ndarray
+            and type(covars) is np.ndarray
+            and means.ndim == 3
+            and covars.shape[:1] == means.shape[:1]
+        ):
+            return None
+        covariance_type = self.covariance_type
+        held = []
+        for state_means, state_covars in zip(means, covars, strict=True):
+            factors = _covar_factors(
+                state_means, state_covars, covariance_type
+            )
+            if factors is None:
+                return None
+            held.append(factors)
+        return covars, held
+
     def _init(self, X, lengths=None):
         # Refused before the start draws anything. getattr: a subclass
         # whose constructor never calls this class's.
@@ -1372,7 +1398,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
                     raise ValueError(
                         f"Covariance of state #{i} is not symmetric"
                     )
-                min_eigvalsh = linalg.eigvalsh(covar).min()
+                min_eigvalsh = linalg.eigvalsh(
+                    _utils.as_lapack_dtype(covar)
+                ).min()
                 if min_eigvalsh < 0:
                     raise ValueError(
                         f"Covariance of state #{i} is not positive definite"
@@ -1389,7 +1417,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
                             f"Covariance of state #{i}, mixture #{j} is not "
                             f"symmetric"
                         )
-                    min_eigvalsh = linalg.eigvalsh(covar).min()
+                    min_eigvalsh = linalg.eigvalsh(
+                        _utils.as_lapack_dtype(covar)
+                    ).min()
                     if min_eigvalsh < 0:
                         raise ValueError(
                             f"Covariance of state #{i}, mixture #{j} is not "

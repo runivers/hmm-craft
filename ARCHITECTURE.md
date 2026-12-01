@@ -201,29 +201,43 @@ mixture posteriors as ones, the value hmmlearn 0.3.3 computes there. In
 every other case, and outside `fit`, the statistics compute them again and
 prediction sets nothing.
 
-`GaussianHMM` with `full` or `tied` covariances factors each covariance once
-per E-step computed by blocks. Before the first block, `_do_estep` calls
-`_compute_estep_factors` and keeps what it returns in the private attribute
-`_estep_factors`; it drops them after the last sequence's statistics, or
-when a hook raises. For `GaussianHMM` that is the covariance array and, per state, the
-Cholesky factor and the log-determinant the `full` and `tied` log-densities
-compute from the covariance alone (`tied`: one factor for every state);
-every other class returns `None`. `_compute_log_likelihood` gives them to
-the density while `_covars_` is still that array, so each sequence's call
-makes its triangular solves with the array `scipy.linalg.cholesky`
-returned, and `scipy.linalg.solve_triangular` takes the same LAPACK path as
-without them. Nothing is kept, and every call factors as in hmmlearn 0.3.3,
-when the covariances are not a C-ordered float64 `numpy.ndarray` of the
-shape the means imply, or one of them cannot be factored: the density then
-raises where it raised before. The sequence-by-sequence E-step and the
-predictions factor at each call. `tests/test_stats.py` compares the density
-with and without kept factors as bytes, with its warnings and errors.
+`GaussianHMM` and `GMMHMM` with `full` or `tied` covariances factor each
+covariance once per E-step computed by blocks. Before the first block,
+`_do_estep` calls `_compute_estep_factors` and keeps what it returns in the
+private attribute `_estep_factors`; it drops them after the last sequence's
+statistics, or when a hook raises. For `GaussianHMM` that is the covariance
+array and, per state, the Cholesky factor and the log-determinant the `full`
+and `tied` log-densities compute from the covariance alone (`tied`: one
+factor for every state). For `GMMHMM` it is the covariance array and, per
+state, one such pair per mixture component (`tied`: the state's one
+covariance, factored once, its pair for every component). Every other class
+returns `None`. `_compute_log_likelihood` (`GMMHMM`:
+`_compute_log_weighted_gaussian_densities`, for each state) gives them to the
+density while `_covars_` (`GMMHMM`: `covars_`) is still that array, so each
+sequence's call makes its triangular solves with the array
+`scipy.linalg.cholesky` returned, and `scipy.linalg.solve_triangular` takes
+the same LAPACK path as without them. Nothing is kept, and every call factors
+as in hmmlearn 0.3.3, when the covariances (`GMMHMM`: any state's) are not a
+C-ordered float64 `numpy.ndarray` of the shape the means imply, or one of
+them cannot be factored: the density then raises where it raised before. The
+sequence-by-sequence E-step and the predictions factor at each call.
+`tests/test_stats.py` compares the density with and without kept factors as
+bytes, with its warnings and errors; `tests/test_emissions.py` compares a
+`GMMHMM` state's weighted densities with and without them in the same way.
 
 It also sums the posteriors into `state_occupancy_`, the expected number of
 samples in each state. `BaseHMM` returns the summed log-likelihood as the
 lower bound; `VariationalBaseHMM` subtracts the KL divergences of its
 posteriors from their priors, and runs the passes on subnormalized
 probabilities (`_estep_begin`).
+
+The `full` and `tied` log-densities, the covariance checks of `GaussianHMM`
+and `GMMHMM`, the `covars_floor` floor and `get_stationary_distribution` give
+`scipy.linalg` a float16 array as float32 and a finite long double one as
+float64 (`_utils.as_lapack_dtype`), the conversion scipy makes itself and
+deprecates from scipy 1.18 on. A long double array holding a NaN, an infinity
+or a value beyond float64's range goes to scipy as it is, so that scipy tests
+its finiteness before it converts it, as it did.
 
 A model class supplies these hooks; the loop never changes per class:
 
@@ -453,7 +467,10 @@ state fewer samples than `n_mix`, that state's means are drawn from
 `random_state`, where hmmlearn 0.3.3 drew them from numpy's global generator;
 in the check only the `GMMHMM` underflow fits reach it, from a fixed start, so
 only the state of numpy's global generator after the fit differs (exception
-E9). A one-dimensional prior of `n_components` entries holds one entry per
+E9). `aic` and `bic` of a `GMMHMM` count the free mixture weights of every
+state, where hmmlearn 0.3.3 counted those of one; no fit changes, and in the
+check only those two values differ (exception E10). A one-dimensional prior
+of `n_components` entries holds one entry per
 state, where hmmlearn 0.3.3 read it along the features; the check's
 `PoissonHMM` priors have equal entries and as many features as states, so both
 readings give them the same prior. A `GMMHMM` fit with a `weights_prior` below

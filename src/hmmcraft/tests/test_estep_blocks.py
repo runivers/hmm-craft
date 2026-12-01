@@ -1042,16 +1042,52 @@ def _fixed_full_or_tied(covariance_type, implementation):
     return model
 
 
+def _fixed_mixture(covariance_type, implementation):
+    """A two-state GMMHMM of two components with fixed parameters and the
+    priors as ``fit`` stores them, checked."""
+    model = hmm.GMMHMM(
+        2,
+        n_mix=2,
+        covariance_type=covariance_type,
+        n_iter=1,
+        implementation=implementation,
+        init_params="",
+    )
+    model.startprob_ = [0.6, 0.4]
+    model.transmat_ = [[0.7, 0.3], [0.4, 0.6]]
+    model.weights_ = [[0.4, 0.6], [0.5, 0.5]]
+    model.means_ = [[[0.0, 0.0], [1.0, -1.0]], [[3.0, 3.0], [4.0, 2.0]]]
+    model.n_features = 2
+    covars = np.array([[[1.0, 0.5], [0.5, 1.0]], [[2.0, 0.0], [0.0, 1.0]]])
+    if covariance_type == "full":
+        model.covars_ = np.stack([covars, covars[::-1]])
+    else:
+        model.covars_ = covars
+    model._init_covar_priors()
+    model._fix_priors_shape()
+    model._check()
+    return model
+
+
+# family: (the model, the factorisations of an E-step that holds factors)
+HELD_FAMILIES = {
+    "GaussianHMM": (_fixed_full_or_tied, {"full": 2, "tied": 1}),
+    "GMMHMM": (_fixed_mixture, {"full": 4, "tied": 2}),
+}
+
+
 def _set_covariance(value):
-    """State 1's covariance (tied: the covariance), set past the checks."""
+    """State 1's covariance (a tied GaussianHMM: the covariance; a full
+    GMMHMM: each component's), set past the checks."""
 
     def change(model, X):
-        covars = model._covars_.copy()
-        if model.covariance_type == "tied":
+        name = "covars_" if isinstance(model, hmm.GMMHMM) else "_covars_"
+        covars = getattr(model, name).copy()
+        if model.covariance_type == "tied" and name == "_covars_":
             covars[...] = value
         else:
             covars[1] = value
-        model._covars_ = covars
+        setattr(model, name, covars)
         return X
 
     return change
@@ -1141,27 +1177,38 @@ HELD_STATE_IDS = ["default", *REPORT_IDS, "all=ignore"]
     HELD_ROWS,
     ids=[f"{n}-{c}-{i}" for n, c, i in HELD_ROWS],
 )
+@pytest.mark.parametrize("family", list(HELD_FAMILIES))
 def test_held_factors_give_the_loop_outcome(
-    stats_linalg_calls, rows_16, name, covariance_type, implementation, state
+    stats_linalg_calls,
+    rows_16,
+    family,
+    name,
+    covariance_type,
+    implementation,
+    state,
 ):
     """An E-step by blocks with factors held gives the statistics or the
     error, the warnings in order, the handler calls and the log records of
     the loop; the sequences of a block that reports, and a flagged
     sequence, are computed with the held factors, so the E-step factors
-    each covariance once. Nothing is left on the model."""
+    each covariance once (a GMMHMM: each component's; tied: each state's).
+    Where a covariance is refused nothing is held. Nothing is left on the
+    model."""
     change, held, _, _ = HELD_CASES[name]
+    build, per_e_step = HELD_FAMILIES[family]
     X = _data()[0]
-    model = _fixed_full_or_tied(covariance_type, implementation)
+    model = build(covariance_type, implementation)
     X = change(model, X)
-    loop = per_sequence(_fixed_full_or_tied(covariance_type, implementation))
+    loop = per_sequence(build(covariance_type, implementation))
     change(loop, _data()[0])
+    assert (model._compute_estep_factors() is not None) == held
     del stats_linalg_calls[:]
     got = _estep(model, X, LENGTHS, state)
     n_factored = _factored(stats_linalg_calls)
     assert "_estep_factors" not in vars(model)
     assert got == _estep(loop, X, LENGTHS, state)
     if held:
-        assert n_factored == (2 if covariance_type == "full" else 1)
+        assert n_factored == per_e_step[covariance_type]
 
 
 def _factors_read_by_the_kernel(monkeypatch, model):
@@ -1199,15 +1246,22 @@ def _densities_called(monkeypatch):
 
 
 @pytest.mark.parametrize("variant", VARIANTS, ids=VARIANT_IDS)
-def test_only_full_and_tied_gaussian_models_hold_factors(
+def test_only_full_and_tied_gaussian_and_mixture_models_hold_factors(
     monkeypatch, rows_16, variant
 ):
-    """While the E-step computes by blocks, only a GaussianHMM with full or
-    tied covariances holds factors; none is left after a fit, after an
-    E-step that raises, or in a pickle, and the predictions factor at each
-    call."""
+    """While the E-step computes by blocks, only a GaussianHMM or a GMMHMM
+    with full or tied covariances holds factors: one pair per state, and
+    for a GMMHMM one pair per state and mixture component (tied: the
+    state's one pair for each component); none is left after a fit, after
+    an E-step that raises, or in a pickle, and the predictions factor at
+    each call."""
     name, factory, X = variant
-    holds = name in ("GaussianHMM-full", "GaussianHMM-tied")
+    holds = name in (
+        "GaussianHMM-full",
+        "GaussianHMM-tied",
+        "GMMHMM-full",
+        "GMMHMM-tied",
+    )
     model = factory(2, "log")
     with monkeypatch.context() as patch:
         seen = _factors_read_by_the_kernel(patch, model)
@@ -1216,6 +1270,12 @@ def test_only_full_and_tied_gaussian_models_hold_factors(
     if holds:
         _, factors = seen[-1]
         assert len(factors) == 2
+    if holds and name.startswith("GMMHMM"):
+        assert all(len(of_state) == 2 for of_state in factors)
+        assert all(
+            (of_state[0] is of_state[1]) == name.endswith("tied")
+            for of_state in factors
+        )
     assert "_estep_factors" not in vars(model)
     assert "_estep_factors" not in vars(pickle.loads(pickle.dumps(model)))
 
@@ -1400,3 +1460,100 @@ def test_a_flag_without_an_underflow_is_computed_per_sequence(
 
     monkeypatch.setattr(_hmmc, "estep_scaling", flagging)
     assert _fitted(factory(2, "scaling"), X) == expected
+
+
+# Factors of a mixture's full and tied covariances ---------------------------
+
+MIXTURE_LENGTHS = {"1 sequence": [47], "10 sequences": LENGTHS[:10]}
+
+
+@pytest.mark.parametrize("n_sequences", list(MIXTURE_LENGTHS))
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_mixture_covariances_are_factored_once_per_e_step(
+    stats_linalg_calls, rows_16, covariance_type, implementation, n_sequences
+):
+    """An E-step by blocks of a GMMHMM factors each ``full`` covariance once
+    (``n_components * n_mix``; ``tied``: each state's once,
+    ``n_components``) before its first solve, whatever the number of
+    sequences, and each solve is given the array ``cholesky`` returned for
+    its state and component; sequence by sequence, each sequence factors
+    every component's covariance again. Both give the same fit, and no
+    factor is left on the model. One-row sequences are among the ten."""
+    lengths = MIXTURE_LENGTHS[n_sequences]
+    _, factory, X = _variant(f"GMMHMM-{covariance_type}")
+    X = X[: sum(lengths)]
+    model = factory(3, implementation)
+    plain = _fitted(model, X, lengths)
+    assert isinstance(plain[0], dict)
+    n_iter = model.monitor_.iter
+    n_mix = 2
+    n_factors = 3 * n_mix if covariance_type == "full" else 3
+    n_solves = 3 * n_mix * len(lengths)
+    e_step = ["cholesky"] * n_factors + ["solve_triangular"] * n_solves
+    assert [name for name, _, _ in stats_linalg_calls] == e_step * n_iter
+    assert _factored(stats_linalg_calls) == n_factors * n_iter
+    for first in range(0, len(stats_linalg_calls), len(e_step)):
+        calls = stats_linalg_calls[first : first + len(e_step)]
+        factors = [returned for _, _, returned in calls[:n_factors]]
+        if covariance_type == "tied":
+            factors = [factor for factor in factors for _ in range(n_mix)]
+        given = [factor for _, factor, _ in calls[n_factors:]]
+        assert len(given) == len(factors) * len(lengths)
+        assert all(
+            a is b for a, b in zip(given, factors * len(lengths), strict=True)
+        )
+    columns = [
+        n for name, _, n in stats_linalg_calls if name == "solve_triangular"
+    ]
+    assert columns == [n for n in lengths for _ in range(3 * n_mix)] * n_iter
+    assert "_estep_factors" not in vars(model)
+
+    del stats_linalg_calls[:]
+    loop = per_sequence(factory(3, implementation))
+    assert _fitted(loop, X, lengths) == plain
+    assert _factored(stats_linalg_calls) == (
+        3 * n_mix * len(lengths) * loop.monitor_.iter
+    )
+
+
+def _without(name):
+    def change(model):
+        del vars(model)[name]
+
+    return change
+
+
+def _scalar(model):
+    model.means_ = 1.0
+    model.covars_ = 1.0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_without("means_"), _without("covars_"), _scalar],
+    ids=["no means_", "no covars_", "scalars"],
+)
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_a_mixture_without_arrays_to_factor_holds_nothing(
+    covariance_type, change
+):
+    """A GMMHMM whose ``means_`` or ``covars_`` is missing, or is not an
+    array of states, holds no factors and raises nothing there: the E-step
+    raises where the loop does."""
+    model = _fixed_mixture(covariance_type, "log")
+    model.params = "st"
+    change(model)
+    assert model._compute_estep_factors() is None
+    loop = per_sequence(_fixed_mixture(covariance_type, "log"))
+    loop.params = "st"
+    change(loop)
+    X = _data()[0]
+    outcomes = []
+    for each in (model, loop):
+        with pytest.raises((AttributeError, IndexError)) as raised:
+            each._do_estep(X, LENGTHS)
+        # The loop's model is an instance of a subclass.
+        text = str(raised.value).replace("'PerSequence'", "'GMMHMM'")
+        outcomes.append((type(raised.value), text))
+    assert outcomes[0] == outcomes[1]

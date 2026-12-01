@@ -2,6 +2,7 @@ import logging
 
 import numpy as np
 import pytest
+import scipy.stats
 from numpy.testing import assert_allclose
 from sklearn.base import clone
 
@@ -421,3 +422,66 @@ def test_sample_after_a_refused_fit_reads_its_n_trials():
     assert X.tobytes() == X_hand.tobytes()
     assert X.dtype == X_hand.dtype
     assert states.tobytes() == states_hand.tobytes()
+
+
+def _off_1_by_1e_9(implementation, set_by_hand):
+    """A model one of whose ``emissionprob_`` rows sums to 1 + 1e-9, or,
+    *set_by_hand*, its twin whose row ends in 1 minus its other entries;
+    and the ``emissionprob_`` array set."""
+    model = hmm.MultinomialHMM(
+        n_components=2,
+        n_trials=3,
+        implementation=implementation,
+        init_params="",
+        n_iter=3,
+    )
+    model.startprob_ = np.array([0.6, 0.4])
+    model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+    emissionprob = np.array([[1 / 3 + 1e-9, 1 / 3, 1 / 3], [0.2, 0.5, 0.3]])
+    if set_by_hand:
+        emissionprob[0, -1] = 1.0 - emissionprob[0, :-1].sum()
+    model.emissionprob_ = emissionprob
+    return model, emissionprob
+
+
+@pytest.mark.parametrize("implementation", ["scaling", "log"])
+def test_a_row_off_1_scores_as_with_its_last_entry_set_by_hand(
+    implementation,
+):
+    """
+    An ``emissionprob_`` row whose sum is within the check's tolerance of 1
+    but further from it than scipy.stats.multinomial's is scored, decoded,
+    sampled and fitted as the row whose last entry is 1 minus the others,
+    the row older scipy computes itself; ``emissionprob_`` keeps its values.
+    """
+    X = np.array([[1, 1, 1], [0, 3, 0], [2, 0, 1]])
+    row = np.array([1 / 3 + 1e-9, 1 / 3, 1 / 3])
+    row_by_hand = row.copy()
+    row_by_hand[-1] = 1.0 - row[:-1].sum()
+    given = np.asarray(scipy.stats.multinomial.logpmf(X, 3, row))
+    by_hand = np.asarray(scipy.stats.multinomial.logpmf(X, 3, row_by_hand))
+    # Newer scipy refuses the row; older scipy computes the row by hand.
+    assert np.isfinite(by_hand).all()
+    assert np.isnan(given).all() or given.tobytes() == by_hand.tobytes()
+
+    model, emissionprob = _off_1_by_1e_9(implementation, set_by_hand=False)
+    twin, _ = _off_1_by_1e_9(implementation, set_by_hand=True)
+    emissionprob_bytes = emissionprob.tobytes()
+    score = model.score(X)
+    assert np.isfinite(score)
+    assert np.float64(score).tobytes() == np.float64(twin.score(X)).tobytes()
+    assert model.predict(X).tolist() == [0, 0, 0]
+    assert model.predict(X).tobytes() == twin.predict(X).tobytes()
+    sample, states = model.sample(3, random_state=0)
+    sample_twin, states_twin = twin.sample(3, random_state=0)
+    assert sample.tobytes() == sample_twin.tobytes()
+    assert states.tobytes() == states_twin.tobytes()
+    assert model.emissionprob_ is emissionprob
+    assert emissionprob.tobytes() == emissionprob_bytes
+
+    model.fit(X)
+    twin.fit(X)
+    for name in ("startprob_", "transmat_", "emissionprob_"):
+        assert getattr(model, name).tobytes() == getattr(twin, name).tobytes()
+    history = np.array(model.monitor_.history)
+    assert history.tobytes() == np.array(twin.monitor_.history).tobytes()

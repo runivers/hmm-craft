@@ -3,7 +3,7 @@
 import numpy as np
 from scipy import linalg
 
-from . import _emissionsc
+from . import _emissionsc, _utils
 
 _FLOAT64 = np.dtype(np.float64)
 
@@ -127,12 +127,14 @@ def _cholesky_log_det(cv, nf, min_covar):
     """The lower Cholesky factor of ``cv``, as ``linalg.cholesky`` returns
     it, and the log-determinant of ``cv``."""
     try:
-        cv_chol = linalg.cholesky(cv, lower=True)
+        cv_chol = linalg.cholesky(_utils.as_lapack_dtype(cv), lower=True)
     except linalg.LinAlgError:
         # The model is most probably stuck in a component with too
         # few observations, we need to reinitialize this components
         try:
-            cv_chol = linalg.cholesky(cv + min_covar * np.eye(nf), lower=True)
+            cv_chol = linalg.cholesky(
+                _utils.as_lapack_dtype(cv + min_covar * np.eye(nf)), lower=True
+            )
         except linalg.LinAlgError as err:
             raise ValueError(
                 "'covars' must be symmetric, positive-definite"
@@ -160,7 +162,9 @@ def _log_multivariate_normal_density_full(
             cv_chol, cv_log_det = factors[c]
         else:
             cv_chol, cv_log_det = _cholesky_log_det(cv, nf, min_covar)
-        cv_sol = linalg.solve_triangular(cv_chol, (X - mu).T, lower=True).T
+        cv_sol = linalg.solve_triangular(
+            cv_chol, _utils.as_lapack_dtype((X - mu).T), lower=True
+        ).T
         log_prob.append(
             -0.5
             * (nf * np.log(2 * np.pi) + (cv_sol**2).sum(axis=1) + cv_log_det)

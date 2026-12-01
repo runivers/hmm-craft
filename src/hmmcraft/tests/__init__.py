@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy import linalg
 from sklearn.datasets import make_spd_matrix
 from sklearn.utils import check_random_state
 
@@ -36,6 +37,51 @@ def make_covar_matrix(
             ]
         )
     return None
+
+
+def value_bytes(a):
+    """The bytes of an array's values.
+
+    An x87 extended float (``np.longdouble`` on x86) holds its value in the
+    first 10 bytes of each element; the rest is padding whose content numpy
+    does not define, so two equal results can differ there.
+    """
+    width = a.dtype.itemsize
+    if a.dtype.kind == "f" and np.finfo(a.dtype).nmant == 63 and width > 10:
+        elements = np.ascontiguousarray(a).view(np.uint8).reshape(-1, width)
+        return elements[:, :10].tobytes()
+    return a.tobytes()
+
+
+# The dtype scipy.linalg gives LAPACK for a float16 or long double array.
+_LAPACK_DTYPE_BY_HAND = {"e": np.float32, "g": np.float64}
+
+
+def _converted_by_hand(a):
+    if isinstance(a, np.ndarray) and a.dtype.char in _LAPACK_DTYPE_BY_HAND:
+        return a.astype(_LAPACK_DTYPE_BY_HAND[a.dtype.char])
+    return a
+
+
+def scipy_linalg_converting_by_hand(monkeypatch):
+    """
+    Replace ``scipy.linalg``'s ``cholesky``, ``solve_triangular``,
+    ``eigvalsh``, ``eigh`` and ``eig`` with functions that convert each
+    float16 array argument to float32 and each long double one to float64,
+    then call the function replaced. scipy converts a finite array the same
+    way itself, after it tests that the array is finite, and scipy 1.18
+    deprecates the dtypes it converts.
+    """
+    for name in ("cholesky", "solve_triangular", "eigvalsh", "eigh", "eig"):
+        real = getattr(linalg, name)
+
+        def converting(*args, _real=real, **kwargs):
+            return _real(
+                *map(_converted_by_hand, args),
+                **{k: _converted_by_hand(v) for k, v in kwargs.items()},
+            )
+
+        monkeypatch.setattr(linalg, name, converting)
 
 
 def normalized(X, axis=None):

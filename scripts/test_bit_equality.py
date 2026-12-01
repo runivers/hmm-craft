@@ -44,6 +44,7 @@ MASS = np.array([1.0, 2.0, 3.0])
 ALL_BUT_E6 = tuple(e for e in be.EXCEPTIONS if e != "E6")
 ALL_BUT_E8 = tuple(e for e in be.EXCEPTIONS if e != "E8")
 ALL_BUT_E9 = tuple(e for e in be.EXCEPTIONS if e != "E9")
+ALL_BUT_E10 = tuple(e for e in be.EXCEPTIONS if e != "E10")
 
 
 def _posteriors():
@@ -1741,3 +1742,137 @@ def test_e9_stays_silent_when_the_two_fits_are_equal(tmp_path):
     result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
     assert result.code == 0, result.differences
     assert not result.fired["E9"]
+
+
+# E10: aic and bic of a GMMHMM count the free weights of every state ---------
+
+# The free scalars 0.3.3's aic and bic count in the case below.
+N_REF = 33
+
+
+def _criteria(score, n_params):
+    """``aic`` and ``bic`` as the packages compute them, on ``LENGTHS``."""
+    return {
+        "aic": np.asarray(-2 * score + 2 * n_params),
+        "bic": np.asarray(-2 * score + n_params * np.log(sum(LENGTHS))),
+    }
+
+
+def gmm_criteria_pair(n_components=3, n_mix=2):
+    """
+    A ``GMMHMM`` fit whose ``aic`` and ``bic`` count
+    ``(n_components - 1) * (n_mix - 1)`` more free scalars in the fork.
+    """
+    ref = fit_case("g", cls="GMMHMM")
+    ref["params"] = {
+        "n_iter": 10,
+        "n_components": n_components,
+        "n_mix": n_mix,
+    }
+    ref["arrays"]["score"] = np.asarray(-1234.5678)
+    ref["arrays"].update(_criteria(ref["arrays"]["score"], N_REF))
+    fork = with_occupancy(copy.deepcopy(ref))
+    extra = (n_components - 1) * (n_mix - 1)
+    fork["arrays"].update(_criteria(ref["arrays"]["score"], N_REF + extra))
+    return ref, fork
+
+
+@pytest.mark.parametrize(
+    "n_components, n_mix", [(3, 2), (2, 10)], ids=["3x2", "2x10"]
+)
+def test_e10_excuses_the_weights_of_every_state_only_when_allowed(
+    tmp_path, n_components, n_mix
+):
+    """
+    ``aic`` and ``bic`` that count ``(n_components - 1) * (n_mix - 1)`` more
+    free scalars are two differences without E10 and none with it.
+    """
+    ref, fork = gmm_criteria_pair(n_components, n_mix)
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E10)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"aic", "bic"}
+    assert not result.fired["E10"]
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E10"] == 2
+    assert result.examples["E10"] == ["g"]
+
+
+def test_e10_excuses_a_pickled_model(tmp_path):
+    """E10 covers the model 0.3.3 pickled from a ``GMMHMM`` fit as well."""
+    ref, fork = gmm_criteria_pair()
+    pickled = copy.deepcopy(fork)
+    pickled["meta"] = dict(fork["meta"], name="pickled:g", kind="pickled")
+    pickled["arrays"] = {k: fork["arrays"][k] for k in ("score", "aic", "bic")}
+    result = run(tmp_path, [ref], [fork, pickled], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E10"] == 4
+    assert result.examples["E10"] == ["g", "pickled:g"]
+
+
+def _break_e10(ref, fork, change):
+    if change == "fork-aic-ulp":
+        fork["arrays"]["aic"] = np.nextafter(fork["arrays"]["aic"], np.inf)
+    elif change == "fork-bic-ulp":
+        fork["arrays"]["bic"] = np.nextafter(fork["arrays"]["bic"], np.inf)
+    elif change == "fork-one-more":
+        fork["arrays"].update(_criteria(ref["arrays"]["score"], N_REF + 3))
+    elif change == "reference-aic-ulp":
+        ref["arrays"]["aic"] = np.nextafter(ref["arrays"]["aic"], np.inf)
+    elif change == "reference-bic-ulp":
+        ref["arrays"]["bic"] = np.nextafter(ref["arrays"]["bic"], np.inf)
+    elif change == "reference-nan":
+        ref["arrays"]["aic"] = np.asarray(np.nan)
+    elif change == "another-class":
+        for side in (ref, fork):
+            side["meta"]["cls"] = "GaussianHMM"
+    elif change == "another-key":
+        ref["arrays"]["decode_viterbi_logprob"] = ref["arrays"]["bic"]
+        fork["arrays"]["decode_viterbi_logprob"] = fork["arrays"]["bic"]
+    elif change == "fork-score":
+        value = fork["arrays"]["score"]
+        fork["arrays"]["score"] = np.nextafter(value, np.inf)
+    elif change == "no-n-mix":
+        for side in (ref, fork):
+            del side["params"]["n_mix"]
+
+
+@pytest.mark.parametrize(
+    "change, keys, fired",
+    [
+        pytest.param("fork-aic-ulp", {"aic"}, 1, id="fork-aic-ulp"),
+        pytest.param("fork-bic-ulp", {"bic"}, 1, id="fork-bic-ulp"),
+        pytest.param("fork-one-more", {"aic", "bic"}, 0, id="fork-one-more"),
+        pytest.param("reference-aic-ulp", {"aic"}, 1, id="reference-aic-ulp"),
+        pytest.param("reference-bic-ulp", {"bic"}, 1, id="reference-bic-ulp"),
+        pytest.param("reference-nan", {"aic", "bic"}, 0, id="reference-nan"),
+        pytest.param("another-class", {"aic", "bic"}, 0, id="another-class"),
+        pytest.param(
+            "another-key", {"decode_viterbi_logprob"}, 2, id="another-key"
+        ),
+        pytest.param("fork-score", {"score"}, 2, id="fork-score"),
+        pytest.param("no-n-mix", {"aic", "bic"}, 0, id="no-n-mix"),
+    ],
+)
+def test_e10_fails_outside_its_shape(tmp_path, change, keys, fired):
+    """
+    E10 excuses only ``aic`` and ``bic`` of a ``GMMHMM``, and only values
+    equal to the bit to the reference's score with
+    ``(n_components - 1) * (n_mix - 1)`` more free scalars than the
+    reference's own value counts; every other difference stays.
+    """
+    ref, fork = gmm_criteria_pair()
+    _break_e10(ref, fork, change)
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == keys
+    assert result.fired["E10"] == fired
+
+
+def test_e10_stays_silent_when_the_two_fits_are_equal(tmp_path):
+    """Equal ``aic`` and ``bic`` are equal, not excused."""
+    ref, _ = gmm_criteria_pair()
+    fork = with_occupancy(copy.deepcopy(ref))
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert not result.fired["E10"]
