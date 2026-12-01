@@ -45,6 +45,7 @@ ALL_BUT_E6 = tuple(e for e in be.EXCEPTIONS if e != "E6")
 ALL_BUT_E8 = tuple(e for e in be.EXCEPTIONS if e != "E8")
 ALL_BUT_E9 = tuple(e for e in be.EXCEPTIONS if e != "E9")
 ALL_BUT_E10 = tuple(e for e in be.EXCEPTIONS if e != "E10")
+ALL_BUT_E11 = tuple(e for e in be.EXCEPTIONS if e != "E11")
 
 
 def _posteriors():
@@ -678,7 +679,7 @@ BLOCK_ROWS = 4096
 N_TWO_SEQUENCE_CASES = 374
 # The cases before the added families: the two-sequence and the short ones.
 N_OLD_CASES = 428
-ADDED_FAMILIES = {"prior": 22, "lr": 28, "wide": 16, "set_params": 32}
+ADDED_FAMILIES = {"prior": 22, "lr": 28, "wide": 16, "set_params": 42}
 N_ADDED_CASES = sum(ADDED_FAMILIES.values())
 # SHA-256 of the JSON of the first N_OLD_CASES recipes (keys sorted), and
 # ``_digest`` of the old data families (names sorted, X then lengths), taken
@@ -1051,8 +1052,12 @@ def test_set_params_cases_build_through_set_params(monkeypatch):
     modules = {"hmm": module, "vhmm": module}
     data = _all_data()
     recipes = {c["name"]: c for c in be.build_cases()}
-    built = _added_cases("set_params")
-    assert built
+    built = [
+        (i, c)
+        for i, c in _added_cases("set_params")
+        if c["build"] == "set_params"
+    ]
+    assert len(built) == 32
     for _, case in built:
         for n_threads, tol in ((1, "default"), (4, "default"), (1, "neginf")):
             variant = be._threaded(dict(case, tol=tol), n_threads)
@@ -1076,6 +1081,75 @@ def test_set_params_cases_build_through_set_params(monkeypatch):
         be.build_model(modules, twin, data[twin["data"]])
         assert [kind for kind, _ in calls] == ["init", "set_params", "init"]
         assert _same_keywords(calls[0][1] | calls[1][1], calls[2][1])
+
+
+def _set_params_monitor_cases():
+    return [
+        c
+        for _, c in _added_cases("set_params")
+        if c["build"] == "set_params-monitor"
+    ]
+
+
+def test_set_params_monitor_cases_build_through_set_params(monkeypatch):
+    """
+    A ``set_params-monitor`` case gives the constructor only ``n_iter=1``,
+    and ``tol=inf`` where the case sets ``tol``, and ``set_params`` every
+    keyword of the case, ``n_iter`` and ``tol`` included; its twin, named in
+    ``twin``, is built with the same keywords. The twins are the eight
+    four-feature ``GaussianHMM`` fits and one ``set_params`` case of each
+    variational class.
+    """
+    calls = []
+    monkeypatch.setattr(_ConstructorRecorder, "calls", calls)
+    module = types.SimpleNamespace(
+        **dict.fromkeys(be._CLASSES, _ConstructorRecorder)
+    )
+    modules = {"hmm": module, "vhmm": module}
+    data = _all_data()
+    recipes = {c["name"]: c for c in be.build_cases()}
+    cases = _set_params_monitor_cases()
+    assert len(cases) == 10
+    twins = []
+    for case in cases:
+        truth = data[case["data"]]["truth"]
+        expected = dict(
+            be._model_keywords(case), **be._prior_keywords(case, truth)
+        )
+        stale = {"n_iter": 1}
+        if "tol" in expected:
+            stale["tol"] = np.inf
+        del calls[:]
+        be.build_model(modules, case, data[case["data"]])
+        assert [kind for kind, _ in calls] == ["init", "set_params"]
+        assert calls[0][1] == stale
+        assert _same_keywords(calls[1][1], expected)
+        twin = recipes[case["twin"]]
+        twins.append(twin)
+        del calls[:]
+        be.build_model(modules, twin, data[twin["data"]])
+        given = {}
+        for _, kw in calls:
+            given.update(kw)
+        assert _same_keywords(given, expected)
+        for key in ("cls", "data", "cov", "start", "impl", "params", "tol"):
+            assert case[key] == twin[key]
+        assert case["name"].removesuffix("|set_params-monitor") == twin[
+            "name"
+        ].removesuffix("|set_params")
+    wide = [
+        c["name"] for _, c in _added_cases("wide") if c["cls"] == "GaussianHMM"
+    ]
+    assert len(wide) == 8
+    assert [t["name"] for t in twins[:8]] == wide
+    assert all(t["tol"] == "neginf" for t in twins[:8])
+    variational = twins[8:]
+    assert [(t["cls"], t["cov"], t["impl"]) for t in variational] == [
+        ("VariationalGaussianHMM", "full", "log"),
+        ("VariationalCategoricalHMM", None, "log"),
+    ]
+    assert all(t["build"] == "set_params" for t in variational)
+    assert all("tol" not in be._model_keywords(t) for t in variational)
 
 
 def test_threadpool_info_is_recorded_in_a_fixed_order(monkeypatch, tmp_path):
@@ -1876,3 +1950,156 @@ def test_e10_stays_silent_when_the_two_fits_are_equal(tmp_path):
     result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
     assert result.code == 0, result.differences
     assert not result.fired["E10"]
+
+
+# E11: set_params reaches the monitor the constructor built ----------------
+
+# The keys in which 0.3.3's fit of a set_params-monitor case, stopped by
+# the constructor's monitor, differs from its fit of the twin.
+E11_MOVED = {"transmat_", "monitor_history", "score"}
+
+
+def monitor_cases():
+    """
+    The twin ``t`` and the ``set_params-monitor`` case ``m``: their
+    reference results, ``m``'s a shorter fit than ``t``'s, and the fork's,
+    ``m``'s equal to the twin's reference.
+    """
+    twin = fit_case("t")
+    own = copy.deepcopy(twin)
+    own["meta"].update(
+        name="m",
+        index=1,
+        family="set_params",
+        build="set_params-monitor",
+        twin="t",
+    )
+    own["arrays"]["transmat_"] = own["arrays"]["transmat_"] + 0.25
+    own["arrays"]["monitor_history"] = own["arrays"]["monitor_history"][:1]
+    own["arrays"]["score"] = own["arrays"]["score"] - 1.0
+    fork_twin = with_occupancy(copy.deepcopy(twin))
+    fork = with_occupancy(copy.deepcopy(twin))
+    fork["meta"] = copy.deepcopy(own["meta"])
+    return [twin, own], [fork_twin, fork]
+
+
+def _pickled(case, keys=("score", "predict_proba")):
+    pickled = copy.deepcopy(case)
+    name = "pickled:" + case["meta"]["name"]
+    pickled["meta"] = dict(case["meta"], name=name, kind="pickled")
+    pickled["arrays"] = {k: case["arrays"][k] for k in keys}
+    return pickled
+
+
+def test_e11_compares_a_monitor_case_with_its_twin_only_when_allowed(
+    tmp_path,
+):
+    """
+    Without E11 a ``set_params-monitor`` case is compared with its own
+    reference and shows every key that moved; with E11 it is compared with
+    its twin's reference, is equal, and E11 fires once.
+    """
+    ref, fork = monitor_cases()
+    result = run(tmp_path / "off", ref, fork, allow=ALL_BUT_E11)
+    assert result.code == 1
+    assert {(d.case, d.key) for d in result.differences} == {
+        ("m", key) for key in E11_MOVED
+    }
+    assert not result.fired["E11"]
+    result = run(tmp_path / "on", ref, fork, allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E11"] == 1
+    assert result.examples["E11"] == ["m"]
+    (line,) = [x for x in be.format_result(result).splitlines() if "E11" in x]
+    assert line.endswith(
+        "compared 1 case(s) with their twin's reference, e.g. m"
+    )
+    assert "excused" not in line
+
+
+def _break_e11(ref, fork, change):
+    twin, own = ref
+    case = fork[1]
+    if change == "fork-ulp":
+        value = case["arrays"]["transmat_"]
+        value[0, 1] = np.nextafter(value[0, 1], np.inf)
+    elif change == "fork-equals-own-reference":
+        fork[1] = with_occupancy(copy.deepcopy(own))
+    elif change == "parameter":
+        case["params"] = {"n_iter": 1}
+    elif change == "reference-equals-twin":
+        own["arrays"] = copy.deepcopy(twin["arrays"])
+    elif change == "twin-absent":
+        for side in (own, case):
+            side["meta"]["twin"] = "absent"
+    elif change in ("set_params", "plain"):
+        for side in (own, case):
+            if change == "plain":
+                del side["meta"]["build"]
+            else:
+                side["meta"]["build"] = "set_params"
+
+
+@pytest.mark.parametrize(
+    "change, keys, fired",
+    [
+        pytest.param("fork-ulp", {"transmat_"}, 0, id="fork-ulp"),
+        pytest.param(
+            "fork-equals-own-reference",
+            E11_MOVED,
+            0,
+            id="fork-equals-own-reference",
+        ),
+        pytest.param("parameter", {"params:n_iter"}, 0, id="parameter"),
+        pytest.param(
+            "reference-equals-twin", {"E11"}, 0, id="reference-equals-twin"
+        ),
+        pytest.param("twin-absent", E11_MOVED, 0, id="twin-absent"),
+        pytest.param("set_params", E11_MOVED, 0, id="set_params-case"),
+        pytest.param("plain", E11_MOVED, 0, id="plain-case"),
+    ],
+)
+def test_e11_fails_outside_its_shape(tmp_path, change, keys, fired):
+    """
+    E11 swaps the reference of a ``set_params-monitor`` fit whose twin is in
+    the reference dump, and excuses no key: a difference from the twin, a
+    parameter included, stays; a fork equal to its own reference fails; a
+    reference equal to its twin's is a problem; a case without its twin, a
+    ``set_params`` case and a plain case are compared with their own
+    reference.
+    """
+    ref, fork = monitor_cases()
+    _break_e11(ref, fork, change)
+    result = run(tmp_path, ref, fork, allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.case for d in result.differences} == {"m"}
+    assert {d.key for d in result.differences} == keys
+    assert result.fired["E11"] == fired
+    if change == "reference-equals-twin":
+        (difference,) = result.differences
+        assert "shows no move" in difference.text
+
+
+def test_e11_compares_a_pickled_model_with_its_own_reference(tmp_path):
+    """
+    The model 0.3.3 pickled from a ``set_params-monitor`` fit is compared
+    with 0.3.3's own result for that fit, under E11 too: equal to it, it is
+    equal though it differs from the twin; one ulp from it is the one
+    difference.
+    """
+    ref, fork = monitor_cases()
+    pickled = _pickled(ref[1])
+    result = run(
+        tmp_path / "ok", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
+    )
+    assert result.code == 0, result.differences
+    assert result.fired["E11"] == 1
+    assert result.examples["E11"] == ["m"]
+    value = pickled["arrays"]["score"]
+    pickled["arrays"]["score"] = np.nextafter(value, np.inf)
+    result = run(
+        tmp_path / "ulp", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
+    )
+    assert [(d.case, d.key) for d in result.differences] == [
+        ("pickled:m", "score")
+    ]

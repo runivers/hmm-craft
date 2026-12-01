@@ -17,7 +17,8 @@ cases: models whose scaled forward pass underflows on one sample, in a
 prediction and in a fit with ``implementation="scaling"``. Then come the
 fits on many short sequences, then the added families (priors, a
 left-to-right chain, sequences of one sample at four features, models built
-by ``set_params``) and their pickled models. It refuses to run unless the
+by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor)
+and their pickled models. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -133,6 +134,13 @@ EXCEPTIONS = {
         (
             "aic and bic of a GMMHMM count the free mixture weights of "
             "every state, not of one"
+        ),
+    ),
+    "E11": (
+        "hmm-craft issue 35",
+        (
+            "n_iter, tol and verbose set after construction reach the "
+            "monitor the constructor built"
         ),
     ),
 }
@@ -501,6 +509,12 @@ _SET_PARAMS_CLASSES = (
     ("VariationalGaussianHMM", "gauss3"),
     ("VariationalCategoricalHMM", "cat"),
 )
+# The set_params cases, besides the four-feature GaussianHMM fits, that a
+# set_params-monitor case takes as its twin: one per variational class.
+_SET_PARAMS_MONITOR_TWINS = (
+    ("VariationalGaussianHMM", "full", "log"),
+    ("VariationalCategoricalHMM", None, "log"),
+)
 
 
 def _covariances(cls):
@@ -519,6 +533,7 @@ def _added_case(
     params=None,
     tol="default",
     build=None,
+    twin=None,
 ):
     stat_key = _CLASSES[cls][1]
     name = _case_name(cls, data, cov, start, impl, params, tol)
@@ -544,6 +559,8 @@ def _added_case(
     }
     if build is not None:
         case["build"] = build
+    if twin is not None:
+        case["twin"] = twin
     return case
 
 
@@ -616,7 +633,30 @@ def _added_cases():
         for cov in _covariances(cls)
         for impl in IMPLEMENTATIONS
     ]
-    return prior_cases + lr_cases + wide_cases + set_params_cases
+    # Built with stale n_iter and tol, then given every keyword by
+    # set_params: each fits as its twin only where set_params reaches the
+    # monitor the constructor built (E11).
+    monitor_cases = [
+        _added_case(
+            c["cls"],
+            c["data"],
+            c["cov"],
+            c["start"],
+            c["impl"],
+            "set_params",
+            c["prior"],
+            params=c["params"],
+            tol=c["tol"],
+            build="set_params-monitor",
+            twin=c["name"],
+        )
+        for c in wide_cases + set_params_cases
+        if (c["cls"] == "GaussianHMM" and c["family"] == "wide")
+        or (c["cls"], c["cov"], c["impl"]) in _SET_PARAMS_MONITOR_TWINS
+    ]
+    return (
+        prior_cases + lr_cases + wide_cases + set_params_cases + monitor_cases
+    )
 
 
 def _class_cases(cls, stat_key, families, variants):
@@ -840,9 +880,13 @@ def _prior_keywords(case, truth):
     return kw
 
 
-# The keywords that reach the convergence monitor only when given to the
-# constructor: a model built by set_params receives them there.
+# The keywords of the convergence monitor. 0.3.3's monitor takes them from
+# the constructor only, so a set_params case gives them there; a
+# set_params-monitor case gives the constructor the stale values below and
+# set_params every keyword, these included.
 _MONITOR_KEYWORDS = ("n_iter", "tol", "verbose")
+_STALE_N_ITER = 1
+_STALE_TOL = np.inf
 
 
 def build_model(modules, case, data):
@@ -852,6 +896,12 @@ def build_model(modules, case, data):
     if case.get("build") == "set_params":
         monitor = {k: kw.pop(k) for k in _MONITOR_KEYWORDS if k in kw}
         model = cls(**monitor)
+        model.set_params(**kw)
+    elif case.get("build") == "set_params-monitor":
+        stale = {"n_iter": _STALE_N_ITER}
+        if "tol" in kw:
+            stale["tol"] = _STALE_TOL
+        model = cls(**stale)
         model.set_params(**kw)
     else:
         model = cls(**kw)
@@ -2169,6 +2219,33 @@ _KEY_RULES = (
 )
 
 
+def _e11_twin(fork_case, ref_cases, allow):
+    """
+    The reference case a fit is compared with under E11, or None.
+
+    A ``set_params-monitor`` fit whose twin is in the reference dump is
+    compared with the twin's reference: 0.3.3's fit of the same model given
+    ``n_iter`` and ``tol`` by its constructor. Nothing is excused; only the
+    reference changes. A pickled model is compared with its own reference.
+    E11 fires once per such fit that ends with no difference; ``compare``
+    prints that count as cases compared with their twin's reference.
+    """
+    meta = fork_case["meta"]
+    if not (
+        "E11" in allow
+        and meta["kind"] == "fit"
+        and meta.get("build") == "set_params-monitor"
+    ):
+        return None
+    return ref_cases.get(meta.get("twin"))
+
+
+def _same_arrays(a, b):
+    """Whether two cases hold the same arrays, every one equal as bytes."""
+    a, b = a["arrays"], b["arrays"]
+    return set(a) == set(b) and all(_same(a[k], b[k]) for k in a)
+
+
 def compare_dumps(ref_dir, fork_dir, allow=()):
     """
     Compare two dumps and return a ``Result``.
@@ -2184,10 +2261,20 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
         return result
     allow = set(allow)
     for name, fork_case in fork[1].items():
-        ref_name = name.removeprefix(_PICKLED)
-        case = _Case(name, ref[1][ref_name], fork_case, allow, result)
+        ref_case = ref[1][name.removeprefix(_PICKLED)]
+        twin = _e11_twin(fork_case, ref[1], allow)
+        before = len(result.differences)
+        case = _Case(name, twin or ref_case, fork_case, allow, result)
+        if twin is not None and _same_arrays(ref_case, twin):
+            case.problem(
+                "E11",
+                "the reference's fit equals its twin's: the case shows no "
+                "move",
+            )
         case.collect()
         case.apply_exceptions()
+        if twin is not None and len(result.differences) == before:
+            result.fire("E11", name)
         result.n_cases += 1
     if result.fork_environment.get("pickles_loaded"):
         eligible = {
@@ -2229,10 +2316,18 @@ def format_result(result):
         )
         for exception, count in sorted(result.fired.items()):
             item, what = EXCEPTIONS[exception]
+            if exception == "E11":
+                # E11 excuses nothing: it counts the cases compared, equal,
+                # with their twin's reference.
+                done = f"compared {count} case(s) with their twin's reference"
+            else:
+                done = (
+                    f"excused {count} difference(s) in "
+                    f"{len(result.examples[exception])} case(s)"
+                )
             lines.append(
-                f"exception {exception} ({item}: {what}) excused {count} "
-                f"difference(s) in {len(result.examples[exception])} "
-                f"case(s), e.g. {result.examples[exception][0]}"
+                f"exception {exception} ({item}: {what}) {done}, "
+                f"e.g. {result.examples[exception][0]}"
             )
     lines.extend(
         f"DIFFERENCE {diff.case} | {diff.key} | {diff.text}"

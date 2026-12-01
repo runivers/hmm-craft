@@ -28,6 +28,7 @@ check that finds them.
 | Underflow with `implementation="scaling"` | A sequence whose scaled forward pass underflows, because the probabilities of one of its samples sum to less than 1e-300 over the states, is computed with the log functions: in `score`, `score_samples`, `predict_proba`, `aic`, `bic`, `decode` and `predict` with `algorithm="map"`, and in each iteration of `fit`, for every model class. 0.3.3 raised `ValueError` ("forward pass failed with underflow"). The result for that sequence, and in `fit` its statistics, are those of `implementation="log"`; the other sequences are computed as before. One warning is logged (logger `hmmcraft.base`) per call and per iteration of `fit` in which a sequence was computed this way; `decode(algorithm="map")` logs one per such sequence. When the log functions give no finite log-likelihood either, as for a sample with probability zero in every state, the same `ValueError` is raised. A subclass that overrides `_accumulate_sufficient_statistics` receives the log-space `lattice`, `fwdlattice` and `bwdlattice` for such a sequence while `implementation` is `"scaling"`. Calls that returned give the same results. | none |
 | `MultinomialHMM` rows off 1 with newer scipy | scipy 1.18.1's `multinomial` refuses a float64 `p` whose sum is further from 1 than 10 times float64's epsilon (about 2.2e-15): its log-probability is NaN and its sampler raises `ValueError`. scipy 1.11.2 had no such test; it replaced the last entry of `p` by 1 minus the others, unless that came within 1e-15 of 0. The model's check accepts an `emissionprob_` row whose sum is within about 1e-5 of 1, so a row such as `[1/3 + 1e-9, 1/3, 1/3]` scores, decodes and samples with scipy 1.11.2, while 0.3.3 with scipy 1.18.1 gives that state NaN log-probabilities, decodes differently and raises in `sample`. In this package a float64 `emissionprob_` row of finite entries, none negative, whose sum is further from 1 than scipy 1.18.1 allows reaches scipy with its last entry set to 1 minus the others, when that is above 1e-15: the entry scipy 1.11.2 computes itself. With scipy 1.18.1 such a model scores, decodes, fits and samples as with scipy 1.11.2. With scipy 1.11.2 nothing changes: scipy computes the same entry from the same other entries. Every other row reaches scipy with the same bytes as before, and `emissionprob_` keeps the values it was given. These stay as before with scipy 1.18.1, NaN or an error: float16 and float32 rows whose sum is further from 1 than scipy's tolerance for them (about 1.2e-6) and within about 1e-5; long double rows whose sum in float64 is not exactly 1; a float64 array in non-native byte order or of an `ndarray` subclass; an `object` array; a row with a NaN, an infinite or a negative entry; a row whose other entries leave 1e-15 or less for the last. | none |
 | `GMMHMM` `aic` and `bic` | The weights of each state sum to 1, so a `GMMHMM` has `n_components * (n_mix - 1)` free weights, and `aic` and `bic` count that many. 0.3.3 counted `n_mix - 1`, the free weights of one state. With more than one state and more than one component, `aic` is higher than 0.3.3's by `2 * (n_components - 1) * (n_mix - 1)` and `bic` by `(n_components - 1) * (n_mix - 1) * log(n_samples)`; no fit, score, decode or sample changes. The warning `fit` logs when `X` holds fewer values than the free scalars it fits counts the same weights when `"w"` is in `params`, the default: it now appears for an `X` of up to `(n_components - 1) * (n_mix - 1)` more values. | none |
+| `n_iter`, `tol` and `verbose` after construction | `fit` gives the convergence monitor the constructor built the `n_iter`, `tol` and `verbose` the model holds when its iterations start, so values set with `set_params` or by assignment, as scikit-learn's `clone` followed by `set_params` does in a parameter search, are used: a larger `n_iter` runs more iterations, `tol` decides when the fit stops, `verbose` prints the iterations. 0.3.3's monitor kept the constructor's values: a fit stopped at the constructor's `n_iter` (or at a smaller one set later), on the constructor's `tol`, and printed as the constructor's `verbose` said; such fits change. After a fit stopped by a smaller `n_iter` set later, the fitted values are 0.3.3's, `monitor_.n_iter` is that value and `monitor_.converged` is true, where 0.3.3 kept the constructor's `n_iter` and gave false, and the warning for a `transmat_` row of zeros is not logged after the last iteration, as with that `n_iter` given to the constructor. A model given these values only through its constructor fits as before. A monitor assigned to `monitor_` is used as it is, whatever these parameters say, as before. A value set directly on the monitor the constructor built, such as `monitor_.n_iter`, is replaced by the model's at the next fit, where 0.3.3 used it; to keep values of its own, a caller assigns a new monitor to `monitor_`. A model unpickled from an earlier version keeps the monitor it was pickled with: `set_params` of these three does not reach it, and its refits are as before; a `clone()` of it does. A refused `fit` leaves the monitor as it was. | none |
 | `state_occupancy_` | New attribute after `fit`, for every model: the expected number of samples in each state, from the last E-step. | none (new) |
 | `covars_floor` | New `GaussianHMM` parameter. A positive number floors the covariances after every M-step that updates them: variances (`"spherical"`, `"diag"`) and eigenvalues (`"full"`, `"tied"`) below it are raised to it. It is independent of `min_covar`, which keeps its one effect, the term added to the covariance that starts the fit. | `covars_floor=None` (default): 0.3.3's fit |
 | `kmeans_params` | New parameter of `GaussianHMM`, `GMMHMM` and `VariationalGaussianHMM`: a dict of keyword arguments for every scikit-learn `KMeans` of the start (for `GMMHMM`, the one over all samples and the one over each state's samples), such as `n_init`, `max_iter` or `tol`. `n_init` is 10 unless the dict gives it; `n_clusters` and `random_state` come from the model, and `fit` refuses either key with `ValueError`. The dict is passed on as given and is not modified. | `kmeans_params=None` (default) or `{}`: 0.3.3's start |
@@ -114,9 +115,14 @@ nothing else.
   models' defaults), so that the update's clip at zero decides some entries;
   fit `GaussianHMM` from the tutorial's start and transition matrix with its
   `init_params="mc"`; fit `GaussianHMM` and `GMMHMM` `full`
-  and `tied` on the four-feature family as on the short sequences; and build
+  and `tied` on the four-feature family as on the short sequences; build
   the prior cases and the variational models with `set_params` after
-  construction, `n_iter`, `tol` and `verbose` given to the constructor.
+  construction, `n_iter`, `tol` and `verbose` given to the constructor; and
+  build the eight four-feature `GaussianHMM` fits and one
+  `VariationalGaussianHMM` and one `VariationalCategoricalHMM` model of the
+  `set_params` cases again, with `n_iter=1` (and `tol=inf` where the case
+  sets `tol`) given to the constructor and every keyword, `n_iter` and `tol`
+  among them, to `set_params`.
 * **Underflow cases.** 33 cases with `implementation="scaling"` in which the
   scaled forward pass underflows: each predicts on the first sequence alone,
   with `"log"` as well, or fits on both sequences. The models start from the
@@ -154,6 +160,7 @@ nothing else.
 | E8 | `PoissonHMM` priors | the fits of a `PoissonHMM` with a non-zero `lambdas_prior` or `lambdas_weight`: the fitted arrays, the scores, the decodes, the posteriors, the sample and the recorded statistics are not compared; neither package may raise, every array of this package must be finite, and the first value of `monitor_.history` (computed before any M-step), the number of iterations, the parameters, the random state and each array's shape and type must be equal. The models 0.3.3 pickled from those fits are loaded and probed like every other |
 | E9 | `GMMHMM` start from a small cluster | the state of numpy's global generator after a fit of a `GMMHMM` given a `random_state`, where this package left it as the check seeded it before the model; nothing else. In the check only the four `GMMHMM` underflow fits reach a cluster smaller than `n_mix`; their start is fixed, so no fitted array moves, and the check sees the change only through that state |
 | E10 | `GMMHMM` free weights | `aic` and `bic` of a `GMMHMM` fit, and of the model 0.3.3 pickled from it, where 0.3.3's value is, to the bit, `-2 * score + 2 * n` (`aic`) or `-2 * score + n * log(n_samples)` (`bic`), with its score and the whole number `n` its `aic` gives, and this package's value is, to the bit, the same expression with `n + (n_components - 1) * (n_mix - 1)`; the score and everything else are still compared |
+| E11 | `set_params` and the monitor | the ten fits built with `n_iter=1`, and `tol=inf` where the case sets `tol`, given to the constructor and every keyword of the case, `n_iter` and `tol` among them, given to `set_params`: the eight four-feature `GaussianHMM` fits, and one `VariationalGaussianHMM` and one `VariationalCategoricalHMM` fit of the `set_params` cases. Each is compared, byte for byte, with 0.3.3's result for its twin, the same model given `n_iter` and `tol` to its constructor (the four-feature fit, or the `set_params` case), not with 0.3.3's result for the same calls: every fitted array, `monitor_.history`, the probes, the parameters and the errors, every other exception applying as for any case. A case whose 0.3.3 result equals its twin's is a difference. The models 0.3.3 pickled from these fits are loaded, probed and compared with 0.3.3's own results for them, without the exception |
 
 ### Running it
 
@@ -165,7 +172,7 @@ its tag and one with this package installed:
     python -I scripts/bit_equality.py dump --package hmmcraft --out FORK \
         --load-pickles REF
     python -I scripts/bit_equality.py compare REF FORK \
-        --allow E1,E2,E3,E4,E5,E6,E7,E8,E9,E10
+        --allow E1,E2,E3,E4,E5,E6,E7,E8,E9,E10,E11
 
 The exit status is 0 for equal, 1 for a difference (each one is printed) and 2
 when the dumps cannot be compared. The tests of the check run with
@@ -398,6 +405,20 @@ every call, and every array of the two is equal.
 with and without the factors, and `src/hmmcraft/tests/test_estep_blocks.py`
 an E-step with them against one computed sequence by sequence, as bytes, with
 their warnings and errors, in five numpy error states.
+
+At the tree that gives the monitor the constructor built the `n_iter`, `tol`
+and `verbose` set after construction and adds E11, the check gives equal
+apart from E1 to E11 on the data above, with Python 3.12.3, Linux x86_64, one
+thread, 536 fits (108 in the added families, 42 of them `set_params` cases),
+the 33 underflow cases and the utility arrays, in both environments: numpy
+1.26.0, scipy 1.11.2, scikit-learn 1.3.1, threadpoolctl 3.5.0, and numpy
+2.5.4, scipy 1.18.1, scikit-learn 1.9.1, threadpoolctl 3.8.0. E11 applies to
+the ten fits it names. Without E11 the check reports those ten fits, their
+fitted arrays, `monitor_.history` and probes, and nothing else; the ten
+models 0.3.3 pickled from them are equal. The tree before, run with the same
+check, gives equal apart from E1 to E10 and reports the ten fits with E11. In
+each environment, the package's results for every other case are byte for
+byte those of the tree before.
 
 This is the whole claim of the check: no result is stated for other data,
 other versions, other thread counts than those named above, or another

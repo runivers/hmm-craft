@@ -212,7 +212,12 @@ class ConvergenceMonitor:
     Use custom convergence criteria by subclassing ``ConvergenceMonitor``
     and redefining the ``converged`` method. The resulting subclass can
     be used by creating an instance and pointing a model's ``monitor_``
-    attribute to it prior to fitting.
+    attribute to it prior to fitting. ``fit`` gives the monitor built by
+    the model's constructor the model's ``n_iter``, ``tol`` and
+    ``verbose``, so values set with ``set_params`` are used; a monitor
+    assigned to ``monitor_`` is used as it is. A value set directly on the
+    monitor the constructor built is replaced by the model's at the next
+    fit; to keep values of its own, assign a new monitor.
 
     >>> from hmmcraft.base import ConvergenceMonitor
     >>> from hmmcraft import hmm
@@ -918,7 +923,14 @@ class _AbstractHMM(BaseEstimator):
         except BaseException:
             self._restore_derived_from_X(saved)
             raise
-        self.monitor_._reset()
+        monitor = self.monitor_
+        # The monitor the constructor built takes the values the model
+        # holds now; one assigned to monitor_ is used as it is.
+        if monitor is vars(self).get("_own_monitor", _ABSENT):
+            monitor.tol = self.tol
+            monitor.n_iter = self.n_iter
+            monitor.verbose = self.verbose
+        monitor._reset()
 
         # Since the values the M-step writes were last all finite: the
         # first that was not, with its iteration. A value can be infinite
@@ -1903,7 +1915,11 @@ class BaseHMM(_AbstractHMM):
         )
         self.startprob_prior = startprob_prior
         self.transmat_prior = transmat_prior
-        self.monitor_ = ConvergenceMonitor(self.tol, self.n_iter, self.verbose)
+        # fit gives this monitor the model's n_iter, tol and verbose; one
+        # assigned to monitor_ later is used as it is.
+        self.monitor_ = self._own_monitor = ConvergenceMonitor(
+            self.tol, self.n_iter, self.verbose
+        )
 
     startprob_ = _ConvertedAttribute(np.asarray)
     transmat_ = _ConvertedAttribute(np.asarray)
@@ -2145,7 +2161,11 @@ class VariationalBaseHMM(_AbstractHMM):
 
         self.startprob_prior = startprob_prior
         self.transmat_prior = transmat_prior
-        self.monitor_ = ConvergenceMonitor(self.tol, self.n_iter, self.verbose)
+        # fit gives this monitor the model's n_iter, tol and verbose; one
+        # assigned to monitor_ later is used as it is.
+        self.monitor_ = self._own_monitor = ConvergenceMonitor(
+            self.tol, self.n_iter, self.verbose
+        )
 
     startprob_prior_ = _ConvertedAttribute(np.asarray)
     startprob_posterior_ = _ConvertedAttribute(np.asarray)

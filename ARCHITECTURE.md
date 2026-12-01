@@ -70,6 +70,10 @@ class lists it in `_derived_from_X`: `n_features`, unless
 priors (a covariance prior filled from `None` keeps its number). The
 categorical models list nothing. Then the error propagates.
 
+Once the start and `_check_X` have passed, `fit` gives the monitor the
+constructor built (`_own_monitor`) the model's `n_iter`, `tol` and `verbose`;
+a monitor assigned to `monitor_` is used as it is.
+
 ```mermaid
 flowchart TD
     A["fit(X, lengths)"] --> B["_init: starting parameters<br/>(named in init_params, or not yet set)"]

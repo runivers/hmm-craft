@@ -1,6 +1,7 @@
 import copy
 import decimal
 import itertools
+import pickle
 import re
 import warnings
 
@@ -8,6 +9,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy import special
+from sklearn.base import clone
 
 from hmmcraft import _hmmc, base, hmm, vhmm
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
@@ -59,6 +61,258 @@ class TestMonitor:
         assert not out
         assert len(err.splitlines()) == n_iter
         assert len(m.history) == n_iter
+
+
+_MONITOR_MODELS = ["CategoricalHMM", "VariationalCategoricalHMM"]
+_MONITOR_X = np.random.RandomState(0).randint(0, 3, (30, 1))
+
+
+def _categorical_start(model):
+    """Give a ``CategoricalHMM`` its starting parameters, others nothing."""
+    if isinstance(model, hmm.CategoricalHMM):
+        model.startprob_ = np.array([0.6, 0.4])
+        model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+        model.emissionprob_ = np.array([[0.2, 0.3, 0.5], [0.5, 0.3, 0.2]])
+    return model
+
+
+def _monitor_model(name, **kwargs):
+    """
+    A two-state model of three symbols: a ``CategoricalHMM`` from set
+    parameters, or a ``VariationalCategoricalHMM`` from a seeded start.
+    """
+    if name == "CategoricalHMM":
+        return _categorical_start(
+            hmm.CategoricalHMM(2, init_params="", **kwargs)
+        )
+    return vhmm.VariationalCategoricalHMM(
+        2, n_features=3, random_state=0, **kwargs
+    )
+
+
+def _clone(model):
+    """scikit-learn's ``clone`` of one of the models above."""
+    cloned = clone(model)
+    assert isinstance(
+        cloned, (hmm.CategoricalHMM, vhmm.VariationalCategoricalHMM)
+    )
+    return cloned
+
+
+def _set_after_construction(model, how, **values):
+    """Set ``values`` on ``model`` with ``set_params``, by assignment, or
+    on a ``clone`` with ``set_params``; return the model to fit."""
+    if how == "set_params":
+        return model.set_params(**values)
+    if how == "assignment":
+        for name, value in values.items():
+            setattr(model, name, value)
+        return model
+    return _categorical_start(_clone(model).set_params(**values))
+
+
+@pytest.mark.parametrize("how", ["set_params", "assignment", "clone"])
+@pytest.mark.parametrize(
+    "built, changed, expected",
+    [
+        pytest.param(
+            {"n_iter": 2, "tol": -np.inf},
+            {"n_iter": 5},
+            {"n_iter": 5, "tol": -np.inf, "iter": 5},
+            id="larger-n_iter",
+        ),
+        pytest.param(
+            {"n_iter": 5, "tol": np.inf},
+            {"tol": -np.inf},
+            {"n_iter": 5, "tol": -np.inf, "iter": 5},
+            id="tol",
+        ),
+        pytest.param(
+            {"n_iter": 5, "tol": -np.inf},
+            {"n_iter": 2},
+            {"n_iter": 2, "tol": -np.inf, "iter": 2},
+            id="smaller-n_iter",
+        ),
+    ],
+)
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_fit_uses_n_iter_and_tol_set_after_construction(
+    name, built, changed, expected, how
+):
+    """
+    ``n_iter`` and ``tol`` set after construction reach the monitor the
+    constructor built: the fit runs that many iterations and the monitor
+    reports those values and that it converged.
+    """
+    model = _set_after_construction(
+        _monitor_model(name, **built), how, **changed
+    )
+    model.fit(_MONITOR_X)
+    monitor = model.monitor_
+    assert monitor.n_iter == expected["n_iter"]
+    assert monitor.tol == expected["tol"]
+    assert monitor.iter == expected["iter"]
+    assert len(monitor.history) == expected["iter"]
+    assert monitor.converged
+
+
+@pytest.mark.parametrize("built, changed", [(False, True), (True, False)])
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_fit_prints_as_verbose_set_after_construction(
+    name, built, changed, capsys
+):
+    """``verbose`` set after construction decides whether the iterations
+    are printed to stderr, one line each."""
+    model = _monitor_model(name, n_iter=3, tol=-np.inf, verbose=built)
+    model.set_params(verbose=changed)
+    model.fit(_MONITOR_X)
+    out, err = capsys.readouterr()
+    assert not out
+    assert len(err.splitlines()) == (3 if changed else 0)
+    assert model.monitor_.verbose is changed
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_fit_after_set_params_equals_the_fit_of_the_constructed_model(
+    name,
+):
+    """A model given ``n_iter`` and ``tol`` by ``set_params`` fits as the
+    model given them by its constructor: every fitted attribute equal as
+    bytes, and the monitor's values and history equal."""
+    model = _monitor_model(name, n_iter=1, tol=np.inf)
+    model.set_params(n_iter=5, tol=-np.inf).fit(_MONITOR_X)
+    expected = _monitor_model(name, n_iter=5, tol=-np.inf).fit(_MONITOR_X)
+
+    def fitted(m):
+        return {
+            key: (np.asarray(value).dtype, np.asarray(value).tobytes())
+            for key, value in vars(m).items()
+            if key.endswith("_") and key != "monitor_"
+        }
+
+    assert fitted(model) == fitted(expected)
+    for attribute in ["iter", "converged", "n_iter", "tol"]:
+        assert getattr(model.monitor_, attribute) == getattr(
+            expected.monitor_, attribute
+        )
+    assert list(model.monitor_.history) == list(expected.monitor_.history)
+
+
+class _SubclassedMonitor(ConvergenceMonitor):
+    """A monitor of a class other than ``ConvergenceMonitor``."""
+
+
+@pytest.mark.parametrize("monitor", ["plain", "subclass", "other-model"])
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_monitor_assigned_to_the_model_is_kept(name, monitor, capsys):
+    """A monitor assigned to ``monitor_``, of any class or another model's,
+    is used as it is: ``set_params`` of ``n_iter``, ``tol`` and
+    ``verbose`` does not reach it."""
+    if monitor == "plain":
+        assigned = ConvergenceMonitor(-np.inf, 3, False)
+    elif monitor == "subclass":
+        assigned = _SubclassedMonitor(-np.inf, 3, False)
+    else:
+        assigned = _monitor_model(
+            name, n_iter=3, tol=-np.inf, verbose=False
+        ).monitor_
+    model = _monitor_model(name)
+    model.monitor_ = assigned
+    model.set_params(n_iter=7, tol=1.0, verbose=True).fit(_MONITOR_X)
+    out, err = capsys.readouterr()
+    assert model.monitor_ is assigned
+    assert (assigned.tol, assigned.n_iter, assigned.verbose) == (
+        -np.inf,
+        3,
+        False,
+    )
+    assert assigned.iter == 3
+    assert not out and not err
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_constructed_model_keeps_its_monitor_across_fits(name):
+    """Refitting keeps the same monitor object, with its values; its
+    ``history`` holds the last fit's values only."""
+    model = _monitor_model(name, n_iter=3, tol=-np.inf)
+    monitor = model.monitor_
+    model.fit(_MONITOR_X)
+    X = _MONITOR_X[::-1]
+    expected = copy.deepcopy(model)
+    expected.monitor_ = ConvergenceMonitor(-np.inf, 3, False)
+    model.fit(X)
+    expected.fit(X)
+    assert model.monitor_ is monitor
+    assert (monitor.tol, monitor.n_iter, monitor.verbose) == (
+        -np.inf,
+        3,
+        False,
+    )
+    assert monitor.iter == 3
+    assert list(monitor.history) == list(expected.monitor_.history)
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_values_set_on_the_constructed_monitor_are_replaced_at_fit(name):
+    """``n_iter`` and ``tol`` set directly on the monitor the constructor
+    built are replaced by the model's at the next fit."""
+    model = _monitor_model(name, n_iter=5, tol=-np.inf)
+    model.monitor_.n_iter = 2
+    model.monitor_.tol = 1.0
+    model.fit(_MONITOR_X)
+    assert model.monitor_.n_iter == 5
+    assert model.monitor_.tol == -np.inf
+    assert model.monitor_.iter == 5
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_refused_fit_leaves_the_monitor_as_it_was(name):
+    """A fit refused before its iterations leaves the monitor's values
+    and history as the last fit left them."""
+    model = _monitor_model(name, n_iter=3, tol=-np.inf).fit(_MONITOR_X)
+    history = list(model.monitor_.history)
+    model.set_params(n_iter=5)
+    with pytest.raises(ValueError):
+        model.fit(np.array([[0], [3], [1]]))
+    assert model.monitor_.n_iter == 3
+    assert model.monitor_.iter == 3
+    assert list(model.monitor_.history) == history
+
+
+@pytest.mark.parametrize("copier", ["pickle", "deepcopy"])
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_pickled_or_copied_model_follows_its_parameters(name, copier):
+    """A pickled or deep-copied model keeps the monitor its constructor
+    built as its own: ``set_params`` reaches it."""
+    model = _monitor_model(name, n_iter=2, tol=-np.inf).fit(_MONITOR_X)
+    if copier == "pickle":
+        copied = pickle.loads(pickle.dumps(model))
+    else:
+        copied = copy.deepcopy(model)
+    assert copied.monitor_ is vars(copied)["_own_monitor"]
+    copied.set_params(n_iter=5).fit(_MONITOR_X)
+    assert copied.monitor_.n_iter == 5
+    assert copied.monitor_.iter == 5
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_model_pickled_without_its_monitor_mark_keeps_the_monitor(name):
+    """A model pickled by a version that did not mark the constructor's
+    monitor keeps the monitor it was pickled with, whatever ``set_params``
+    says; a ``clone`` of it follows its parameters."""
+    fitted = _monitor_model(name, n_iter=2, tol=-np.inf).fit(_MONITOR_X)
+    state = pickle.loads(pickle.dumps(fitted)).__getstate__()
+    state.pop("_own_monitor", None)
+    loaded = type(fitted).__new__(type(fitted))
+    loaded.__setstate__(state)
+    monitor = loaded.monitor_
+    loaded.set_params(n_iter=5).fit(_MONITOR_X)
+    assert loaded.monitor_ is monitor
+    assert monitor.n_iter == 2
+    assert monitor.iter == 2
+    cloned = _categorical_start(_clone(loaded)).fit(_MONITOR_X)
+    assert cloned.monitor_.n_iter == 5
+    assert cloned.monitor_.iter == 5
 
 
 class StubHMM(BaseHMM):
