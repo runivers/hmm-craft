@@ -99,13 +99,17 @@ def _check_prior_symmetric(name, value, shape, covariance_type):
 
 def _covars_pass_on_stack(covars):  # shape and finiteness already tested
     """
-    Return True when every covariance matrix in the float64 stack *covars*
-    is symmetric and clearly positive definite; False leaves the decision
-    to the tests made one matrix at a time.
+    Return True when every covariance matrix in the native float64 stack
+    *covars* is symmetric and clearly positive definite; False leaves the
+    decision to the tests made one matrix at a time.
     """
     if (
         type(covars) is not np.ndarray
         or covars.dtype != np.float64
+        # numpy's linalg reads the scalar type: where long double is
+        # double (Windows, macOS arm64) np.longdouble equals float64 and
+        # linalg refuses it, so the matrix-by-matrix tests decide it.
+        or covars.dtype.char != "d"
         or covars.size == 0
     ):
         return False
