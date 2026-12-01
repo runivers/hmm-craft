@@ -121,6 +121,48 @@ def _multinomial_together(X, emissionprob, n_components):
     )
 
 
+# scipy.stats.multinomial's test of a float64 p (newer scipy): outside its
+# domain when the sum is further from 1 than this. Older scipy instead set
+# the last entry to 1 minus the others, unless that was within 1e-15 of 0.
+_MULTINOMIAL_SUM_TOLERANCE = 10 * np.finfo(np.float64).eps
+_MULTINOMIAL_LAST_KEPT = 1e-15
+
+
+def _multinomial_p(p):
+    """
+    The probabilities to give scipy.stats.multinomial for ``p``.
+
+    ``p`` itself, unless it is a float64 array of rows of which some, of
+    finite non-negative entries, sum further from 1 than scipy's tolerance
+    with 1 minus their other entries above 1e-15: then a float64 copy in
+    which those rows end in 1 minus their other entries, the entry older
+    scipy computes itself. The other rows keep their bytes, and ``p`` is
+    not modified.
+    """
+    if not (
+        type(p) is np.ndarray
+        and p.dtype == np.float64
+        and p.dtype.char == "d"
+        and p.ndim in (1, 2)
+        and p.shape[-1] > 0
+    ):
+        return p
+    # The selection alone leaves this block: no report.
+    with np.errstate(all="ignore"):
+        last = 1.0 - p[..., :-1].sum(axis=-1)
+        adjust = (
+            (np.abs(1 - p.sum(axis=-1)) > _MULTINOMIAL_SUM_TOLERANCE)
+            & (last > _MULTINOMIAL_LAST_KEPT)
+            & np.isfinite(p).all(axis=-1)
+            & (p >= 0).all(axis=-1)
+        )
+    if not adjust.any():
+        return p
+    p = np.array(p)
+    p[..., -1] = np.where(adjust, last, p[..., -1])
+    return p
+
+
 def _multinomial_logpmf(X, n_trials, emissionprob):
     """multinomial.logpmf of each row for each state, in pieces of rows."""
     # scipy.stats computes each row and state on its own, so one call for
@@ -763,7 +805,7 @@ class BaseMultinomialHMM(BaseHMM):
             try:
                 with np.errstate(**_reports_as_errors()):
                     logprobs = _multinomial_logpmf(
-                        X, n_trials, self.emissionprob_
+                        X, n_trials, _multinomial_p(self.emissionprob_)
                     )
                     for c in states:
                         # numpy's exp is given what scipy.stats gives it:
@@ -776,7 +818,7 @@ class BaseMultinomialHMM(BaseHMM):
                 pass
         for c in states:
             probs[:, c] = multinomial.pmf(
-                X, n=n_trials, p=self.emissionprob_[c, :]
+                X, n=n_trials, p=_multinomial_p(self.emissionprob_[c, :])
             )
         return probs
 
@@ -790,14 +832,14 @@ class BaseMultinomialHMM(BaseHMM):
             try:
                 with np.errstate(**_reports_as_errors()):
                     logprobs = _multinomial_logpmf(
-                        X, n_trials, self.emissionprob_
+                        X, n_trials, _multinomial_p(self.emissionprob_)
                     )
                     states = _states_with_nan(logprobs)
             except FloatingPointError:
                 pass
         for c in states:
             logprobs[:, c] = multinomial.logpmf(
-                X, n=n_trials, p=self.emissionprob_[c, :]
+                X, n=n_trials, p=_multinomial_p(self.emissionprob_[c, :])
             )
         return logprobs
 
@@ -824,7 +866,7 @@ class BaseMultinomialHMM(BaseHMM):
             ) from err
         return multinomial.rvs(
             n=n_trials,
-            p=self.emissionprob_[state, :],
+            p=_multinomial_p(self.emissionprob_[state, :]),
             random_state=random_state,
         )
 

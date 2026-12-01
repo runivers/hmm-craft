@@ -31,6 +31,7 @@ from hmmcraft.hmm import (
 from hmmcraft.utils import log_normalize
 from hmmcraft.vhmm import VariationalGaussianHMM
 
+from . import value_bytes
 from .test_emissionsc import _one_rounding_per_operation
 from .test_stats import (
     _in_fortran_order,
@@ -1021,10 +1022,6 @@ MULTINOMIAL_VALUES = {
         [[1, 2, 3], [0, 0, 1]],
         [[np.nan, 0.5, 0.5], [0.2, 0.3, 0.5]],
     ),
-    "a row summing to 0.999": (
-        [[1, 2, 3], [0, 0, 1]],
-        [[0.2, 0.3, 0.5], [0.2, 0.3, 0.499]],
-    ),
     "a total of the largest int64": (
         [[np.iinfo(np.int64).max, 0, 0], [1, 1, 1]],
         [[0.2, 0.3, 0.5], [0.5, 0.25, 0.25]],
@@ -1054,6 +1051,234 @@ def test_a_report_or_a_nan_sends_multinomial_states_to_scipy_stats(
     assert [
         call for call in scipy_calls if call[1] == 2
     ] == _calls_left_to_scipy_stats(want, per_state_calls)
+
+
+# scipy.stats.multinomial's probabilities. Newer scipy refuses a float64 row
+# whose sum is further from 1 than 10 epsilons (its logpmf gives NaN, its
+# rvs raises); older scipy replaced the last entry by 1 minus the others.
+# The package gives scipy such a row with that last entry.
+
+
+class _RecordedP:
+    """scipy.stats.multinomial whose ``logpmf`` and ``pmf`` calls record the
+    ``p`` they are given."""
+
+    def __init__(self, given):
+        self._given = given
+
+    def logpmf(self, x, *args, p, **kwargs):
+        self._given.append(p)
+        return scipy.stats.multinomial.logpmf(x, *args, p=p, **kwargs)
+
+    def pmf(self, x, *args, p, **kwargs):
+        self._given.append(p)
+        return scipy.stats.multinomial.pmf(x, *args, p=p, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(scipy.stats.multinomial, name)
+
+
+@pytest.fixture
+def multinomial_p(monkeypatch):
+    """Record the ``p`` of each scipy.stats multinomial call made through
+    ``hmmcraft._emissions``, in numpy's default error state."""
+    given = []
+    monkeypatch.setattr(_emissions, "multinomial", _RecordedP(given))
+    with np.errstate(
+        divide="warn", over="warn", under="ignore", invalid="warn"
+    ):
+        yield given
+
+
+def _last_set_by_hand(table, rows):
+    """A copy of *table* whose *rows* end in 1 minus their other entries."""
+    table = np.array(table)
+    for i in rows:
+        table[i, -1] = 1.0 - table[i, :-1].sum()
+    return table
+
+
+def _states_of(row, table):
+    """The states whose row of *table* has the bytes of *row*."""
+    return [
+        s
+        for s in range(len(table))
+        if value_bytes(row) == value_bytes(table[s])
+    ]
+
+
+ONE_OFF = [[1 / 3 + 1e-9, 1 / 3, 1 / 3], [0.2, 0.5, 0.3]]
+ONE_OFF_X = [[1, 1, 1], [0, 3, 0], [2, 0, 1]]
+TWO_X = [[1, 2], [3, 0], [0, 3]]
+
+# name: (X, table, the rows given scipy with their last entry set)
+MULTINOMIAL_ROWS_OFF_1 = {
+    "a row off 1 by 1e-9": (ONE_OFF_X, np.array(ONE_OFF), [0]),
+    "a row summing to 0.999": (
+        [[1, 2, 3], [0, 0, 1]],
+        np.array([[0.2, 0.3, 0.5], [0.2, 0.3, 0.499]]),
+        [1],
+    ),
+    "21 units in the last place under 1": (
+        TWO_X,
+        np.array([[0.5, 0.5 - 21 * 2**-53], [0.25, 0.75]]),
+        [0],
+    ),
+    "20 units in the last place under 1": (
+        TWO_X,
+        np.array([[0.5, 0.5 - 20 * 2**-53], [0.25, 0.75]]),
+        [],
+    ),
+    "an adjusted last entry of 0": (
+        ONE_OFF_X,
+        np.array([[0.5, 0.5, 5e-6], [0.2, 0.5, 0.3]]),
+        [],
+    ),
+    "an adjusted last entry below 0": (
+        ONE_OFF_X,
+        np.array([[0.5, 0.5 + 2e-6, 1e-6], [0.2, 0.5, 0.3]]),
+        [],
+    ),
+    "a negative entry": (
+        ONE_OFF_X,
+        np.array([[0.6, -0.1, 0.5 + 1e-9], [0.2, 0.5, 0.3]]),
+        [],
+    ),
+    "an infinite last entry": (
+        ONE_OFF_X,
+        np.array([[0.5, 0.5 - 1e-9, np.inf], [0.2, 0.5, 0.3]]),
+        [],
+    ),
+    "an F-ordered table": (
+        ONE_OFF_X,
+        np.asfortranarray(ONE_OFF),
+        [0],
+    ),
+    "a float32 table": (ONE_OFF_X, np.array(ONE_OFF, np.float32), []),
+    "a long double table": (ONE_OFF_X, np.array(ONE_OFF, np.longdouble), []),
+}
+# Scored by scipy, newer or older: a value that is not finite here means
+# scipy narrowed its domain.
+FINITE_ROWS_OFF_1 = [
+    "a row off 1 by 1e-9",
+    "a row summing to 0.999",
+    "21 units in the last place under 1",
+    "20 units in the last place under 1",
+    "an F-ordered table",
+]
+
+
+@pytest.mark.parametrize("hook", HOOKS)
+@pytest.mark.parametrize("name", list(MULTINOMIAL_ROWS_OFF_1))
+def test_multinomial_rows_off_1_reach_scipy_with_their_last_entry_set(
+    multinomial_p, name, hook
+):
+    """A float64 row of finite non-negative entries whose sum is further
+    from 1 than 10 epsilons, and whose other entries sum to less than 1 by
+    more than 1e-15, reaches scipy.stats with its last entry set to 1 minus
+    the others; every other row reaches it as given. The hook gives the
+    outcome of one scipy.stats call per state on the rows so set by hand,
+    and the table keeps its bytes."""
+    X, table, adjusted = MULTINOMIAL_ROWS_OFF_1[name]
+    X = np.array(X, dtype=np.int64)
+    table_bytes = value_bytes(table)
+    by_hand = _last_set_by_hand(table, adjusted)
+    want = _outcome(_multinomial_per_state, X, by_hand, len(table), hook)
+    del multinomial_p[:]
+    got = _outcome(_hook(_model("multinomial", table, len(table)), hook), X)
+    assert got == want
+    assert multinomial_p
+    states = set()
+    for p in multinomial_p:
+        # A 3-D p holds every state, a 1-D p one state.
+        rows = np.reshape(p, (-1, table.shape[1]))
+        whole = len(rows) == len(table)
+        # A copy holds the rows of a p in which a row was set.
+        in_p = range(len(table)) if whole else _states_of(rows[0], by_hand)
+        shared = not set(adjusted) & set(in_p)
+        for row, state in zip(rows, in_p, strict=True):
+            states.add(state)
+            assert row.dtype == by_hand.dtype
+            assert value_bytes(row) == value_bytes(by_hand[state])
+            assert np.shares_memory(row, table) == shared
+    assert states == set(range(len(table)))
+    if name in FINITE_ROWS_OFF_1:
+        result, _ = want
+        assert result[0] == "array"
+        assert np.isfinite(np.frombuffer(result[-1])).all()
+    assert value_bytes(table) == table_bytes
+
+
+ONE_OFF_ROW = np.array(ONE_OFF[0])
+KEPT_AS_GIVEN = {
+    "a row within the tolerance": lambda: np.array([0.2, 0.5, 0.3]),
+    "a table within the tolerance": lambda: np.array(
+        [[0.2, 0.5, 0.3], [0.5, 0.25, 0.25]]
+    ),
+    "float32": lambda: ONE_OFF_ROW.astype(np.float32),
+    "float16": lambda: ONE_OFF_ROW.astype(np.float16),
+    "long double": lambda: ONE_OFF_ROW.astype(np.longdouble),
+    "object": lambda: ONE_OFF_ROW.astype(object),
+    "big-endian float64": lambda: ONE_OFF_ROW.astype(">f8"),
+    "a list": lambda: ONE_OFF_ROW.tolist(),
+    "a matrix": lambda: _matrix(np.array(ONE_OFF)),
+    "a subclass": lambda: np.array(ONE_OFF).view(_Subclass),
+    "a 3-D table": lambda: np.array(ONE_OFF)[None],
+    "no features": lambda: np.empty((2, 0)),
+    "an infinite and a minus infinite entry": lambda: np.array(
+        [np.inf, -np.inf, 1.0]
+    ),
+    "a sum beyond the float64 range": lambda: np.array([1e308, 1e308, 0.5]),
+    "a NaN entry": lambda: np.array([np.nan, 1.0, 0.0]),
+}
+
+
+@pytest.mark.parametrize("name", list(KEPT_AS_GIVEN))
+def test_multinomial_p_returns_what_it_does_not_adjust(name):
+    """Probabilities within scipy's tolerance, of another dtype, type or
+    number of dimensions, without entries, or with an entry outside
+    [0, inf), are returned as the same object, and no floating-point error
+    is reported, in the error states "call" and "raise"."""
+    p = KEPT_AS_GIVEN[name]()
+    handled = []
+    with np.errstate(all="call", call=lambda kind, flag: handled.append(kind)):
+        assert _emissions._multinomial_p(p) is p
+    with np.errstate(all="raise"):
+        assert _emissions._multinomial_p(p) is p
+    assert handled == []
+
+
+def test_multinomial_p_sets_the_last_entry_of_rows_off_1_in_a_copy():
+    """A float64 table with rows off 1 comes back as a new float64 array in
+    which only those rows' last entries are 1 minus their other entries;
+    the table is unchanged and nothing is reported, with or without the
+    rows that are left as given beside them."""
+    table = np.array(
+        [
+            ONE_OFF[0],
+            [0.2, 0.5, 0.3],
+            [0.2, 0.3, 0.499],
+            [np.inf, -np.inf, 1.0],
+            [1e308, 1e308, 0.5],
+            [np.nan, 1.0, 0.0],
+        ]
+    )
+    given = table.copy()
+    handled = []
+    with np.errstate(all="call", call=lambda kind, flag: handled.append(kind)):
+        got = _emissions._multinomial_p(table)
+    with np.errstate(all="raise"):
+        assert _emissions._multinomial_p(table).tobytes() == got.tobytes()
+    assert handled == []
+    assert got is not table
+    assert not np.shares_memory(got, table)
+    assert type(got) is np.ndarray
+    assert got.dtype == np.float64
+    assert got.tobytes() == _last_set_by_hand(table, [0, 2]).tobytes()
+    assert table.tobytes() == given.tobytes()
+    row = _emissions._multinomial_p(table[0])
+    assert row.tobytes() == _last_set_by_hand(table, [0])[0].tobytes()
+    assert table.tobytes() == given.tobytes()
 
 
 MULTINOMIAL_REFUSED = {
