@@ -383,6 +383,22 @@ each environment, the package's results for every case are byte for byte those
 of the tree before, but `aic` and `bic` of those 144 cases and of the four
 `GMMHMM` underflow fits, which E7 excuses.
 
+At the tree that factors each `full` and `tied` covariance of a `GMMHMM` once
+per E-step, the check gives equal apart from E1 to E10 on the same data and
+cases, with Python 3.12.3, Linux x86_64 and one thread, in both environments:
+numpy 1.26.0, scipy 1.11.2, scikit-learn 1.3.1, threadpoolctl 3.5.0, and numpy
+2.5.4, scipy 1.18.1, scikit-learn 1.9.1, threadpoolctl 3.8.0. In each
+environment, the package's results for every case are byte for byte those of
+the tree before. Every E-step of the check's 40 `GMMHMM` `full` and `tied`
+fits, the eight on the four-feature family with its one-sample sequences among
+them, and of its two `GMMHMM` underflow fits uses the factors computed once
+for it; the check computes each fit sequence by sequence too, factoring at
+every call, and every array of the two is equal.
+`src/hmmcraft/tests/test_emissions.py` compares a state's weighted densities
+with and without the factors, and `src/hmmcraft/tests/test_estep_blocks.py`
+an E-step with them against one computed sequence by sequence, as bytes, with
+their warnings and errors, in five numpy error states.
+
 This is the whole claim of the check: no result is stated for other data,
 other versions, other thread counts than those named above, or another
 platform. The k-means row above states what its own test compares.

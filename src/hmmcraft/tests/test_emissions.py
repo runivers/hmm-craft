@@ -20,7 +20,7 @@ import pytest
 import scipy.stats
 from scipy import special
 
-from hmmcraft import _emissions, _emissionsc
+from hmmcraft import _emissions, _emissionsc, stats
 from hmmcraft.base import BaseHMM
 from hmmcraft.hmm import (
     GMMHMM,
@@ -34,6 +34,11 @@ from hmmcraft.vhmm import VariationalGaussianHMM
 from . import value_bytes
 from .test_emissionsc import _one_rounding_per_operation
 from .test_stats import (
+    FACTOR_LAYOUTS,
+    FACTOR_STATE_IDS,
+    FACTOR_STATES,
+    _factor_layout,
+    _outcome_in_state,
     _in_fortran_order,
     _matrix,
     _outcome,
@@ -1414,17 +1419,21 @@ def test_count_fits_are_the_same_as_with_one_scipy_call_per_state(
 @pytest.fixture
 def density_calls(monkeypatch):
     """Record each Gaussian log-density call made through
-    ``hmmcraft._emissions`` (one per state, mixture hook and sequence)."""
-    real = _emissions.log_multivariate_normal_density
+    ``hmmcraft._emissions`` (one per state, mixture hook and sequence),
+    with or without held factors."""
     calls = []
+    for name in (
+        "log_multivariate_normal_density",
+        "_log_multivariate_normal_density_full",
+        "_log_multivariate_normal_density_tied",
+    ):
+        real = getattr(_emissions, name)
 
-    def recording(*args, **kwargs):
-        calls.append(len(args[0]))
-        return real(*args, **kwargs)
+        def recording(*args, _real=real, **kwargs):
+            calls.append(len(args[0]))
+            return _real(*args, **kwargs)
 
-    monkeypatch.setattr(
-        _emissions, "log_multivariate_normal_density", recording
-    )
+        monkeypatch.setattr(_emissions, name, recording)
     return calls
 
 
@@ -1788,3 +1797,291 @@ def test_a_subclass_replacing_a_gmm_hook_gets_hmmlearn_statistics(
     assert counts[0] == counts[1]
     if override is _CountedDensities:
         assert counts[0] >= 2 * model.n_components * len(lengths)
+
+
+# GMMHMM's held factors: a state's weighted densities with the factors an
+# E-step holds, against hmmlearn 0.3.3's lines.
+
+
+def _weighted_densities_as_written(model, X, i_comp):
+    """hmmlearn 0.3.3's weighted densities of one state, as it wrote them;
+    the reference the held factors must reproduce as bytes, with their
+    warnings and errors. It is not edited with the package."""
+    cur_means = model.means_[i_comp]
+    cur_covs = model.covars_[i_comp]
+    if model.covariance_type == "spherical":
+        cur_covs = cur_covs[:, None]
+    log_cur_weights = np.log(model.weights_[i_comp])
+
+    return (
+        stats.log_multivariate_normal_density(
+            X, cur_means, cur_covs, model.covariance_type
+        )
+        + log_cur_weights
+    )
+
+
+def _weighted_densities_with_held_factors(model, X, i_comp):
+    """One state's weighted densities as a block of the E-step computes
+    them: the factors computed once and held on the instance."""
+    vars(model)["_estep_factors"] = model._compute_estep_factors()
+    try:
+        return model._compute_log_weighted_gaussian_densities(X, i_comp)
+    finally:
+        del vars(model)["_estep_factors"]
+
+
+def _mixture(n_features, n_samples=10, n_mix=2, scale=1.0):
+    """A three-state mixture with seeded parameters and SPD covariances, and
+    seeded samples times ``scale``."""
+
+    def build(covariance_type):
+        rs = np.random.RandomState(0)
+        X = rs.standard_normal((n_samples, n_features)) * scale
+        model = GMMHMM(3, n_mix=n_mix, covariance_type=covariance_type)
+        model.weights_ = rs.dirichlet(np.full(n_mix, 5.0), 3)
+        model.means_ = rs.standard_normal((3, n_mix, n_features))
+        shape = (3, n_mix) if covariance_type == "full" else (3,)
+        a = rs.standard_normal((*shape, n_features, n_features))
+        model.covars_ = a @ np.swapaxes(a, -1, -2) + n_features * np.eye(
+            n_features
+        )
+        return model, X
+
+    return build
+
+
+def _changed(change, n_features=2, **kwargs):
+    def build(covariance_type):
+        model, X = _mixture(n_features, **kwargs)(covariance_type)
+        return model, change(model, X)
+
+    return build
+
+
+def _one_covariance(value):
+    """State 1's second covariance (tied: state 1's) set to ``value``."""
+
+    def change(model, X):
+        covars = model.covars_.copy()
+        if model.covariance_type == "tied":
+            covars[1] = value
+        else:
+            covars[1, 1] = value
+        model.covars_ = covars
+        return X
+
+    return change
+
+
+def _one_row(value, mean=None):
+    def change(model, X):
+        X = X.copy()
+        X[3] = value
+        if mean is not None:
+            model.means_ = np.full_like(model.means_, mean)
+        return X
+
+    return change
+
+
+def _tiny_residual(model, X):
+    model.means_ = model.means_ * 1e-200
+    return X * 1e-200
+
+
+def _a_zero_weight(model, X):
+    weights = model.weights_.copy()
+    weights[1] = np.eye(model.n_mix)[0]
+    model.weights_ = weights
+    return X
+
+
+def _a_zero_weight_and_a_row_of_1e200(model, X):
+    """State 1's zero weight reports in its logarithm, and a row of 1e200
+    overflows in the density: the logarithm reports first."""
+    return _one_row(1e200)(model, _a_zero_weight(model, X))
+
+
+def _overflow_then_not_factored(model, X):
+    """State 0's arithmetic reports an overflow; state 1 cannot be
+    factored."""
+    X = _one_covariance([[1.0, 2.0], [2.0, 1.0]])(model, X)
+    X = X.copy()
+    X[3] = 1e200
+    return X
+
+
+def _covars_as(convert):
+    def change(model, X):
+        model.covars_ = convert(model.covars_)
+        return X
+
+    return change
+
+
+def _attribute_as(name, dtype):
+    def change(model, X):
+        setattr(model, name, getattr(model, name).astype(dtype))
+        return X
+
+    return change
+
+
+def _one_component_fewer(model, X):
+    if model.covariance_type == "full":
+        model.covars_ = model.covars_[:, :1]
+    else:
+        model.means_ = model.means_[:, :1]
+    return X
+
+
+def _one_state_fewer(model, X):
+    model.covars_ = model.covars_[:2]
+    return X
+
+
+BOTH = ("full", "tied")
+# name: (model and samples for a covariance type, whether factors are held)
+MIXTURE_FACTOR_CASES = {
+    "1 row, 1 feature": (_mixture(1, 1), True),
+    "10 rows, 3 features": (_mixture(3), True),
+    "10 rows, 2 features, 3 components": (_mixture(2, n_mix=3), True),
+    "10 rows, 1 feature, 3 components": (_mixture(1, n_mix=3), True),
+    "1 row, 8 features": (_mixture(8, 1), True),
+    "300 rows, 8 features": (_mixture(8, 300), True),
+    "1 row, 8 features, X times 20": (_mixture(8, 1, scale=20), True),
+    "1 row, 8 features, X times 30": (_mixture(8, 1, scale=30), True),
+    "1 row, 8 features, X times 50": (_mixture(8, 1, scale=50), True),
+    "1 row, 4 features, X times 30": (_mixture(4, 1, scale=30), True),
+    "covariance of ones": (_changed(_one_covariance(1.0)), True),
+    "covariance of zeros": (_changed(_one_covariance(0.0)), True),
+    "not positive definite": (
+        _changed(_one_covariance([[1.0, 2.0], [2.0, 1.0]])),
+        False,
+    ),
+    "NaN covariance": (_changed(_one_covariance(np.nan)), False),
+    "inf covariance": (_changed(_one_covariance(np.inf)), False),
+    "inf row in X": (_changed(_one_row(np.inf)), True),
+    "NaN row in X": (_changed(_one_row(np.nan)), True),
+    "1e308 against -1e308": (_changed(_one_row(1e308, -1e308)), True),
+    "row of 1e200": (_changed(_one_row(1e200)), True),
+    "residual of 1e-200": (_changed(_tiny_residual), True),
+    "a zero weight": (_changed(_a_zero_weight), True),
+    "a zero weight and a row of 1e200": (
+        _changed(_a_zero_weight_and_a_row_of_1e200),
+        True,
+    ),
+    "state 0 reports, state 1 raises": (
+        _changed(_overflow_then_not_factored),
+        False,
+    ),
+    "F-ordered covars_": (_changed(_covars_as(np.asfortranarray)), False),
+    "float32 covars_": (
+        _changed(_attribute_as("covars_", np.float32)),
+        False,
+    ),
+    "float16 covars_": (
+        _changed(_attribute_as("covars_", np.float16)),
+        False,
+    ),
+    "longdouble covars_": (
+        _changed(_attribute_as("covars_", np.longdouble)),
+        False,
+    ),
+    "integer covars_": (
+        _changed(_covars_as(lambda c: np.rint(c).astype(np.int64))),
+        False,
+    ),
+    "longdouble weights_": (
+        _changed(_attribute_as("weights_", np.longdouble)),
+        True,
+    ),
+    "float32 means_": (_changed(_attribute_as("means_", np.float32)), True),
+    "float32 X": (
+        _changed(lambda model, X: X.astype(np.float32), n_features=4),
+        True,
+    ),
+    "float16 X": (
+        _changed(lambda model, X: X.astype(np.float16), n_features=4),
+        True,
+    ),
+    "longdouble X": (
+        _changed(lambda model, X: X.astype(np.longdouble), n_features=4),
+        True,
+    ),
+    "longdouble X with an inf": (
+        _changed(lambda model, X: _one_row(np.inf)(model, X.astype("g"))),
+        True,
+    ),
+    "one component fewer in a state": (
+        _changed(_one_component_fewer),
+        False,
+    ),
+    "one state fewer in covars_": (_changed(_one_state_fewer), False),
+}
+MIXTURE_FACTOR_ROWS = [
+    (name, t) for name in MIXTURE_FACTOR_CASES for t in BOTH
+]
+
+
+def _mixture_case(name, covariance_type):
+    build, held = MIXTURE_FACTOR_CASES[name]
+    with np.errstate(all="ignore"):
+        model, X = build(covariance_type)
+    if name == "one component fewer in a state" and covariance_type == "tied":
+        held = True
+    return model, X, held
+
+
+@pytest.mark.parametrize("state", FACTOR_STATES, ids=FACTOR_STATE_IDS)
+@pytest.mark.parametrize("layout", FACTOR_LAYOUTS)
+@pytest.mark.parametrize(
+    "name, covariance_type",
+    MIXTURE_FACTOR_ROWS,
+    ids=[f"{t}-{name}" for name, t in MIXTURE_FACTOR_ROWS],
+)
+def test_weighted_densities_with_held_factors_equal_the_lines_as_written(
+    monkeypatch, name, covariance_type, layout, state
+):
+    """Each state's weighted densities, computed with the factors an E-step
+    holds, have the values, the error and its text, the warnings and the
+    error handler's calls of hmmlearn 0.3.3's lines, in every error state
+    and whatever the memory order of the factor scipy returns; holding the
+    factors warns and reports nothing. Factors are held for plain C-ordered
+    float64 covariances that factor, and for nothing else."""
+    _factor_layout(monkeypatch, layout)
+    model, X, held = _mixture_case(name, covariance_type)
+    assert (model._compute_estep_factors() is not None) == held
+    for i_comp in range(model.n_components):
+        got = _outcome_in_state(
+            state, _weighted_densities_with_held_factors, model, X, i_comp
+        )
+        want = _outcome_in_state(
+            state, _weighted_densities_as_written, model, X, i_comp
+        )
+        assert got == want
+    assert "_estep_factors" not in vars(model)
+
+
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_held_factors_are_read_only_for_the_array_they_were_computed_from(
+    covariance_type,
+):
+    """Factors held for one ``covars_`` array are not used once ``covars_``
+    is another array: the densities are those of the new covariances."""
+    model, X = _mixture(3)(covariance_type)
+    vars(model)["_estep_factors"] = model._compute_estep_factors()
+    try:
+        model.covars_ = 2 * vars(model)["covars_"]
+        got = [
+            _outcome(model._compute_log_weighted_gaussian_densities, X, i)
+            for i in range(model.n_components)
+        ]
+    finally:
+        del vars(model)["_estep_factors"]
+    want = [
+        _outcome(_weighted_densities_as_written, model, X, i)
+        for i in range(model.n_components)
+    ]
+    assert got == want

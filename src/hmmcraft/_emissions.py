@@ -558,17 +558,28 @@ class BaseGMMHMM(BaseHMM):
 
     def _compute_log_weighted_gaussian_densities(self, X, i_comp):
         cur_means = self.means_[i_comp]
-        cur_covs = self.covars_[i_comp]
-        if self.covariance_type == "spherical":
+        covars = self.covars_
+        cur_covs = covars[i_comp]
+        covariance_type = self.covariance_type
+        if covariance_type == "spherical":
             cur_covs = cur_covs[:, None]
         log_cur_weights = np.log(self.weights_[i_comp])
 
-        return (
-            log_multivariate_normal_density(
-                X, cur_means, cur_covs, self.covariance_type
+        # Factors held for this E-step (GMMHMM._compute_estep_factors), used
+        # while covars_ is the array they were computed from.
+        held = self._estep_factors
+        if held is not None and held[0] is covars:
+            density = (
+                _log_multivariate_normal_density_tied
+                if covariance_type == "tied"
+                else _log_multivariate_normal_density_full
             )
-            + log_cur_weights
-        )
+            log_prob = density(X, cur_means, cur_covs, factors=held[1][i_comp])
+        else:
+            log_prob = log_multivariate_normal_density(
+                X, cur_means, cur_covs, covariance_type
+            )
+        return log_prob + log_cur_weights
 
     def _takes_blocks(self, X):
         # A zero weight reports at every call of the likelihood; such a
