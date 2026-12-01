@@ -225,6 +225,14 @@ lower bound; `VariationalBaseHMM` subtracts the KL divergences of its
 posteriors from their priors, and runs the passes on subnormalized
 probabilities (`_estep_begin`).
 
+The `full` and `tied` log-densities, the covariance checks of `GaussianHMM`
+and `GMMHMM`, the `covars_floor` floor and `get_stationary_distribution` give
+`scipy.linalg` a float16 array as float32 and a finite long double one as
+float64 (`_utils.as_lapack_dtype`), the conversion scipy makes itself and
+deprecates from scipy 1.18 on. A long double array holding a NaN, an infinity
+or a value beyond float64's range goes to scipy as it is, so that scipy tests
+its finiteness before it converts it, as it did.
+
 A model class supplies these hooks; the loop never changes per class:
 
 | Hook | Does |

@@ -150,7 +150,7 @@ def _floor_covars(covars, covariance_type, min_covar):
         return np.maximum(covars, min_covar)
 
     def floor_matrix(cv):
-        eigvals, eigvecs = linalg.eigh(cv)
+        eigvals, eigvecs = linalg.eigh(_utils.as_lapack_dtype(cv))
         if eigvals.min() >= min_covar:
             return cv
         return (eigvecs * np.maximum(eigvals, min_covar)) @ eigvecs.T
@@ -1372,7 +1372,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
                     raise ValueError(
                         f"Covariance of state #{i} is not symmetric"
                     )
-                min_eigvalsh = linalg.eigvalsh(covar).min()
+                min_eigvalsh = linalg.eigvalsh(
+                    _utils.as_lapack_dtype(covar)
+                ).min()
                 if min_eigvalsh < 0:
                     raise ValueError(
                         f"Covariance of state #{i} is not positive definite"
@@ -1389,7 +1391,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
                             f"Covariance of state #{i}, mixture #{j} is not "
                             f"symmetric"
                         )
-                    min_eigvalsh = linalg.eigvalsh(covar).min()
+                    min_eigvalsh = linalg.eigvalsh(
+                        _utils.as_lapack_dtype(covar)
+                    ).min()
                     if min_eigvalsh < 0:
                         raise ValueError(
                             f"Covariance of state #{i}, mixture #{j} is not "

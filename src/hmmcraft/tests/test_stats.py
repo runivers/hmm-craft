@@ -10,6 +10,8 @@ from scipy.stats import multivariate_normal
 from hmmcraft import _emissionsc, stats
 from hmmcraft.hmm import GMMHMM, GaussianHMM
 
+from . import scipy_linalg_converting_by_hand, value_bytes
+
 N_COMPONENTS = 3
 
 
@@ -381,8 +383,11 @@ def test_densities_with_held_factors_equal_the_lines_as_written(
     """The full and tied log-densities, given the factors ``_covar_factors``
     holds, give the values, the error and its text, the warnings and the
     error handler's calls of the lines they replace, in every error state
-    and whatever the memory order of the factor scipy returns."""
+    and whatever the memory order of the factor scipy returns. scipy is
+    given each float16 or long double array converted by hand as scipy
+    converts it, which the package does and the lines as written do not."""
     _factor_layout(monkeypatch, layout)
+    scipy_linalg_converting_by_hand(monkeypatch)
     X, means, covars, _ = _factor_inputs(name, covariance_type)
     got = _outcome_in_state(
         state, _with_held_factors(covariance_type), X, means, covars
@@ -520,20 +525,6 @@ def _numpy_log_density(X, means, covars, covariance_type):
     return function[covariance_type](X, means, covars)
 
 
-def _value_bytes(a):
-    """The bytes of an array's values.
-
-    An x87 extended float (``np.longdouble`` on x86) holds its value in the
-    first 10 bytes of each element; the rest is padding whose content numpy
-    does not define, so two equal results can differ there.
-    """
-    width = a.dtype.itemsize
-    if a.dtype.kind == "f" and np.finfo(a.dtype).nmant == 63 and width > 10:
-        elements = np.ascontiguousarray(a).view(np.uint8).reshape(-1, width)
-        return elements[:, :10].tobytes()
-    return a.tobytes()
-
-
 def test_value_bytes_ignore_the_padding_of_an_extended_float():
     """Two arrays of the same values give the same value bytes, whatever
     the padding an x87 extended float leaves in its storage holds."""
@@ -543,11 +534,11 @@ def test_value_bytes_ignore_the_padding_of_an_extended_float():
     if np.finfo(np.longdouble).nmant == 63 and width > 10:
         b.view(np.uint8).reshape(-1, width)[:, 10:] = 0xA5
         assert a.tobytes() != b.tobytes()
-        assert _value_bytes(a) == _value_bytes(b)
+        assert value_bytes(a) == value_bytes(b)
     else:
-        assert _value_bytes(a) == a.tobytes()
-    assert _value_bytes(a) != _value_bytes(a + 1)
-    assert _value_bytes(np.arange(3.0)) == np.arange(3.0).tobytes()
+        assert value_bytes(a) == a.tobytes()
+    assert value_bytes(a) != value_bytes(a + 1)
+    assert value_bytes(np.arange(3.0)) == np.arange(3.0).tobytes()
 
 
 def _outcome(function, *args):
@@ -578,7 +569,7 @@ def _outcome(function, *args):
                 result.flags.owndata,
                 result.flags.writeable,
                 result.flags.aligned,
-                _value_bytes(result),
+                value_bytes(result),
             )
     return outcome, [(w.category.__name__, str(w.message)) for w in caught]
 

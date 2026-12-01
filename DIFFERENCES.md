@@ -333,6 +333,27 @@ threadpoolctl 3.5.0, and numpy 2.5.4, scipy 1.18.1, scikit-learn 1.9.1,
 threadpoolctl 3.8.0. In each environment, the package's results for every case
 are byte for byte those of the tree before.
 
+At the tree that converts float16 and long double arrays before `scipy.linalg`,
+the check gives equal apart from E1 to E9 on the same data and cases, with
+Python 3.12.3, Linux x86_64 and one thread, in both environments: numpy
+1.26.0, scipy 1.11.2, scikit-learn 1.3.1, threadpoolctl 3.5.0, and numpy
+2.5.4, scipy 1.18.1, scikit-learn 1.9.1, threadpoolctl 3.8.0. In each
+environment, the package's results for every case are byte for byte those of
+the tree before. The check fits float64 data, which the conversion leaves
+alone. A long double array holding a NaN, an infinity or a value beyond
+float64's range reaches scipy unconverted, and scipy warns or raises as
+before. `src/hmmcraft/tests/test_deprecated_numpy_use.py` fits, scores and
+decodes `full` and `tied` `GaussianHMM` and `GMMHMM` with float16 and long
+double `X` and `covars_`, and computes `get_stationary_distribution` of a
+float16 and a long double `transmat_`, on its seeded data (start values drawn
+as in `src/hmmcraft/tests/test_gaussian_hmm.py` from `RandomState(10)`, and
+100 samples drawn from the model with `random_state=0`, plus one third
+computed in long double). In both environments, these results are byte for
+byte those of the tree before, with the same dtypes and warnings, but for the
+`DeprecationWarning`s scipy 1.18.1 gave there, and the test compares them with
+the results given when scipy is given these arrays converted by hand as scipy
+converts them.
+
 This is the whole claim of the check: no result is stated for other data,
 other versions, other thread counts than those named above, or another
 platform. The k-means row above states what its own test compares.

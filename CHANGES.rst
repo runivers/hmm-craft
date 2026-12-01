@@ -9,6 +9,8 @@ Unreleased
 
 - Fixed: ``fit`` keeps a ``GaussianHMM`` state's mean and covariance and a ``GMMHMM`` component's
   covariance with no posterior mass, and gives no ``GMMHMM`` weight below 0; see DIFFERENCES.md.
+- Fixed: no scipy 1.18 ``DeprecationWarning`` for ``float16`` or finite long double ``transmat_``,
+  or ``X`` or ``covars_`` of full/tied ``GaussianHMM``/``GMMHMM``; same results, see DIFFERENCES.md.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an

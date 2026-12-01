@@ -1930,7 +1930,7 @@ class BaseHMM(_AbstractHMM):
         # associated with the largest eigenvalue (i.e., 1) of the transition
         # matrix.
         check_is_fitted(self, "transmat_")
-        eigvals, eigvecs = linalg.eig(self.transmat_.T)
+        eigvals, eigvecs = linalg.eig(_utils.as_lapack_dtype(self.transmat_.T))
         eigvec = np.real_if_close(eigvecs[:, np.argmax(eigvals)])
         return eigvec / eigvec.sum()
 

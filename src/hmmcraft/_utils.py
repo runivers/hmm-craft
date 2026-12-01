@@ -66,6 +66,37 @@ def kmeans_options(kmeans_params):
     return options
 
 
+# scipy.linalg calls LAPACK in float32 or float64 and converts a float16 or
+# long double array itself (scipy 1.18 deprecates it, 1.20 refuses it): to
+# float32 and float64, as scipy.linalg.find_best_blas_type chooses.
+_LAPACK_DTYPES = {"e": np.dtype(np.float32), "g": np.dtype(np.float64)}
+
+
+def as_lapack_dtype(a):
+    """
+    Return the array *a* converted as scipy.linalg converts it before LAPACK
+    when its dtype is float16, or long double with every value finite and
+    within float64's range; any other input unchanged.
+
+    scipy tests that an array is finite before it converts it. Converted
+    first, a long double value beyond float64's range would become infinite
+    and be refused, and a value below float64's normal range would report
+    its underflow before scipy refuses a NaN or an infinity beside it.
+    """
+    if type(a) is not np.ndarray:
+        return a
+    dtype = _LAPACK_DTYPES.get(a.dtype.char)
+    if dtype is None:
+        return a
+    # Tests and comparisons only: they raise no floating-point report.
+    if a.dtype.char == "g" and (
+        not np.isfinite(a).all()
+        or (np.abs(a) > np.finfo(np.float64).max).any()
+    ):
+        return a
+    return a.astype(dtype)  # order "K", as scipy 1.18 converts
+
+
 # Copied from scikit-learn 0.19.
 def _validate_covars(covars, covariance_type, n_components):
     """Do basic checks on matrix covariance sizes and values."""
@@ -80,7 +111,7 @@ def _validate_covars(covars, covariance_type, n_components):
         if covars.shape[0] != covars.shape[1]:
             raise ValueError("'tied' covars must have shape (n_dim, n_dim)")
         if not np.allclose(covars, covars.T) or np.any(
-            linalg.eigvalsh(covars) <= 0
+            linalg.eigvalsh(as_lapack_dtype(covars)) <= 0
         ):
             raise ValueError(
                 "'tied' covars must be symmetric, positive-definite"
@@ -98,7 +129,9 @@ def _validate_covars(covars, covariance_type, n_components):
                 "'full' covars must have shape (n_components, n_dim, n_dim)"
             )
         for n, cv in enumerate(covars):
-            if not np.allclose(cv, cv.T) or np.any(linalg.eigvalsh(cv) <= 0):
+            if not np.allclose(cv, cv.T) or np.any(
+                linalg.eigvalsh(as_lapack_dtype(cv)) <= 0
+            ):
                 raise ValueError(
                     f"component {n} of 'full' covars must be "
                     "symmetric, positive-definite"
