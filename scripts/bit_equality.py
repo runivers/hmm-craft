@@ -128,6 +128,13 @@ EXCEPTIONS = {
             "n_mix from random_state, not numpy's global generator"
         ),
     ),
+    "E10": (
+        "hmm-craft issue 45",
+        (
+            "aic and bic of a GMMHMM count the free mixture weights of "
+            "every state, not of one"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -2109,11 +2116,56 @@ def _rule_e5(case, key):
     return ok
 
 
+def _criterion(key, score, n_params, n_samples):
+    """``aic`` or ``bic`` as both packages compute it from the score."""
+    if key == "aic":
+        return np.asarray(-2 * score + 2 * n_params)
+    return np.asarray(-2 * score + n_params * np.log(n_samples))
+
+
+def _rule_e10(case, key):
+    """
+    ``aic`` or ``bic`` of a ``GMMHMM`` whose fork value counts
+    ``(n_components - 1) * (n_mix - 1)`` more free scalars than 0.3.3's.
+
+    Both values are recomputed from 0.3.3's score and must match to the bit,
+    so any other difference, however small, stays reported.
+    """
+    if not (case._is("GMMHMM") and key in ("aic", "bic")):
+        return False
+    ref, fork = case.ref["arrays"], case.fork["arrays"]
+    params = case.fork["params"] or {}
+    nc, nm = params.get("n_components"), params.get("n_mix")
+    if (
+        not all(isinstance(v, int) for v in (nc, nm))
+        or any(k not in ref for k in ("score", "aic", key))
+        or key not in fork
+        # round() below raises on NaN and inf.
+        or not _finite(ref["aic"])
+    ):
+        return False
+    score = ref["score"]
+    # The number of free scalars 0.3.3's aic counts, held to the bit below.
+    n_ref = round(float((ref["aic"] + 2 * score) / 2))
+    n_samples = sum(case.meta["lengths"])
+    if not (
+        _same(ref[key], _criterion(key, score, n_ref, n_samples))
+        and _same(
+            fork[key],
+            _criterion(key, score, n_ref + (nc - 1) * (nm - 1), n_samples),
+        )
+    ):
+        return False
+    case.excuse("E10", key)
+    return True
+
+
 _KEY_RULES = (
     ("E1", _rule_e1),
     ("E2", _rule_e2),
     ("E3", _rule_e3),
     ("E5", _rule_e5),
+    ("E10", _rule_e10),
 )
 
 

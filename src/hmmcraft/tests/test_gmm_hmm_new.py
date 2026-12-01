@@ -735,6 +735,101 @@ class TestGMMHMMWithFullCovars(GMMHMMTestMixin):
     covariance_type = "full"
 
 
+# The free scalars of a GMMHMM with two features, worked out by hand: "s" and
+# "t" from the rows that sum to one, "m" one per state, component and
+# feature, "c" per covariance type, "w" n_mix - 1 per state.
+_FREE_SCALARS = {
+    (3, 2): {
+        "s": 2,
+        "t": 6,
+        "m": 12,
+        "w": 3,
+        "c": {"spherical": 6, "diag": 12, "full": 18, "tied": 9},
+    },
+    (2, 10): {
+        "s": 1,
+        "t": 2,
+        "m": 40,
+        "w": 18,
+        "c": {"spherical": 20, "diag": 40, "full": 60, "tied": 6},
+    },
+}
+
+
+def _gmm_with_params(n_components, n_mix, covariance_type, **kwargs):
+    covars, means, startprob, transmat, weights = prep_params(
+        n_components,
+        n_mix,
+        2,
+        covariance_type,
+        10,
+        15,
+        np.random.RandomState(14),
+    )
+    h = GMMHMM(
+        n_components, n_mix=n_mix, covariance_type=covariance_type, **kwargs
+    )
+    h.startprob_ = startprob
+    h.transmat_ = transmat
+    h.weights_ = weights
+    h.means_ = means
+    h.covars_ = covars
+    return h
+
+
+@pytest.mark.parametrize(
+    "covariance_type", ["spherical", "diag", "full", "tied"]
+)
+@pytest.mark.parametrize(
+    "n_components, n_mix",
+    [(3, 2), (2, 10)],
+    ids=["3-states-2-components", "2-states-10-components"],
+)
+def test_criteria_count_the_free_weights_of_every_state(
+    n_components, n_mix, covariance_type
+):
+    """
+    Each state's ``n_mix`` weights sum to one, so a ``GMMHMM`` has
+    ``n_components * (n_mix - 1)`` free weights; ``aic`` and ``bic`` add
+    them to the other free scalars (three states, two components, two
+    features, ``diag``: 35).
+    """
+    h = _gmm_with_params(n_components, n_mix, covariance_type)
+    hand = _FREE_SCALARS[n_components, n_mix]
+    expected = dict(hand, c=hand["c"][covariance_type])
+    assert h._get_n_fit_scalars_per_param() == expected
+    n = sum(expected.values())
+    X, _ = h.sample(30, random_state=0)
+    assert h.aic(X) == -2 * h.score(X) + 2 * n
+    assert h.bic(X) == -2 * h.score(X) + n * np.log(len(X))
+
+
+_TOO_LITTLE_DATA = (
+    "Fitting a model with 35 free scalar parameters with only "
+    "34 data points will result in a degenerate solution."
+)
+
+
+@pytest.mark.parametrize(
+    "n_samples, messages",
+    [(17, [_TOO_LITTLE_DATA]), (18, [])],
+    ids=["34-values", "36-values"],
+)
+def test_too_little_data_warning_counts_the_free_weights_of_every_state(
+    caplog, n_samples, messages
+):
+    """
+    ``fit`` warns when ``X`` holds fewer values than the free scalars it
+    fits: three states, two components, two features, ``diag``, 35 with
+    the weights of every state.
+    """
+    h = _gmm_with_params(3, 2, "diag", init_params="", random_state=0)
+    X = np.random.RandomState(0).randn(n_samples, 2)
+    with caplog.at_level("WARNING", logger="hmmcraft"):
+        h._init(X)
+    assert [r.getMessage() for r in caplog.records] == messages
+
+
 class TestGMMHMM_KmeansInit:
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_kmeans(self, implementation):

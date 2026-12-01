@@ -461,7 +461,10 @@ state fewer samples than `n_mix`, that state's means are drawn from
 `random_state`, where hmmlearn 0.3.3 drew them from numpy's global generator;
 in the check only the `GMMHMM` underflow fits reach it, from a fixed start, so
 only the state of numpy's global generator after the fit differs (exception
-E9). A one-dimensional prior of `n_components` entries holds one entry per
+E9). `aic` and `bic` of a `GMMHMM` count the free mixture weights of every
+state, where hmmlearn 0.3.3 counted those of one; no fit changes, and in the
+check only those two values differ (exception E10). A one-dimensional prior
+of `n_components` entries holds one entry per
 state, where hmmlearn 0.3.3 read it along the features; the check's
 `PoissonHMM` priors have equal entries and as many features as states, so both
 readings give them the same prior. A `GMMHMM` fit with a `weights_prior` below
