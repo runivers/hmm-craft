@@ -15,6 +15,8 @@ Unreleased
   matrices it returns; ``GMMHMM`` ``full``/``tied`` ``covars_`` in 8-byte long double work.
 - Fixed: ``VariationalGaussianHMM`` ``full`` fits without ``"m"`` in ``params`` replace a covariance
   update that no prediction and no further iteration can use; such fits change; see DIFFERENCES.md.
+- Fixed: a model pickled or copied during ``fit`` no longer carries a training sequence or other
+  values of the running E-step, nor does one loaded from such a pickle; its fits and scores change.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an

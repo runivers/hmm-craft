@@ -23,7 +23,16 @@ from hmmcraft import _hmmc, base, hmm, vhmm
 from hmmcraft.base import BaseHMM, VariationalBaseHMM
 
 from . import test_estep_blocks as blocks
-from .test_base import UNDERFLOW_FIT_CASES, UNDERFLOW_FIT_IDS
+from .test_base import (
+    COPIERS,
+    E_STEP_ATTRIBUTES,
+    PICKLE_CASES,
+    UNDERFLOW_FIT_CASES,
+    UNDERFLOW_FIT_IDS,
+    _as_bytes,
+    _underflow_fit_case,
+    _with_start_of,
+)
 from .test_estep_blocks import (
     DEFAULT_STATE,
     FAR_ROWS,
@@ -550,6 +559,61 @@ def test_the_block_transition_sums_are_not_left_on_the_model(
         model.fit(X, LENGTHS)
     assert seen == [True]
     assert "_estep_xi_sum" not in vars(model)
+
+
+@pytest.mark.usefixtures("rows_16")
+@pytest.mark.parametrize("copier", list(COPIERS))
+@pytest.mark.parametrize("name", PICKLE_CASES)
+def test_a_model_copied_during_fit_holds_no_e_step_attribute(
+    monkeypatch, name, copier
+):
+    """
+    A pickle or copy of a model taken by its statistics hook during a fit
+    on two threads, with one sequence that falls back, holds none of the
+    attributes the E-step sets while it runs, leaves them on the model and
+    leaves its fit unchanged. Each such copy fits and scores, from the
+    same start, as a new model. The refits run on one thread and without
+    the first sequence, of one row: on two threads every sequence takes
+    its own transition sums, and a one-row sequence drops any it finds, so
+    either would hide sums the copy kept.
+    """
+    _, factory, X = _underflow_fit_case(name)
+    lengths = _cycle(len(X))
+    expected = _fitted(factory("scaling").set_params(n_threads=2), X, lengths)
+    model = factory("scaling").set_params(n_threads=2)
+    cls = type(model)
+    real = cls._accumulate_sufficient_statistics
+    taken = []
+
+    def copying(self, *args):
+        live = set(vars(self))
+        state = set(self.__getstate__())
+        copied = COPIERS[copier](self)
+        assert set(vars(self)) == live
+        taken.append((live, state, copied))
+        return real(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "_accumulate_sufficient_statistics", copying)
+        hooked = _fitted(model, X, lengths)
+    assert set().union(*(live for live, _, _ in taken)) >= E_STEP_ATTRIBUTES
+    for live, state, copied in taken:
+        assert state == live - E_STEP_ATTRIBUTES
+        assert set(vars(copied)) == live - E_STEP_ATTRIBUTES
+        assert set(vars(copied)) <= set(vars(model))
+    assert hooked == expected
+
+    def refit(m):
+        m.set_params(n_threads=1)
+        return _fitted(m, X[1:], lengths[1:]), _as_bytes(
+            m.score(X[1:], lengths[1:])
+        )
+
+    new = refit(factory("scaling"))
+    for attribute in sorted(E_STEP_ATTRIBUTES):
+        copied = next(c for live, _, c in taken if attribute in live)
+        _with_start_of(copied, factory("scaling"))
+        assert refit(copied) == new, attribute
 
 
 # Underflow and reports -------------------------------------------------------

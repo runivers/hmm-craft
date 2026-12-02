@@ -7,6 +7,7 @@ import numbers
 import string
 import sys
 from collections import deque
+from typing import Any, cast
 
 import numpy as np
 from scipy import linalg, special
@@ -183,6 +184,16 @@ _ESTEP_HOOKS = (
     "_accumulate_sufficient_statistics_scaling",
     "_needs_sufficient_statistics_for_mean",
     "_needs_sufficient_statistics_for_covars",
+)
+
+# The attributes the E-step sets on the instance while it runs (the
+# class-level defaults of _AbstractHMM say when). They are no part of the
+# model, so neither a pickle nor a copy holds them.
+_ESTEP_ATTRIBUTES = (
+    "_estep_values",
+    "_estep_factors",
+    "_accumulate_as_log",
+    "_estep_xi_sum",
 )
 
 
@@ -523,7 +534,22 @@ class _AbstractHMM(BaseEstimator):
         self.random_state = random_state
         self.n_threads = n_threads
 
+    def __getstate__(self):
+        # scikit-learn's state is the instance's own __dict__ (the class is
+        # not in sklearn), which a running E-step still reads: copied, not
+        # popped.
+        state = dict(cast(dict[str, Any], super().__getstate__()))
+        for name in _ESTEP_ATTRIBUTES:
+            state.pop(name, None)
+        return state
+
     def __setstate__(self, state):
+        # A state written while fit ran holds them, as 0.5.0 could write one.
+        state = {
+            name: value
+            for name, value in state.items()
+            if name not in _ESTEP_ATTRIBUTES
+        }
         # A model pickled before n_threads existed has no such entry.
         state.setdefault("n_threads", 1)
         super().__setstate__(state)

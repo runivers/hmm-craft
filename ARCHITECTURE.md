@@ -244,6 +244,14 @@ sequence-by-sequence E-step and the predictions factor at each call.
 bytes, with its warnings and errors; `tests/test_emissions.py` compares a
 `GMMHMM` state's weighted densities with and without them in the same way.
 
+The four attributes the E-step sets on the instance while it runs
+(`_ESTEP_ATTRIBUTES`: `_estep_values`, `_estep_factors`, `_accumulate_as_log`,
+`_estep_xi_sum`) are no part of the model. `_AbstractHMM.__getstate__` copies
+scikit-learn's state, the instance's own `__dict__`, and leaves them out of
+the copy, so a pickle, `copy.copy` or `copy.deepcopy` taken while `fit` runs
+holds none and the running E-step keeps its own; `__setstate__` drops them
+from a state that holds them, as one written during `fit` by 0.5.0 could.
+
 It also sums the posteriors into `state_occupancy_`, the expected number of
 samples in each state. `BaseHMM` returns the summed log-likelihood as the
 lower bound; `VariationalBaseHMM` subtracts the KL divergences of its
