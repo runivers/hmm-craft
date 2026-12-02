@@ -154,6 +154,13 @@ EXCEPTIONS = {
         "hmm-craft issue 36",
         "fit leaves the GMMHMM priors as passed",
     ),
+    "E14": (
+        "hmm-craft issue 46",
+        (
+            "a sequence of probability zero with implementation='scaling' "
+            "raises an error that says so"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -161,6 +168,14 @@ UNDERFLOW_ERROR = [
     (
         "forward pass failed with underflow; consider using "
         "implementation='log' instead"
+    ),
+]
+# The error this package raises where E14 applies.
+ZERO_PROBABILITY_ERROR = [
+    "ValueError",
+    (
+        "forward pass failed with underflow; a sequence has probability "
+        "zero under the model (its log-probability is -inf)"
     ),
 ]
 
@@ -1741,6 +1756,11 @@ _E7_STEPS = {
     "predict_proba": ("predict_proba",),
     "decode_map": ("decode_map_logprob", "decode_map_states"),
 }
+# The steps whose error E14 may excuse, by the case's step.
+_E14_STEPS = {
+    "predict": tuple("scaling:" + step for step in _E7_STEPS),
+    "fit": ("fit",),
+}
 
 
 # The parameters whose non-zero value makes E8 apply, and the keys it
@@ -1953,6 +1973,8 @@ class _Case:
         allow = self.allow
         if "E7" in allow and self._e7_applies():
             self._rule_e7()
+        if "E14" in allow and self._e14_applies():
+            self._rule_e14()
         e4_clean = False
         if self.pending and "E4" in allow and self._e4_applies():
             e4_clean = self._rule_e4()
@@ -2101,6 +2123,26 @@ class _Case:
             if key not in _GLOBAL_RANDOM_KEYS:
                 self.pending.pop(key)
         self.result.fire("E7", self.name)
+
+    # E14 ----------------------------------------------------------------
+
+    def _e14_applies(self):
+        return (
+            self.meta["kind"] == "underflow" and self.meta["expect"] == "error"
+        )
+
+    def _rule_e14(self):
+        # Only the error of each step is excused, and only from 0.3.3's
+        # underflow error to this package's probability-zero error: every
+        # array of the case and every other error stays compared.
+        for step in _E14_STEPS[self.meta["step"]]:
+            key = "errors:" + step
+            if (
+                key in self.pending
+                and self.ref["errors"].get(step) == UNDERFLOW_ERROR
+                and self.fork["errors"].get(step) == ZERO_PROBABILITY_ERROR
+            ):
+                self.excuse("E14", key)
 
     # E8 -----------------------------------------------------------------
 

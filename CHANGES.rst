@@ -24,6 +24,8 @@ Unreleased
   E-step, not at every sequence; same results in DIFFERENCES.md's check.
 - Changed: ``fit`` writes no parameter but ``n_features``; ``n_iter``/``tol``/``verbose`` set later
   replace its monitor's, not an assigned one: such fits change; unequal spherical ``covars_`` raise.
+- Changed: prediction logs a sequence of probability zero (results unchanged), ``"scaling"``'s error
+  says so; MAP ``decode`` logs a ``"scaling"`` fallback once per call, not per sequence.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,

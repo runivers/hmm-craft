@@ -49,6 +49,7 @@ ALL_BUT_E10 = tuple(e for e in be.EXCEPTIONS if e != "E10")
 ALL_BUT_E11 = tuple(e for e in be.EXCEPTIONS if e != "E11")
 ALL_BUT_E12 = tuple(e for e in be.EXCEPTIONS if e != "E12")
 ALL_BUT_E13 = tuple(e for e in be.EXCEPTIONS if e != "E13")
+ALL_BUT_E14 = tuple(e for e in be.EXCEPTIONS if e != "E14")
 
 
 def _posteriors():
@@ -1511,6 +1512,110 @@ def test_ci_script_allows_every_exception():
     script = (be.Path(be.__file__).parent / "ci_bit_equality.sh").read_text()
     (line,) = [x for x in script.splitlines() if x.startswith("allow=")]
     assert line.split("=", 1)[1].split(",") == list(be.EXCEPTIONS)
+
+
+# E14: a sequence of probability zero with implementation="scaling" ---------
+
+ZERO_PROBABILITY = [
+    "ValueError",
+    (
+        "forward pass failed with underflow; a sequence has probability "
+        "zero under the model (its log-probability is -inf)"
+    ),
+]
+# The keys E14 may excuse, by the case's step.
+E14_KEYS = {
+    "predict": tuple("errors:scaling:" + s for s in E7_PREDICT_ERRORS),
+    "fit": ("errors:fit",),
+}
+
+
+def zero_probability_pair(step):
+    """
+    A ``"zero"`` underflow case: both sides hold the same arrays, the
+    reference raises the underflow error in each scaled step but Viterbi
+    (or in the fit), the fork the error that says the sequence has
+    probability zero.
+    """
+    if step == "predict":
+        ref, _ = underflow_predict_pair()
+        steps = ["scaling:" + s for s in E7_PREDICT_ERRORS]
+    else:
+        ref, _ = underflow_fit_pair()
+        steps = ["fit"]
+    ref["meta"] = _underflow_meta(step, expect="error")
+    ref["errors"] = {s: list(UNDERFLOW) for s in steps}
+    fork = copy.deepcopy(ref)
+    fork["errors"] = {s: list(ZERO_PROBABILITY) for s in steps}
+    return ref, fork
+
+
+@pytest.mark.parametrize("step", ["predict", "fit"])
+def test_e14_excuses_the_probability_zero_text(tmp_path, step):
+    ref, fork = zero_probability_pair(step)
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E14)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == set(E14_KEYS[step])
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E14"] == len(E14_KEYS[step])
+    assert result.fired["E7"] == 0
+
+
+def _break_e14(ref, fork, change):
+    """Move the pair outside E14's shape; return the key reported."""
+    if change == "fork-text":
+        fork["errors"]["scaling:score"] = ["ValueError", "shape mismatch"]
+        return "errors:scaling:score"
+    if change == "fork-type":
+        fork["errors"]["scaling:score"] = ["RuntimeError", ZERO_PROBABILITY[1]]
+        return "errors:scaling:score"
+    if change == "reference-text":
+        ref["errors"]["scaling:score"] = ["ValueError", "shape mismatch"]
+        return "errors:scaling:score"
+    if change == "fork-returns":
+        del fork["errors"]["scaling:score"]
+        fork["arrays"]["scaling:score"] = np.asarray(-np.inf)
+        return "errors:scaling:score"
+    if change == "one-ulp":
+        value = fork["arrays"]["score"]
+        fork["arrays"]["score"] = np.asarray(np.nextafter(value, np.inf))
+        return "score"
+    # The pair on a step outside the list.
+    for side, error in ((ref, UNDERFLOW), (fork, ZERO_PROBABILITY)):
+        side["errors"]["scaling:decode_viterbi"] = list(error)
+        for key in list(side["arrays"]):
+            if key.startswith("scaling:decode_viterbi"):
+                del side["arrays"][key]
+    return "errors:scaling:decode_viterbi"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fork-text",
+        "fork-type",
+        "reference-text",
+        "fork-returns",
+        "one-ulp",
+        "other-step",
+    ],
+)
+def test_e14_fails_outside_its_shape(tmp_path, change):
+    ref, fork = zero_probability_pair("predict")
+    key = _break_e14(ref, fork, change)
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert key in {d.key for d in result.differences}
+
+
+def test_e14_does_not_apply_to_a_fallback_case(tmp_path):
+    ref, fork = zero_probability_pair("predict")
+    for side in (ref, fork):
+        side["meta"] = _underflow_meta("predict")
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert not result.fired["E14"]
 
 
 # E8: a PoissonHMM fit with a prior ---------------------------------------

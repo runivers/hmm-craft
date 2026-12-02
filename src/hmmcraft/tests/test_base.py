@@ -2451,6 +2451,12 @@ UNDERFLOW_TEXT = (
     "forward pass failed with underflow; consider using "
     "implementation='log' instead"
 )
+# The error raised in its place when the log functions give the sequence a
+# log-probability of -inf.
+ZERO_PROBABILITY_TEXT = (
+    "forward pass failed with underflow; a sequence has probability zero "
+    "under the model (its log-probability is -inf)"
+)
 
 
 def _far_gaussian():
@@ -2810,12 +2816,14 @@ IMPOSSIBLE = np.array([[0], [1], [2], [1], [0]])
         "fit",
     ],
 )
-def test_scaling_underflow_of_an_impossible_sequence_still_raises(
-    call, lengths
+def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
+    call, lengths, caplog
 ):
     """
-    A sequence the log functions give no finite log-likelihood for raises
-    the kernel's underflow error as before, with no warning first.
+    A sequence the log functions give a log-probability of -inf raises a
+    ValueError that starts with the kernel's underflow text and says the
+    sequence has probability zero, with the kernel's error as its cause and
+    no warning or log record of probability zero first.
     """
     X = (
         IMPOSSIBLE
@@ -2823,9 +2831,18 @@ def test_scaling_underflow_of_an_impossible_sequence_still_raises(
         else np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE])
     )
     h = _impossible()
-    with pytest.raises(ValueError) as info:
+    with (
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+        pytest.raises(ValueError) as info,
+    ):
         call(h, X, lengths)
-    assert str(info.value) == UNDERFLOW_TEXT
+    assert type(info.value) is ValueError
+    assert str(info.value) == ZERO_PROBABILITY_TEXT
+    assert base._is_scaling_underflow(info.value)
+    cause = info.value.__cause__
+    assert type(cause) is ValueError
+    assert str(cause) == UNDERFLOW_TEXT
+    assert _zero_records(caplog) == []
     assert "_accumulate_as_log" not in vars(h)
 
 
@@ -2840,8 +2857,8 @@ def _underflow_records(caplog):
 def test_scaling_underflow_logs_one_warning_per_call(caplog):
     """
     A scoring call in which a sequence falls back logs one warning naming
-    how many of how many sequences did and the first index; a scaling call
-    without underflow logs none.
+    how many of how many sequences did and the first index, MAP ``decode``
+    included; a scaling call without underflow logs none.
     """
     model, _ = _far_gaussian()
     A, B, C = _three_sequences()
@@ -2850,11 +2867,15 @@ def test_scaling_underflow_logs_one_warning_per_call(caplog):
         model.score(np.concatenate([A, C]), [40, 50])
         assert _underflow_records(caplog) == []
         model.score(np.concatenate([A, B, C]), [40, 30, 50])
-    records = _underflow_records(caplog)
-    assert len(records) == 1
-    assert records[0].levelname == "WARNING"
-    assert "1 of 3 sequences" in records[0].getMessage()
-    assert "index 1" in records[0].getMessage()
+        records = _underflow_records(caplog)
+        caplog.clear()
+        model.decode(np.concatenate([A, B, C]), [40, 30, 50], "map")
+        map_records = _underflow_records(caplog)
+    for found in (records, map_records):
+        assert len(found) == 1
+        assert found[0].levelname == "WARNING"
+        assert "1 of 3 sequences" in found[0].getMessage()
+        assert "index 1" in found[0].getMessage()
 
 
 def test_scaling_underflow_logs_one_warning_per_e_step(caplog):
@@ -2868,6 +2889,259 @@ def test_scaling_underflow_logs_one_warning_per_e_step(caplog):
         caplog.clear()
         _fixed_gaussian("diag", "scaling").fit(data[200:])
         assert _underflow_records(caplog) == []
+
+
+# A sequence of probability zero ----------------------------------------------
+
+# The record logged for sequences of probability zero, with the count, the
+# number of sequences and the first index to fill in.
+ZERO_RECORD = (
+    "{} of {} sequences have probability zero under the model (the first "
+    "at index {}); their log-probability is -inf, and their decoded states "
+    "and posteriors are undefined."
+)
+
+
+def _cycle(implementation="log"):
+    """
+    A three-state cycle 0 -> 1 -> 2 -> 0, each state as likely to start and
+    each emitting its own symbol: symbol 2 right after symbol 0 needs a
+    transition of probability zero.
+    """
+    h = hmm.CategoricalHMM(3, init_params="", implementation=implementation)
+    h.startprob_ = np.array([1 / 3, 1 / 3, 1 / 3])
+    h.transmat_ = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    h.emissionprob_ = np.eye(3)
+    return h
+
+
+CYCLE_IMPOSSIBLE = np.array([[0], [2]])
+CYCLE_POSSIBLE = np.array([[0], [1], [2]])
+
+
+def _zero_records(caplog):
+    return [
+        r
+        for r in caplog.records
+        if r.name == "hmmcraft.base" and "probability zero" in r.getMessage()
+    ]
+
+
+def _predict_map(h, X, lengths):
+    h.algorithm = "map"
+    return h.predict(X, lengths)
+
+
+CYCLE_CALLS = {
+    "decode-viterbi": lambda h, X, n: h.decode(X, n, algorithm="viterbi"),
+    "decode-map": lambda h, X, n: h.decode(X, n, algorithm="map"),
+    "predict": lambda h, X, n: h.predict(X, n),
+    "predict-map": _predict_map,
+    "score_samples": lambda h, X, n: h.score_samples(X, n),
+    "predict_proba": lambda h, X, n: h.predict_proba(X, n),
+}
+# The calls that return under implementation="scaling" for an impossible
+# sequence: Viterbi runs in log space under either implementation.
+CYCLE_SCALING_CALLS = ("decode-viterbi", "predict")
+
+
+def _check_impossible_values(name, result):
+    """Assert the values 0.3.3 gives *name* on ``CYCLE_IMPOSSIBLE``."""
+    nan_rows = np.full((2, 3), np.nan)
+    if name == "decode-viterbi":
+        log_prob, states = result
+        assert log_prob == -np.inf
+        assert states.dtype == np.intp
+        assert states.tolist() == [2, 0]
+    elif name == "decode-map":
+        log_prob, states = result
+        assert np.isnan(log_prob)
+        assert states.dtype == np.intp
+        assert states.tolist() == [0, 0]
+    elif name in ("predict", "predict-map"):
+        assert result.dtype == np.intp
+        assert result.tolist() == ([2, 0] if name == "predict" else [0, 0])
+    elif name == "score_samples":
+        log_prob, posteriors = result
+        assert log_prob == -np.inf
+        assert posteriors.dtype == np.float64
+        assert_array_equal(posteriors, nan_rows)
+    else:
+        assert result.dtype == np.float64
+        assert_array_equal(result, nan_rows)
+
+
+@pytest.mark.parametrize(
+    "name, implementation",
+    [(name, "log") for name in CYCLE_CALLS]
+    + [(name, "scaling") for name in CYCLE_SCALING_CALLS],
+    ids=[f"{name}-log" for name in CYCLE_CALLS]
+    + [f"{name}-scaling" for name in CYCLE_SCALING_CALLS],
+)
+def test_a_sequence_of_probability_zero_logs_one_warning_with_its_values(
+    name, implementation, caplog
+):
+    """
+    A call on a sequence the model gives probability zero returns 0.3.3's
+    values (a Viterbi path the model cannot take with log-probability -inf,
+    NaN posteriors, MAP states from them with a NaN log-probability) and
+    logs one ``WARNING`` on ``hmmcraft.base`` with the count, the number of
+    sequences and the first index. Runs under
+    ``np.errstate(invalid="ignore")``: the posteriors subtract -inf from
+    -inf.
+    """
+    h = _cycle(implementation)
+    with (
+        np.errstate(invalid="ignore"),
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+    ):
+        result = CYCLE_CALLS[name](h, CYCLE_IMPOSSIBLE, None)
+    records = _zero_records(caplog)
+    _check_impossible_values(name, result)
+    if name == "predict_proba":
+        with np.errstate(invalid="ignore"):
+            _, posteriors = h.score_samples(CYCLE_IMPOSSIBLE)
+        assert _as_bytes(result) == _as_bytes(posteriors)
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert records[0].getMessage() == ZERO_RECORD.format(1, 1, 0)
+
+
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize(
+    "call",
+    [*CYCLE_CALLS.values(), lambda h, X, n: h.score(X, n)],
+    ids=[*CYCLE_CALLS, "score"],
+)
+def test_a_possible_sequence_logs_no_probability_zero_warning(
+    call, implementation, caplog
+):
+    """A sequence of nonzero probability logs no probability-zero record."""
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        call(_cycle(implementation), CYCLE_POSSIBLE, None)
+    assert _zero_records(caplog) == []
+
+
+def _states_or_posteriors(result):
+    """The per-sample array of a call's result."""
+    return result[1] if isinstance(result, tuple) else result
+
+
+@pytest.mark.parametrize(
+    "layout, expected",
+    [
+        ("PIP", (1, 3, 1)),
+        ("PIPI", (2, 4, 1)),
+    ],
+    ids=["one-of-three", "two-of-four"],
+)
+@pytest.mark.parametrize(
+    "name, implementation",
+    [
+        ("decode-viterbi", "log"),
+        ("decode-viterbi", "scaling"),
+        ("decode-map", "log"),
+        ("predict", "log"),
+        ("predict-map", "log"),
+        ("score_samples", "log"),
+        ("predict_proba", "log"),
+    ],
+    ids=lambda v: v,
+)
+def test_impossible_sequences_among_others_are_counted_and_the_first_named(
+    name, implementation, layout, expected, caplog
+):
+    """
+    With ``lengths``, a call logs one record for the sequences of
+    probability zero, giving their count, the number of sequences and the
+    index of the first; the rows of every sequence are those of the same
+    call on that sequence alone. Runs under ``np.errstate(invalid="ignore")``:
+    the posteriors of an impossible sequence subtract -inf from -inf.
+    """
+    sequences = {"P": CYCLE_POSSIBLE, "I": CYCLE_IMPOSSIBLE}
+    parts = [sequences[c] for c in layout]
+    call = CYCLE_CALLS[name]
+    with np.errstate(invalid="ignore"):
+        with caplog.at_level("WARNING", logger="hmmcraft.base"):
+            rows = _states_or_posteriors(
+                call(
+                    _cycle(implementation),
+                    np.concatenate(parts),
+                    [len(p) for p in parts],
+                )
+            )
+        records = _zero_records(caplog)
+        alone = [
+            _states_or_posteriors(call(_cycle(implementation), p, None))
+            for p in parts
+        ]
+    ends = np.cumsum([len(p) for p in parts])
+    for part_rows, part_alone in zip(
+        np.split(rows, ends[:-1]), alone, strict=True
+    ):
+        assert _as_bytes(part_rows) == _as_bytes(part_alone)
+    assert len(records) == 1
+    assert records[0].getMessage() == ZERO_RECORD.format(*expected)
+
+
+@pytest.mark.parametrize(
+    "call, expected",
+    [
+        (lambda h, X: h.score(X), -np.inf),
+        (lambda h, X: h.aic(X), np.inf),
+        (lambda h, X: h.bic(X), np.inf),
+    ],
+    ids=["score", "aic", "bic"],
+)
+def test_score_of_a_sequence_of_probability_zero_logs_nothing(
+    call, expected, caplog
+):
+    """
+    ``score``, ``aic`` and ``bic`` of a sequence of probability zero under
+    ``"log"`` return what 0.3.3 does (a score of -inf, so an infinite
+    criterion) and log no probability-zero record: the infinity speaks for
+    itself.
+    """
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        value = call(_cycle(), CYCLE_IMPOSSIBLE)
+    assert value == expected
+    assert _zero_records(caplog) == []
+
+
+class _NanCategoricalHMM(hmm.CategoricalHMM):
+    """A categorical model whose likelihood is zero and log-likelihood NaN."""
+
+    def _compute_likelihood(self, X):
+        return np.zeros((len(X), self.n_components))
+
+    def _compute_log_likelihood(self, X):
+        return np.full((len(X), self.n_components), np.nan)
+
+
+def test_a_nan_log_likelihood_is_not_probability_zero(caplog):
+    """
+    A NaN log-likelihood logs no probability-zero record under ``"log"``
+    (``score_samples`` and Viterbi ``decode``), and under ``"scaling"``
+    raises the kernel's underflow error again, without a cause. Runs under
+    ``np.errstate(invalid="ignore")``: the posteriors are computed from NaN.
+    """
+    h = _NanCategoricalHMM(3, init_params="")
+    h.startprob_ = np.array([1 / 3, 1 / 3, 1 / 3])
+    h.transmat_ = np.full((3, 3), 1 / 3)
+    h.emissionprob_ = np.eye(3)
+    with (
+        np.errstate(invalid="ignore"),
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+    ):
+        log_prob, _ = h.score_samples(CYCLE_POSSIBLE)
+        assert np.isnan(log_prob)
+        h.decode(CYCLE_POSSIBLE, algorithm="viterbi")
+    assert _zero_records(caplog) == []
+    h.implementation = "scaling"
+    with pytest.raises(ValueError) as info:
+        h.score_samples(CYCLE_POSSIBLE)
+    assert str(info.value) == UNDERFLOW_TEXT
+    assert info.value.__cause__ is None
 
 
 # The E-step's private list ---------------------------------------------------

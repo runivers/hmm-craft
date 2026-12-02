@@ -194,8 +194,11 @@ empty-input errors share, and computes that sequence with the log functions
 instead (`_fit_log`): its statistics are accumulated with the log accumulator,
 selected by the private class attribute `_accumulate_as_log`, which
 `_do_estep` sets on the instance for that one call and deletes after it. When
-the log forward pass gives no finite log-likelihood either, the original error
-is raised again before the backward pass. One warning is logged per E-step in
+the log forward pass gives the sequence a log-likelihood of minus infinity, a
+`ValueError` whose message starts with the same words and says the sequence
+has probability zero is raised before the backward pass, with the original
+error as its cause (`_raise_unless_finite`); a NaN raises the original error
+again. One warning is logged per E-step in
 which a sequence fell back. The other sequences are computed as before, in
 `lengths` order. In a block, `estep_scaling` flags such a sequence instead
 of raising; `_do_estep` then calls `forward_scaling` on that sequence's
@@ -326,11 +329,15 @@ write `_covars_` directly.
 `decode(algorithm="map")` run the forward and backward passes; none of them
 fits. With `implementation="scaling"` they compute a sequence whose scaled
 forward pass underflows with the log functions (`_score_log`), as the E-step
-does, and log one warning per call; `decode` scores each sequence on its own,
-so it logs one per such sequence. Each, and `decode`, runs `_check` and then
-`_check_X` on `X` before it is split into sequences (`_check_for_prediction`
-between them); none writes to the model. `decode` with
-`algorithm="viterbi"` calls the kernel's `viterbi`. `sample` is a Python loop
+does, and log one warning per call; `decode(algorithm="map")` takes the
+posteriors of one `score_samples` call over every sequence (`_decode_map`).
+A sequence whose log-probability is minus infinity is logged once per call,
+with the count and the index of the first such sequence: by `score_samples`
+(so `predict_proba` and MAP `decode`) under `"log"`, and by Viterbi `decode`
+under either implementation; `score` logs none. Each, and `decode`, runs
+`_check` and then `_check_X` on `X` before it is split into sequences
+(`_check_for_prediction` between them); none writes to the model. `decode`
+with `algorithm="viterbi"` calls the kernel's `viterbi`. `sample` is a Python loop
 over the transition matrix and `_generate_sample_from_state`; it refuses fewer
 than one sample.
 

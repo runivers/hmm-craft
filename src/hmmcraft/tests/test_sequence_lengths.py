@@ -54,6 +54,20 @@ def test_invalid_sequence_lengths(implementation, method, lengths):
         getattr(h, method)(np.array([[0], [1]]), lengths)
 
 
+@pytest.mark.parametrize("algorithm", ["viterbi", "map"])
+def test_decode_reports_invalid_lengths_before_an_invalid_implementation(
+    algorithm,
+):
+    """
+    ``decode`` checks ``lengths`` before it reads ``implementation``: with
+    both invalid, the error is the one about ``lengths``.
+    """
+    h = new_hmm("log")
+    h.implementation = "neither"
+    with pytest.raises(ValueError, match="positive integers"):
+        h.decode(np.array([[0], [1]]), [0, 2], algorithm)
+
+
 @pytest.mark.parametrize("implementation", ["log", "scaling"])
 @pytest.mark.parametrize(
     "lengths",
