@@ -274,20 +274,26 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
             to use logarithms for backwards compatability.
 
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
         BaseHMM.__init__(
             self,
@@ -556,20 +562,26 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             or a boolean) raises ValueError when the model is checked.
 
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
 
         kmeans_params : dict, optional
             Keyword arguments for the :class:`sklearn.cluster.KMeans` that
@@ -1088,20 +1100,26 @@ class GMMHMM(_emissions.BaseGMMHMM):
             to use logarithms for backwards compatability.
 
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
 
         kmeans_params : dict, optional
             Keyword arguments for each :class:`sklearn.cluster.KMeans` that
@@ -1679,20 +1697,26 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
             to use logarithms for backwards compatability.
 
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
         BaseHMM.__init__(
             self,
@@ -1853,20 +1877,26 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             to use logarithms for backwards compatability.
 
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
         BaseHMM.__init__(
             self,

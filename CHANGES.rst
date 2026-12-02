@@ -15,6 +15,8 @@ Unreleased
   matrices it returns; ``GMMHMM`` ``full``/``tied`` ``covars_`` in 8-byte long double work.
 - Fixed: ``VariationalGaussianHMM`` ``full`` fits without ``"m"`` in ``params`` replace a covariance
   update that no prediction and no further iteration can use; such fits change; see DIFFERENCES.md.
+- Fixed: a model pickled or copied during ``fit`` no longer carries a training sequence or other
+  values of the running E-step, nor does one loaded from such a pickle; its fits and scores change.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an
@@ -28,6 +30,8 @@ Unreleased
   replace its monitor's, not an assigned one: such fits change; unequal spherical ``covars_`` raise.
 - Changed: prediction logs a sequence of probability zero (results unchanged), ``"scaling"``'s error
   says so; MAP ``decode`` logs a ``"scaling"`` fallback once per call, not per sequence.
+- Changed: ``n_threads`` is an upper bound: ``fit`` uses no more threads than the processors the
+  process may use, so a larger count no longer costs memory; same fits in DIFFERENCES.md's check.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples

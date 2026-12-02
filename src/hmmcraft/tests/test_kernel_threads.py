@@ -4,13 +4,16 @@ Every test that starts a thread is here. Each sequence is computed on one
 thread with the arithmetic of one thread, and the statistics are added in
 ``lengths`` order, so a fit, a kernel call and the floating-point reports
 are those of one thread, as bytes, at any thread count. The counts are 2, 4
-and more threads than sequences, whatever the number of cores.
+and more threads than sequences, whatever the number of processors: the
+module gives ``fit`` 64 usable processors, apart from the tests of that
+count and of the bound it sets.
 """
 
 import ctypes
 import inspect
 import os
 import pickle
+import platform
 import re
 import sys
 import threading
@@ -23,7 +26,16 @@ from hmmcraft import _hmmc, base, hmm, vhmm
 from hmmcraft.base import BaseHMM, VariationalBaseHMM
 
 from . import test_estep_blocks as blocks
-from .test_base import UNDERFLOW_FIT_CASES, UNDERFLOW_FIT_IDS
+from .test_base import (
+    COPIERS,
+    E_STEP_ATTRIBUTES,
+    PICKLE_CASES,
+    UNDERFLOW_FIT_CASES,
+    UNDERFLOW_FIT_IDS,
+    _as_bytes,
+    _underflow_fit_case,
+    _with_start_of,
+)
 from .test_estep_blocks import (
     DEFAULT_STATE,
     FAR_ROWS,
@@ -83,8 +95,25 @@ ERROR_STATE_IDS = [
     "all=raise",
     "all=ignore",
 ]
-# Every exception flag bit of the C library; it ignores the others.
-ANY_FLAG = 0xFF
+MACHINE = (sys.platform, platform.machine())
+# (FE_UPWARD, FE_ALL_EXCEPT) of each platform's <fenv.h>: glibc's x86 and
+# AArch64 headers, the macOS SDK's, and the Windows SDK's UCRT fenv.h, where
+# they are _RC_UP and the OR of the _SW_ flags of its float.h.
+FENV = {
+    ("linux", "x86_64"): (0x800, 0x3D),
+    ("linux", "aarch64"): (0x400000, 0x1F),
+    ("darwin", "x86_64"): (0x800, 0x3F),
+    ("darwin", "arm64"): (0x400000, 0x9F),
+    ("win32", "AMD64"): (0x200, 0x1F),
+}
+
+
+def _c_library():
+    """The C library whose functions read and set the calling thread's
+    floating-point environment."""
+    if sys.platform == "win32":
+        return ctypes.CDLL("ucrtbase")
+    return ctypes.CDLL(None)
 
 
 def _threaded_block(
@@ -124,6 +153,22 @@ def requested_threads(monkeypatch):
 
         monkeypatch.setattr(_hmmc, name, recording)
     return counts
+
+
+@pytest.fixture(autouse=True)
+def many_processors(request, monkeypatch):
+    """``fit`` reads 64 usable processors, so that every test runs the
+    thread counts it asks for on any machine; not in a test that uses
+    ``real_processors``."""
+    if "real_processors" not in request.fixturenames:
+        monkeypatch.setattr(
+            base, "_usable_processors", lambda: 64, raising=False
+        )
+
+
+@pytest.fixture
+def real_processors():
+    """Leave ``fit`` the processor count Python reports."""
 
 
 # The kernel ------------------------------------------------------------------
@@ -216,13 +261,16 @@ def test_block_functions_refuse_fewer_than_one_thread(name, n_threads):
 
 
 @pytest.mark.skipif(
-    not LINUX, reason="reads the C library's flags through ctypes"
+    MACHINE not in FENV,
+    reason=f"the exception flag values of {sys.platform} {platform.machine()}"
+    " are not in the table",
 )
 def test_flags_raised_on_threads_are_raised_on_the_calling_thread():
     """The floating-point exception flags a call on 4 threads leaves on
     the calling thread are those of the call on one thread, whichever
     thread computed the sequence that raises one."""
-    libc = ctypes.CDLL(None)
+    libc = _c_library()
+    all_flags = FENV[MACHINE][1]
     lengths = [3] * 40
     start, trans, lattice = _block_inputs("log", 2, lengths, "dense")
     plain = lattice.copy()
@@ -230,15 +278,71 @@ def test_flags_raised_on_threads_are_raised_on_the_calling_thread():
     lengths = np.array(lengths, dtype=np.intp)
 
     def flags(lattice, n_threads):
-        libc.feclearexcept(ANY_FLAG)
+        libc.feclearexcept(all_flags)
         _hmmc.estep_log(
             start, trans, lattice, lengths, True, n_threads=n_threads
         )
-        return libc.fetestexcept(ANY_FLAG)
+        return libc.fetestexcept(all_flags)
 
     one = flags(lattice, 1)
     assert one != flags(plain, 1)
     assert [flags(lattice, 4) for _ in range(40)] == [one] * 40
+
+
+@pytest.mark.skipif(
+    MACHINE not in FENV,
+    reason=f"FE_UPWARD of {sys.platform} {platform.machine()}"
+    " is not in the table",
+)
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+def test_threads_compute_in_the_rounding_mode_of_the_calling_thread(
+    implementation,
+):
+    """Under upward rounding set on the calling thread through the C
+    library, the block function on 2, 4 and more threads than sequences
+    returns the bytes of one thread. On one thread, every sequence's
+    forward lattice differs from the one at the default rounding, so a
+    sequence a started thread computed at the default would show. The
+    calling thread's rounding mode is restored."""
+    libc = _c_library()
+    # Built before the mode is set: numpy's draws and logarithms round at
+    # the default, and both modes see the same input bytes.
+    lengths = [50] * 40
+    start, trans, lattice = _block_inputs(implementation, 3, lengths, "dense")
+    lengths = np.array(lengths, dtype=np.intp)
+    starts = np.cumsum(lengths)[:-1]
+
+    def block(n_threads):
+        return _threaded_block(
+            implementation, start, trans, lattice, lengths, True, n_threads
+        )
+
+    default = block(1)
+    upward = FENV[MACHINE][0]
+    before = libc.fegetround()
+    # Only kernel calls while the mode is set; the assertions come after.
+    try:
+        set_status = libc.fesetround(upward)
+        read = libc.fegetround()
+        expected = block(1)
+        threaded = [
+            block(n_threads)
+            for n_threads in (2, 4, len(lengths) + 1)
+            for _ in range(5)
+        ]
+    finally:
+        libc.fesetround(before)
+    assert set_status == 0
+    assert read == upward
+    assert libc.fegetround() == before
+    for at_default, rounded_up in zip(
+        np.split(default["fwdlattice"], starts),
+        np.split(expected["fwdlattice"], starts),
+        strict=True,
+    ):
+        assert at_default.tobytes() != rounded_up.tobytes()
+    for got in threaded:
+        _assert_same_bytes(got, expected)
 
 
 @pytest.mark.skipif(
@@ -401,6 +505,155 @@ def test_a_model_pickled_without_n_threads_loads_with_one(variant):
     assert _fitted(loaded, X) == _fitted(fitted, X)
 
 
+# The processors --------------------------------------------------------------
+
+COUNT_FUNCTIONS = ["process_cpu_count", "sched_getaffinity", "cpu_count"]
+
+
+def _affinity_of(n):
+    """A stand-in for ``os.sched_getaffinity`` whose mask holds ``n``
+    processors."""
+
+    def sched_getaffinity(pid):
+        assert pid == 0
+        return set(range(n))
+
+    return sched_getaffinity
+
+
+def _not_called(name):
+    def fail(*args):
+        pytest.fail(f"{name} was asked for")
+
+    return fail
+
+
+@pytest.mark.usefixtures("real_processors")
+@pytest.mark.parametrize(
+    "first, value, expected",
+    [
+        ("process_cpu_count", 3, 3),
+        ("process_cpu_count", None, None),
+        ("sched_getaffinity", 2, 2),
+        ("cpu_count", 5, 5),
+        ("cpu_count", None, None),
+    ],
+    ids=[
+        "process-cpu-count",
+        "process-cpu-count-none",
+        "affinity",
+        "cpu-count",
+        "cpu-count-none",
+    ],
+)
+def test_usable_processors_asks_the_first_function_python_has(
+    monkeypatch, first, value, expected
+):
+    """``os.process_cpu_count()``, else the size of
+    ``os.sched_getaffinity(0)``, else ``os.cpu_count()``: the first that
+    exists answers, ``None`` included, and those after it are not
+    called."""
+    index = COUNT_FUNCTIONS.index(first)
+    for name in COUNT_FUNCTIONS[:index]:
+        monkeypatch.delattr(os, name, raising=False)
+    answer = (
+        _affinity_of(value)
+        if first == "sched_getaffinity"
+        else (lambda: value)
+    )
+    monkeypatch.setattr(os, first, answer, raising=False)
+    for name in COUNT_FUNCTIONS[index + 1 :]:
+        monkeypatch.setattr(os, name, _not_called(f"os.{name}"), raising=False)
+    assert base._usable_processors() == expected
+
+
+@pytest.mark.usefixtures("real_processors")
+def test_usable_processors_on_this_machine():
+    """Python's answer here: None or a count of at least 1."""
+    count = base._usable_processors()
+    assert count is None or (type(count) is int and count >= 1)
+
+
+@pytest.mark.parametrize(
+    "usable, per_iteration",
+    [(1, [1, 1, 1]), (2, [2, 1]), (3, [3]), (8, [3]), (None, [3])],
+    ids=[
+        "one-processor",
+        "two-processors",
+        "as-many-as-asked",
+        "more-than-asked",
+        "none-reported",
+    ],
+)
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+def test_fit_uses_no_more_threads_than_the_usable_processors(
+    monkeypatch,
+    requested_threads,
+    block_calls,
+    implementation,
+    usable,
+    per_iteration,
+):
+    """With ``n_threads=3``, ``fit`` cuts the blocks and calls the kernel
+    with the smaller of 3 and the usable processors (3 when none is
+    reported); two sequences longer than a block's rows, then one row.
+    The fit is the one-thread fit, and ``n_threads`` keeps its value."""
+    monkeypatch.setattr(base, "_usable_processors", lambda: usable)
+    _, factory, _ = _variant("GaussianHMM-diag")
+    rows = base._ESTEP_BLOCK_ROWS
+    lengths = [rows + 1, rows + 1, 1]
+    X = _long_X("GaussianHMM-diag", sum(lengths))
+    one = factory(2, implementation)
+    expected = _fitted(one, X, lengths)
+    assert isinstance(expected[0], dict)
+    n_iter = expected[0]["monitor_.iter"]
+    one_thread_calls = list(block_calls)
+    del requested_threads[:], block_calls[:]
+    model = factory(2, implementation).set_params(n_threads=3)
+    assert _fitted(model, X, lengths) == expected
+    assert requested_threads == per_iteration * n_iter
+    if usable == 1:
+        assert block_calls == one_thread_calls
+    assert model.n_threads == 3
+    assert model.get_params()["n_threads"] == 3
+    assert set(vars(model)) == set(vars(one))
+
+
+@pytest.mark.parametrize("variant", VARIANTS, ids=VARIANT_IDS)
+def test_one_thread_reads_no_processor_count(monkeypatch, variant):
+    """At ``n_threads=1``, the default, ``fit`` asks nothing of the
+    system."""
+    monkeypatch.setattr(
+        base, "_usable_processors", _not_called("a processor count")
+    )
+    _, factory, X = variant
+    factory(2, "log").fit(X, LENGTHS)
+
+
+def test_fit_reads_the_processors_at_each_e_step(
+    monkeypatch, requested_threads
+):
+    """The count is read again at each E-step and kept nowhere; a block
+    of more sequences than processors gets one thread per processor."""
+    reads = []
+
+    def counting():
+        reads.append(None)
+        return 2
+
+    monkeypatch.setattr(base, "_usable_processors", counting)
+    _, factory, X = _variant("GaussianHMM-diag")
+    expected = _fitted(factory(2, "log"), X)
+    assert isinstance(expected[0], dict)
+    n_iter = expected[0]["monitor_.iter"]
+    assert reads == []
+    del requested_threads[:]
+    model = factory(2, "log").set_params(n_threads=4)
+    assert _fitted(model, X) == expected
+    assert len(reads) == n_iter
+    assert requested_threads == [2] * n_iter
+
+
 # Fits ------------------------------------------------------------------------
 
 
@@ -550,6 +803,61 @@ def test_the_block_transition_sums_are_not_left_on_the_model(
         model.fit(X, LENGTHS)
     assert seen == [True]
     assert "_estep_xi_sum" not in vars(model)
+
+
+@pytest.mark.usefixtures("rows_16")
+@pytest.mark.parametrize("copier", list(COPIERS))
+@pytest.mark.parametrize("name", PICKLE_CASES)
+def test_a_model_copied_during_fit_holds_no_e_step_attribute(
+    monkeypatch, name, copier
+):
+    """
+    A pickle or copy of a model taken by its statistics hook during a fit
+    on two threads, with one sequence that falls back, holds none of the
+    attributes the E-step sets while it runs, leaves them on the model and
+    leaves its fit unchanged. Each such copy fits and scores, from the
+    same start, as a new model. The refits run on one thread and without
+    the first sequence, of one row: on two threads every sequence takes
+    its own transition sums, and a one-row sequence drops any it finds, so
+    either would hide sums the copy kept.
+    """
+    _, factory, X = _underflow_fit_case(name)
+    lengths = _cycle(len(X))
+    expected = _fitted(factory("scaling").set_params(n_threads=2), X, lengths)
+    model = factory("scaling").set_params(n_threads=2)
+    cls = type(model)
+    real = cls._accumulate_sufficient_statistics
+    taken = []
+
+    def copying(self, *args):
+        live = set(vars(self))
+        state = set(self.__getstate__())
+        copied = COPIERS[copier](self)
+        assert set(vars(self)) == live
+        taken.append((live, state, copied))
+        return real(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "_accumulate_sufficient_statistics", copying)
+        hooked = _fitted(model, X, lengths)
+    assert set().union(*(live for live, _, _ in taken)) >= E_STEP_ATTRIBUTES
+    for live, state, copied in taken:
+        assert state == live - E_STEP_ATTRIBUTES
+        assert set(vars(copied)) == live - E_STEP_ATTRIBUTES
+        assert set(vars(copied)) <= set(vars(model))
+    assert hooked == expected
+
+    def refit(m):
+        m.set_params(n_threads=1)
+        return _fitted(m, X[1:], lengths[1:]), _as_bytes(
+            m.score(X[1:], lengths[1:])
+        )
+
+    new = refit(factory("scaling"))
+    for attribute in sorted(E_STEP_ATTRIBUTES):
+        copied = next(c for live, _, c in taken if attribute in live)
+        _with_start_of(copied, factory("scaling"))
+        assert refit(copied) == new, attribute
 
 
 # Underflow and reports -------------------------------------------------------

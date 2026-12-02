@@ -2784,6 +2784,140 @@ def test_scaling_underflow_flag_is_cleared_when_accumulation_raises():
     assert model._accumulate_as_log is False
 
 
+# The attributes the E-step sets on the model while it runs.
+E_STEP_ATTRIBUTES = frozenset(
+    ("_estep_values", "_estep_factors", "_accumulate_as_log", "_estep_xi_sum")
+)
+COPIERS = {
+    "pickle": lambda model: pickle.loads(pickle.dumps(model)),
+    "deepcopy": copy.deepcopy,
+    "copy": copy.copy,
+}
+PICKLE_CASES = ["GaussianHMM-full", "GMMHMM-full"]
+
+
+def _underflow_fit_case(name):
+    """The ``UNDERFLOW_FIT_CASES`` entry of ``name``: (id, factory, X)."""
+    return UNDERFLOW_FIT_CASES[UNDERFLOW_FIT_IDS.index(name)]
+
+
+def _with_start_of(model, start):
+    """Give ``model`` the parameters of ``start``; return ``model``."""
+    for name in ("startprob_", "transmat_", "weights_", "means_", "covars_"):
+        if hasattr(start, name):
+            setattr(model, name, getattr(start, name))
+    return model
+
+
+def _doubled_in_place(model):
+    """Double the covariance array ``model`` holds, in place."""
+    name = "covars_" if isinstance(model, hmm.GMMHMM) else "_covars_"
+    vars(model)[name] *= 2
+
+
+def _assert_same_state(copied, model):
+    """``copied`` holds the keys of ``model`` in order, each value pickled
+    at protocol 4 to the same bytes."""
+    assert list(vars(copied)) == list(vars(model))
+    for key, value in vars(model).items():
+        # Protocol 5 (Python 3.14's default) also encodes an array's memory
+        # layout, which a copy of a broadcast view cannot keep.
+        assert pickle.dumps(vars(copied)[key], protocol=4) == pickle.dumps(
+            value, protocol=4
+        ), key
+
+
+@pytest.mark.parametrize("name", PICKLE_CASES)
+def test_a_state_holding_e_step_attributes_loads_without_them(name):
+    """
+    A pickled state holding the four attributes the E-step sets while it
+    runs, as one written during ``fit`` by hmm-craft 0.5.0 could, loads
+    without them and without changing the caller's dict, and the loaded
+    model fits and scores as a new model given the same parameters.
+    """
+    _, factory, X = _underflow_fit_case(name)
+    fitted = factory("scaling").fit(X)
+    state = dict(fitted.__getstate__())
+    keys = list(state)
+    factors = fitted._compute_estep_factors()
+    assert factors is not None
+    state.update(
+        _estep_values=[X[:3]],
+        _estep_factors=factors,
+        _accumulate_as_log=True,
+        _estep_xi_sum=np.ones((fitted.n_components, fitted.n_components)),
+    )
+    given = dict(state)
+    loaded = type(fitted).__new__(type(fitted))
+    loaded.__setstate__(state)
+    assert list(vars(loaded)) == keys
+    assert list(state) == list(given)
+    assert all(state[key] is value for key, value in given.items())
+    # The rows after the far one: one sequence that does not fall back.
+    _with_start_of(loaded, factory("scaling"))
+    assert _fit_and_score(loaded, X[100:]) == _fit_and_score(
+        factory("scaling"), X[100:]
+    )
+
+
+@pytest.mark.parametrize("copier", ["pickle", "deepcopy"])
+@pytest.mark.parametrize("name", PICKLE_CASES)
+def test_a_copy_of_a_model_holding_factors_scores_with_its_covariances(
+    name, copier
+):
+    """
+    A copy of a model holding the E-step's covariance factors holds none,
+    and once its covariances are doubled in place it scores as a copy taken
+    without them. A ``GMMHMM`` loaded with them assigns its covariances
+    again, so its factors were never read: its score was already equal.
+    """
+    _, factory, X = _underflow_fit_case(name)
+    fitted = factory("log").fit(X)
+    reference = COPIERS[copier](fitted)
+    factors = fitted._compute_estep_factors()
+    assert factors is not None
+    vars(fitted)["_estep_factors"] = factors
+    copied = COPIERS[copier](fitted)
+    del vars(fitted)["_estep_factors"]
+    _doubled_in_place(copied)
+    _doubled_in_place(reference)
+    assert "_estep_factors" not in vars(copied)
+    assert _as_bytes(copied.score(X)) == _as_bytes(reference.score(X))
+
+
+@pytest.mark.parametrize("copier", list(COPIERS))
+@pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
+def test_a_model_copied_outside_the_e_step_keeps_every_attribute(
+    monkeypatch, case, copier
+):
+    """
+    A copy taken between the E-step and the M-step of an iteration, or
+    after ``fit``, holds every attribute of the model in order, each
+    pickled to the same bytes, and the copy of the fitted model fits and
+    scores as the model.
+    """
+    _, factory, X = case
+    model = factory(2)
+    cls = type(model)
+    real = cls._do_mstep
+    seen = []
+
+    def checking(self, stats):
+        # Checked here: a shallow copy shares what the fit then changes.
+        assert not E_STEP_ATTRIBUTES & set(vars(self))
+        _assert_same_state(COPIERS[copier](self), self)
+        seen.append(True)
+        return real(self, stats)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "_do_mstep", checking)
+        model.fit(X)
+    assert seen
+    copied = COPIERS[copier](model)
+    _assert_same_state(copied, model)
+    assert _fit_and_score(copied, X) == _fit_and_score(model, X)
+
+
 def _impossible(implementation="scaling"):
     """A categorical model in which symbol 2 has probability zero."""
     h = hmm.CategoricalHMM(

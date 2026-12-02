@@ -20,9 +20,9 @@
     "reportAttributeAccessIssue": 1
   },
   "src/hmmcraft/tests/test_base.py": {
-    "reportArgumentType": 9,
-    "reportAttributeAccessIssue": 54,
-    "reportCallIssue": 5
+    "reportArgumentType": 6,
+    "reportAttributeAccessIssue": 53,
+    "reportCallIssue": 4
   },
   "src/hmmcraft/tests/test_categorical_hmm.py": {
     "reportArgumentType": 1
@@ -48,9 +48,6 @@
     "reportCallIssue": 2,
     "reportIndexIssue": 1,
     "reportOptionalMemberAccess": 5
-  },
-  "src/hmmcraft/tests/test_gaussian_hmm_min_covar.py": {
-    "reportIndexIssue": 1
   },
   "src/hmmcraft/tests/test_gaussian_hmm_prior_shapes.py": {
     "reportAttributeAccessIssue": 1,

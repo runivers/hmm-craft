@@ -1606,8 +1606,8 @@ def _environment(package, modules):
 
 def dump(package, out, load_pickles=None, n_threads=1):
     """
-    Fit every case with ``package``, its models on ``n_threads`` threads,
-    and write the dump to ``out``.
+    Fit every case with ``package``, its models with ``n_threads`` (at most
+    the processors the process may use), and write the dump to ``out``.
     """
     _require_one_thread()
     import threadpoolctl

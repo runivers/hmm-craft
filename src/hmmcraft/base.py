@@ -4,9 +4,11 @@ import functools
 import itertools
 import logging
 import numbers
+import os
 import string
 import sys
 from collections import deque
+from typing import Any, cast
 
 import numpy as np
 from scipy import linalg, special
@@ -153,6 +155,24 @@ def _n_threads_value(n_threads):
     return int(n_threads)
 
 
+def _usable_processors():
+    """
+    Return the number of processors this process may run on, as Python
+    reports it, or None when it reports none: ``os.process_cpu_count()``
+    where it exists, else the size of the scheduling affinity mask
+    (``os.sched_getaffinity(0)``), else ``os.cpu_count()``.
+    """
+    # Looked up by name, not by version: process_cpu_count is new in
+    # Python 3.13, and sched_getaffinity is missing on some platforms.
+    process_cpu_count = getattr(os, "process_cpu_count", None)
+    if process_cpu_count is not None:
+        return process_cpu_count()
+    sched_getaffinity = getattr(os, "sched_getaffinity", None)
+    if sched_getaffinity is not None:
+        return len(sched_getaffinity(0))
+    return os.cpu_count()
+
+
 # The most rows of the stacked emission matrix of one block of sequences in
 # an E-step; read at each call.
 _ESTEP_BLOCK_ROWS = 4096
@@ -183,6 +203,16 @@ _ESTEP_HOOKS = (
     "_accumulate_sufficient_statistics_scaling",
     "_needs_sufficient_statistics_for_mean",
     "_needs_sufficient_statistics_for_covars",
+)
+
+# The attributes the E-step sets on the instance while it runs (the
+# class-level defaults of _AbstractHMM say when). They are no part of the
+# model, so neither a pickle nor a copy holds them.
+_ESTEP_ATTRIBUTES = (
+    "_estep_values",
+    "_estep_factors",
+    "_accumulate_as_log",
+    "_estep_xi_sum",
 )
 
 
@@ -496,20 +526,26 @@ class _AbstractHMM(BaseEstimator):
             to use logarithms for backwards compatability.  However, the
             scaling implementation is generally faster.
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
 
         self.n_components = n_components
@@ -523,7 +559,22 @@ class _AbstractHMM(BaseEstimator):
         self.random_state = random_state
         self.n_threads = n_threads
 
+    def __getstate__(self):
+        # scikit-learn's state is the instance's own __dict__ (the class is
+        # not in sklearn), which a running E-step still reads: copied, not
+        # popped.
+        state = dict(cast(dict[str, Any], super().__getstate__()))
+        for name in _ESTEP_ATTRIBUTES:
+            state.pop(name, None)
+        return state
+
     def __setstate__(self, state):
+        # A state written while fit ran holds them, as 0.5.0 could write one.
+        state = {
+            name: value
+            for name, value in state.items()
+            if name not in _ESTEP_ATTRIBUTES
+        }
         # A model pickled before n_threads existed has no such entry.
         state.setdefault("n_threads", 1)
         super().__setstate__(state)
@@ -1901,11 +1952,18 @@ class _AbstractHMM(BaseEstimator):
         else:
             n_rows = [len(sub_X) for sub_X in sub_Xs]
             starts = [0, *itertools.accumulate(n_rows)]
-            # Written through vars, as _estep_values; held for the
-            # sequences computed one at a time after a report too.
             # fit has tested it; a direct caller, or a subclass whose
             # _store_checked skips this class's, gets the error here.
             n_threads = _n_threads_value(getattr(self, "n_threads", 1))
+            if n_threads > 1:
+                # A thread beyond the processors computes nothing sooner,
+                # and the block holds its sequences in memory. Read at each
+                # E-step, since the process's affinity can change.
+                usable = _usable_processors()
+                if usable is not None:
+                    n_threads = min(n_threads, usable)
+            # Written through vars, as _estep_values; held for the
+            # sequences computed one at a time after a report too.
             vars(self)["_estep_factors"] = self._compute_estep_factors()
             try:
                 for first, stop in _estep_blocks(
@@ -2046,20 +2104,26 @@ class BaseHMM(_AbstractHMM):
             to use logarithms for backwards compatability.  However, the
             scaling implementation is generally faster.
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
         super().__init__(
             n_components=n_components,

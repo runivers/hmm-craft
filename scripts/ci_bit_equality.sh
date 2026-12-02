@@ -164,8 +164,9 @@ echo "== bit equality"
 "$work/fork/bin/python" -I scripts/bit_equality.py compare \
     "$work/dump_ref" "$work/dump_fork" --allow "$allow"
 
-# n_threads changes no fit: the fork's dumps on 2 and 4 threads hold the
-# bytes of its one-thread dump. The comparison with hmmlearn stays at one.
+# n_threads changes no fit: the fork's dumps with n_threads at 2 and 4 hold the
+# bytes of its one-thread dump (fit runs no more threads than the runner's
+# processors). The comparison with hmmlearn stays at one.
 echo "== n_threads"
 for n in 2 4; do
     "$work/fork/bin/python" -I scripts/bit_equality.py dump \
