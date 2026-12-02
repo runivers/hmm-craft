@@ -414,7 +414,9 @@ counts above one thread when `params` contains `"t"`.
 `tests/test_hmmc.py` compares them with the per-sequence functions as
 bytes, `tests/test_estep_blocks.py` compares fits computed by blocks
 with fits computed sequence by sequence, and `tests/test_kernel_threads.py`
-compares the block functions and fits on several threads with one thread.
+compares the block functions and fits on several threads with one thread,
+the block functions also under a rounding mode set on the calling thread,
+and the exception flags a call leaves there.
 
 The kernel's source is hmmlearn 0.3.3's apart from that check, the module's
 package name and the two block functions.

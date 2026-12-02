@@ -13,6 +13,7 @@ import ctypes
 import inspect
 import os
 import pickle
+import platform
 import re
 import sys
 import threading
@@ -94,8 +95,25 @@ ERROR_STATE_IDS = [
     "all=raise",
     "all=ignore",
 ]
-# Every exception flag bit of the C library; it ignores the others.
-ANY_FLAG = 0xFF
+MACHINE = (sys.platform, platform.machine())
+# (FE_UPWARD, FE_ALL_EXCEPT) of each platform's <fenv.h>: glibc's x86 and
+# AArch64 headers, the macOS SDK's, and the Windows SDK's UCRT fenv.h, where
+# they are _RC_UP and the OR of the _SW_ flags of its float.h.
+FENV = {
+    ("linux", "x86_64"): (0x800, 0x3D),
+    ("linux", "aarch64"): (0x400000, 0x1F),
+    ("darwin", "x86_64"): (0x800, 0x3F),
+    ("darwin", "arm64"): (0x400000, 0x9F),
+    ("win32", "AMD64"): (0x200, 0x1F),
+}
+
+
+def _c_library():
+    """The C library whose functions read and set the calling thread's
+    floating-point environment."""
+    if sys.platform == "win32":
+        return ctypes.CDLL("ucrtbase")
+    return ctypes.CDLL(None)
 
 
 def _threaded_block(
@@ -243,13 +261,16 @@ def test_block_functions_refuse_fewer_than_one_thread(name, n_threads):
 
 
 @pytest.mark.skipif(
-    not LINUX, reason="reads the C library's flags through ctypes"
+    MACHINE not in FENV,
+    reason=f"the exception flag values of {sys.platform} {platform.machine()}"
+    " are not in the table",
 )
 def test_flags_raised_on_threads_are_raised_on_the_calling_thread():
     """The floating-point exception flags a call on 4 threads leaves on
     the calling thread are those of the call on one thread, whichever
     thread computed the sequence that raises one."""
-    libc = ctypes.CDLL(None)
+    libc = _c_library()
+    all_flags = FENV[MACHINE][1]
     lengths = [3] * 40
     start, trans, lattice = _block_inputs("log", 2, lengths, "dense")
     plain = lattice.copy()
@@ -257,15 +278,71 @@ def test_flags_raised_on_threads_are_raised_on_the_calling_thread():
     lengths = np.array(lengths, dtype=np.intp)
 
     def flags(lattice, n_threads):
-        libc.feclearexcept(ANY_FLAG)
+        libc.feclearexcept(all_flags)
         _hmmc.estep_log(
             start, trans, lattice, lengths, True, n_threads=n_threads
         )
-        return libc.fetestexcept(ANY_FLAG)
+        return libc.fetestexcept(all_flags)
 
     one = flags(lattice, 1)
     assert one != flags(plain, 1)
     assert [flags(lattice, 4) for _ in range(40)] == [one] * 40
+
+
+@pytest.mark.skipif(
+    MACHINE not in FENV,
+    reason=f"FE_UPWARD of {sys.platform} {platform.machine()}"
+    " is not in the table",
+)
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+def test_threads_compute_in_the_rounding_mode_of_the_calling_thread(
+    implementation,
+):
+    """Under upward rounding set on the calling thread through the C
+    library, the block function on 2, 4 and more threads than sequences
+    returns the bytes of one thread. On one thread, every sequence's
+    forward lattice differs from the one at the default rounding, so a
+    sequence a started thread computed at the default would show. The
+    calling thread's rounding mode is restored."""
+    libc = _c_library()
+    # Built before the mode is set: numpy's draws and logarithms round at
+    # the default, and both modes see the same input bytes.
+    lengths = [50] * 40
+    start, trans, lattice = _block_inputs(implementation, 3, lengths, "dense")
+    lengths = np.array(lengths, dtype=np.intp)
+    starts = np.cumsum(lengths)[:-1]
+
+    def block(n_threads):
+        return _threaded_block(
+            implementation, start, trans, lattice, lengths, True, n_threads
+        )
+
+    default = block(1)
+    upward = FENV[MACHINE][0]
+    before = libc.fegetround()
+    # Only kernel calls while the mode is set; the assertions come after.
+    try:
+        set_status = libc.fesetround(upward)
+        read = libc.fegetround()
+        expected = block(1)
+        threaded = [
+            block(n_threads)
+            for n_threads in (2, 4, len(lengths) + 1)
+            for _ in range(5)
+        ]
+    finally:
+        libc.fesetround(before)
+    assert set_status == 0
+    assert read == upward
+    assert libc.fegetround() == before
+    for at_default, rounded_up in zip(
+        np.split(default["fwdlattice"], starts),
+        np.split(expected["fwdlattice"], starts),
+        strict=True,
+    ):
+        assert at_default.tobytes() != rounded_up.tobytes()
+    for got in threaded:
+        _assert_same_bytes(got, expected)
 
 
 @pytest.mark.skipif(
