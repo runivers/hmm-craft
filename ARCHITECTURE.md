@@ -139,9 +139,13 @@ is hmmlearn 0.3.3's loop.
 By blocks. Consecutive sequences form a block of at most
 `_ESTEP_BLOCK_ROWS` rows (4096) and at most
 `max(1, _ESTEP_BLOCK_ROWS // n_components)` sequences; a longer sequence is
-a block alone. Above one thread (`n_threads`), a block first takes
-`n_threads` sequences whatever their rows, then goes on within the same
-bounds, so that sequences longer than the bound are computed together. For a
+a block alone. The E-step's thread count is `n_threads`, and above 1 no more
+than the processors the process may use, as `_usable_processors` reads them
+at each E-step (`os.process_cpu_count()`, else the size of
+`os.sched_getaffinity(0)`, else `os.cpu_count()`; none reported, no bound);
+the parameter keeps its value. Above one thread, a block first takes that
+many sequences whatever their rows, then goes on within the same bounds, so
+that sequences longer than the bound are computed together. For a
 block, `_do_estep` first computes steps 1 and 2 for all
 its sequences: the emission matrix of the stacked rows, one call of the
 kernel's `estep_log` or `estep_scaling`, and the posteriors of all rows by
@@ -404,9 +408,9 @@ and the calling thread compute every sequence. A count below 1 raises
 `ValueError`. Where `forward_scaling` raises for a sequence, `estep_scaling`
 raises nothing: it sets that sequence's flag, fills its results with NaN and
 goes on. The lengths count rows of the stacked matrix. `_do_estep` calls
-them for the models it computes by blocks, with `n_threads` clamped to the
-block's sequences, and asks for the transition counts above one thread
-when `params` contains `"t"`.
+them for the models it computes by blocks, with the E-step's thread count
+(above) clamped to the block's sequences, and asks for the transition
+counts above one thread when `params` contains `"t"`.
 `tests/test_hmmc.py` compares them with the per-sequence functions as
 bytes, `tests/test_estep_blocks.py` compares fits computed by blocks
 with fits computed sequence by sequence, and `tests/test_kernel_threads.py`

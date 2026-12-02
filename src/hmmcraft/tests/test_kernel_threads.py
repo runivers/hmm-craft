@@ -4,7 +4,9 @@ Every test that starts a thread is here. Each sequence is computed on one
 thread with the arithmetic of one thread, and the statistics are added in
 ``lengths`` order, so a fit, a kernel call and the floating-point reports
 are those of one thread, as bytes, at any thread count. The counts are 2, 4
-and more threads than sequences, whatever the number of cores.
+and more threads than sequences, whatever the number of processors: the
+module gives ``fit`` 64 usable processors, apart from the tests of that
+count and of the bound it sets.
 """
 
 import ctypes
@@ -133,6 +135,22 @@ def requested_threads(monkeypatch):
 
         monkeypatch.setattr(_hmmc, name, recording)
     return counts
+
+
+@pytest.fixture(autouse=True)
+def many_processors(request, monkeypatch):
+    """``fit`` reads 64 usable processors, so that every test runs the
+    thread counts it asks for on any machine; not in a test that uses
+    ``real_processors``."""
+    if "real_processors" not in request.fixturenames:
+        monkeypatch.setattr(
+            base, "_usable_processors", lambda: 64, raising=False
+        )
+
+
+@pytest.fixture
+def real_processors():
+    """Leave ``fit`` the processor count Python reports."""
 
 
 # The kernel ------------------------------------------------------------------
@@ -408,6 +426,155 @@ def test_a_model_pickled_without_n_threads_loads_with_one(variant):
     loaded.__setstate__(state)
     assert loaded.get_params()["n_threads"] == 1
     assert _fitted(loaded, X) == _fitted(fitted, X)
+
+
+# The processors --------------------------------------------------------------
+
+COUNT_FUNCTIONS = ["process_cpu_count", "sched_getaffinity", "cpu_count"]
+
+
+def _affinity_of(n):
+    """A stand-in for ``os.sched_getaffinity`` whose mask holds ``n``
+    processors."""
+
+    def sched_getaffinity(pid):
+        assert pid == 0
+        return set(range(n))
+
+    return sched_getaffinity
+
+
+def _not_called(name):
+    def fail(*args):
+        pytest.fail(f"{name} was asked for")
+
+    return fail
+
+
+@pytest.mark.usefixtures("real_processors")
+@pytest.mark.parametrize(
+    "first, value, expected",
+    [
+        ("process_cpu_count", 3, 3),
+        ("process_cpu_count", None, None),
+        ("sched_getaffinity", 2, 2),
+        ("cpu_count", 5, 5),
+        ("cpu_count", None, None),
+    ],
+    ids=[
+        "process-cpu-count",
+        "process-cpu-count-none",
+        "affinity",
+        "cpu-count",
+        "cpu-count-none",
+    ],
+)
+def test_usable_processors_asks_the_first_function_python_has(
+    monkeypatch, first, value, expected
+):
+    """``os.process_cpu_count()``, else the size of
+    ``os.sched_getaffinity(0)``, else ``os.cpu_count()``: the first that
+    exists answers, ``None`` included, and those after it are not
+    called."""
+    index = COUNT_FUNCTIONS.index(first)
+    for name in COUNT_FUNCTIONS[:index]:
+        monkeypatch.delattr(os, name, raising=False)
+    answer = (
+        _affinity_of(value)
+        if first == "sched_getaffinity"
+        else (lambda: value)
+    )
+    monkeypatch.setattr(os, first, answer, raising=False)
+    for name in COUNT_FUNCTIONS[index + 1 :]:
+        monkeypatch.setattr(os, name, _not_called(f"os.{name}"), raising=False)
+    assert base._usable_processors() == expected
+
+
+@pytest.mark.usefixtures("real_processors")
+def test_usable_processors_on_this_machine():
+    """Python's answer here: None or a count of at least 1."""
+    count = base._usable_processors()
+    assert count is None or (type(count) is int and count >= 1)
+
+
+@pytest.mark.parametrize(
+    "usable, per_iteration",
+    [(1, [1, 1, 1]), (2, [2, 1]), (3, [3]), (8, [3]), (None, [3])],
+    ids=[
+        "one-processor",
+        "two-processors",
+        "as-many-as-asked",
+        "more-than-asked",
+        "none-reported",
+    ],
+)
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+def test_fit_uses_no_more_threads_than_the_usable_processors(
+    monkeypatch,
+    requested_threads,
+    block_calls,
+    implementation,
+    usable,
+    per_iteration,
+):
+    """With ``n_threads=3``, ``fit`` cuts the blocks and calls the kernel
+    with the smaller of 3 and the usable processors (3 when none is
+    reported); two sequences longer than a block's rows, then one row.
+    The fit is the one-thread fit, and ``n_threads`` keeps its value."""
+    monkeypatch.setattr(base, "_usable_processors", lambda: usable)
+    _, factory, _ = _variant("GaussianHMM-diag")
+    rows = base._ESTEP_BLOCK_ROWS
+    lengths = [rows + 1, rows + 1, 1]
+    X = _long_X("GaussianHMM-diag", sum(lengths))
+    one = factory(2, implementation)
+    expected = _fitted(one, X, lengths)
+    assert isinstance(expected[0], dict)
+    n_iter = expected[0]["monitor_.iter"]
+    one_thread_calls = list(block_calls)
+    del requested_threads[:], block_calls[:]
+    model = factory(2, implementation).set_params(n_threads=3)
+    assert _fitted(model, X, lengths) == expected
+    assert requested_threads == per_iteration * n_iter
+    if usable == 1:
+        assert block_calls == one_thread_calls
+    assert model.n_threads == 3
+    assert model.get_params()["n_threads"] == 3
+    assert set(vars(model)) == set(vars(one))
+
+
+@pytest.mark.parametrize("variant", VARIANTS, ids=VARIANT_IDS)
+def test_one_thread_reads_no_processor_count(monkeypatch, variant):
+    """At ``n_threads=1``, the default, ``fit`` asks nothing of the
+    system."""
+    monkeypatch.setattr(
+        base, "_usable_processors", _not_called("a processor count")
+    )
+    _, factory, X = variant
+    factory(2, "log").fit(X, LENGTHS)
+
+
+def test_fit_reads_the_processors_at_each_e_step(
+    monkeypatch, requested_threads
+):
+    """The count is read again at each E-step and kept nowhere; a block
+    of more sequences than processors gets one thread per processor."""
+    reads = []
+
+    def counting():
+        reads.append(None)
+        return 2
+
+    monkeypatch.setattr(base, "_usable_processors", counting)
+    _, factory, X = _variant("GaussianHMM-diag")
+    expected = _fitted(factory(2, "log"), X)
+    assert isinstance(expected[0], dict)
+    n_iter = expected[0]["monitor_.iter"]
+    assert reads == []
+    del requested_threads[:]
+    model = factory(2, "log").set_params(n_threads=4)
+    assert _fitted(model, X) == expected
+    assert len(reads) == n_iter
+    assert requested_threads == [2] * n_iter
 
 
 # Fits ------------------------------------------------------------------------

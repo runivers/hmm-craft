@@ -30,6 +30,8 @@ Unreleased
   replace its monitor's, not an assigned one: such fits change; unequal spherical ``covars_`` raise.
 - Changed: prediction logs a sequence of probability zero (results unchanged), ``"scaling"``'s error
   says so; MAP ``decode`` logs a ``"scaling"`` fallback once per call, not per sequence.
+- Changed: ``n_threads`` is an upper bound: ``fit`` uses no more threads than the processors the
+  process may use, so a larger count no longer costs memory; same fits in DIFFERENCES.md's check.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples

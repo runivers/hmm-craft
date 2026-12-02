@@ -247,7 +247,8 @@ jobs:
       # libstdc++. setarch -R, as there: older ThreadSanitizer runtimes expect
       # a fixed memory layout and stop at start when mmap addresses are
       # randomised with more bits than they know. Every test of the module
-      # runs, whatever the number of cores: each sets its own thread count.
+      # runs, whatever the number of cores: each sets its own thread count,
+      # and the module gives fit 64 usable processors.
       # The module is named with --pyargs, so the installed package is
       # tested, not the source tree, which holds no built kernel; a name that
       # matches nothing fails the job (pytest exits 4 or 5).

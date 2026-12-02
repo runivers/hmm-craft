@@ -38,7 +38,7 @@ check that finds them.
 | `state_occupancy_` | New attribute after `fit`, for every model: the expected number of samples in each state, from the last E-step. | none (new) |
 | `covars_floor` | New `GaussianHMM` parameter. A positive number floors the covariances after every M-step that updates them: variances (`"spherical"`, `"diag"`) and eigenvalues (`"full"`, `"tied"`) below it are raised to it. It is independent of `min_covar`, which keeps its one effect, the term added to the covariance that starts the fit. | `covars_floor=None` (default): 0.3.3's fit |
 | `kmeans_params` | New parameter of `GaussianHMM`, `GMMHMM` and `VariationalGaussianHMM`: a dict of keyword arguments for every scikit-learn `KMeans` of the start (for `GMMHMM`, the one over all samples and the one over each state's samples), such as `n_init`, `max_iter` or `tol`. `n_init` is 10 unless the dict gives it; `n_clusters` and `random_state` come from the model, and `fit` refuses either key with `ValueError`. The dict is passed on as given and is not modified. | `kmeans_params=None` (default) or `{}`: 0.3.3's start |
-| `n_threads` | New parameter of every model: `fit` computes the forward and backward passes and the expected transition counts of the sequences of a block on that many threads, each sequence on one thread as it is with one; the statistics are added in `lengths` order. Above one thread a block holds at least that many sequences. Prediction uses one thread. | `n_threads=1` (default): no thread is started; 2 and 4 give the fits of 1 in the check below |
+| `n_threads` | New parameter of every model: `fit` computes the forward and backward passes and the expected transition counts of the sequences of a block on that many threads, or on as many as the processors the process may use when Python reports fewer (`os.process_cpu_count()`, else the size of `os.sched_getaffinity(0)`, else `os.cpu_count()`; a limit on CPU time is not seen), each sequence on one thread as it is with one; the statistics are added in `lengths` order. Above one thread a block holds at least as many sequences as the threads it uses. `n_threads` keeps the value given. Prediction uses one thread. | `n_threads=1` (default): no thread is started and no processor count is read; 2 and 4 give the fits of 1 in the check below |
 | `filtered` | New keyword-only parameter of `predict_proba`, every model: with `filtered=True`, row `t` is the probability of each state given the samples of its sequence up to `t` (filtering), from the forward pass alone, where the default conditions on every sample of the sequence (smoothing). Row `t` equals the last row of `predict_proba(X[:t + 1])` up to rounding. With `lengths`, each sequence starts from its first sample. Under `"scaling"` a sequence that underflows falls back as in the underflow row. | `filtered=False` (default): 0.3.3's posteriors |
 
 A model pickled by hmmlearn 0.3.3 loads with `covars_floor=None`,
@@ -70,8 +70,9 @@ nothing else.
   0.3.3's k-means partial sums depend on the order threads finish, and this
   package's start is its one-thread start (the k-means row above), so the two
   are compared at one thread. The comparison leaves `n_threads` at 1; `dump
-  --n-threads N` fits this package's models with `n_threads=N`, a dump
-  compared with the one-thread dump of the same environment, file by file.
+  --n-threads N` fits this package's models with `n_threads=N`, which run no
+  more threads than the processors the process may use, a dump compared with
+  the one-thread dump of the same environment, file by file.
 * **Data.** Generated inside the script by `numpy.random.RandomState(10)`: a
   three-state Markov chain, two sequences of 300 and 200 samples, with Gaussian
   (three features and one), Gaussian mixture, categorical, multinomial and
@@ -523,6 +524,19 @@ environments: numpy 1.26.0, scipy 1.11.2, scikit-learn 1.3.1, threadpoolctl
 3.5.0, and numpy 2.5.4, scipy 1.18.1, scikit-learn 1.9.1, threadpoolctl 3.8.0.
 In each environment, the package's results for every case are byte for byte
 those of the tree before.
+
+At the tree that bounds the threads of `fit` by the processors the process may
+use, the check gives equal apart from E1 to E14 on the data above, with Python
+3.12.3, Linux x86_64, one thread, 574 fits, the 33 underflow cases and the
+utility arrays, in both environments: numpy 1.26.0, scipy 1.11.2, scikit-learn
+1.3.1, threadpoolctl 3.5.0, and numpy 2.5.4, scipy 1.18.1, scikit-learn 1.9.1,
+threadpoolctl 3.8.0. In each environment, the package's results for every case
+are byte for byte those of the tree before; its dumps with `--n-threads 2` and
+`--n-threads 4`, in a process that may use at least four processors, and with
+`--n-threads 4` in a process limited to two (`taskset`), hold the bytes of its
+one-thread dump. `src/hmmcraft/tests/test_kernel_threads.py` gives `fit` one,
+two, three and eight usable processors, and none reported, and compares the
+fits on three threads with the fit on one, as bytes.
 
 This is the whole claim of the check: no result is stated for other data,
 other versions, other thread counts than those named above, or another

@@ -4,6 +4,7 @@ import functools
 import itertools
 import logging
 import numbers
+import os
 import string
 import sys
 from collections import deque
@@ -152,6 +153,24 @@ def _n_threads_value(n_threads):
             f"n_threads must be an integer of at least 1, got {n_threads!r}"
         )
     return int(n_threads)
+
+
+def _usable_processors():
+    """
+    Return the number of processors this process may run on, as Python
+    reports it, or None when it reports none: ``os.process_cpu_count()``
+    where it exists, else the size of the scheduling affinity mask
+    (``os.sched_getaffinity(0)``), else ``os.cpu_count()``.
+    """
+    # Looked up by name, not by version: process_cpu_count is new in
+    # Python 3.13, and sched_getaffinity is missing on some platforms.
+    process_cpu_count = getattr(os, "process_cpu_count", None)
+    if process_cpu_count is not None:
+        return process_cpu_count()
+    sched_getaffinity = getattr(os, "sched_getaffinity", None)
+    if sched_getaffinity is not None:
+        return len(sched_getaffinity(0))
+    return os.cpu_count()
 
 
 # The most rows of the stacked emission matrix of one block of sequences in
@@ -507,20 +526,26 @@ class _AbstractHMM(BaseEstimator):
             to use logarithms for backwards compatability.  However, the
             scaling implementation is generally faster.
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
 
         self.n_components = n_components
@@ -1927,11 +1952,18 @@ class _AbstractHMM(BaseEstimator):
         else:
             n_rows = [len(sub_X) for sub_X in sub_Xs]
             starts = [0, *itertools.accumulate(n_rows)]
-            # Written through vars, as _estep_values; held for the
-            # sequences computed one at a time after a report too.
             # fit has tested it; a direct caller, or a subclass whose
             # _store_checked skips this class's, gets the error here.
             n_threads = _n_threads_value(getattr(self, "n_threads", 1))
+            if n_threads > 1:
+                # A thread beyond the processors computes nothing sooner,
+                # and the block holds its sequences in memory. Read at each
+                # E-step, since the process's affinity can change.
+                usable = _usable_processors()
+                if usable is not None:
+                    n_threads = min(n_threads, usable)
+            # Written through vars, as _estep_values; held for the
+            # sequences computed one at a time after a report too.
             vars(self)["_estep_factors"] = self._compute_estep_factors()
             try:
                 for first, stop in _estep_blocks(
@@ -2072,20 +2104,26 @@ class BaseHMM(_AbstractHMM):
             to use logarithms for backwards compatability.  However, the
             scaling implementation is generally faster.
         n_threads : int, optional
-            Number of threads :meth:`fit` uses in each E-step for the
+            The most threads :meth:`fit` uses in each E-step for the
             forward and backward passes and the expected transition
-            counts. Each sequence is computed on one thread, as it is
-            with one thread, and the results are added in the order of
-            the sequences, so the fitted model is the same at any value.
-            A sequence is never split: one sequence gains nothing.
+            counts. It uses no more than the processors the process may
+            run on, as Python reports them (``os.process_cpu_count()``,
+            else the size of ``os.sched_getaffinity(0)``, else
+            ``os.cpu_count()``), and the value as given when Python
+            reports none. A limit on CPU time, such as a container's CPU
+            quota, is not seen. The parameter keeps the value given.
+            Each sequence is computed on one thread, as it is with one
+            thread, and the results are added in the order of the
+            sequences, so the fitted model is the same at any value. A
+            sequence is never split: one sequence gains nothing.
             Sequences computed at the same time are held in memory
-            together, so memory use grows with ``n_threads`` when the
+            together, so memory use grows with the threads used when the
             sequences are long. It has no effect on a model whose E-step
             runs one sequence at a time, such as a subclass that replaces
             an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread. A value that is not an integer
-            of at least 1 (a boolean is not one) raises ValueError in
-            :meth:`fit`.
+            default, 1, starts no thread and reads no processor count. A
+            value that is not an integer of at least 1 (a boolean is not
+            one) raises ValueError in :meth:`fit`.
         """
         super().__init__(
             n_components=n_components,
