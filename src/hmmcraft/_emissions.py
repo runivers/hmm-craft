@@ -653,7 +653,8 @@ class BaseGMMHMM(BaseHMM):
         stats["post_sum"] = np.zeros(self.n_components)
 
         if "m" in self.params:
-            lambdas, mus = self.means_weight, self.means_prior
+            priors = self._broadcast_priors
+            lambdas, mus = priors["means_weight"], priors["means_prior"]
             stats["m_n"] = lambdas[:, :, None] * mus
         if "c" in self.params:
             stats["c_n"] = np.zeros_like(self.covars_)

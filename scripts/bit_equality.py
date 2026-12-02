@@ -18,9 +18,10 @@ prediction and in a fit with ``implementation="scaling"``. Then come the
 fits on many short sequences, then the added families (priors, a
 left-to-right chain, sequences of one sample at four features, models built
 by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor,
-variational models fitted with one letter left out of ``params``, and the
+variational models fitted with one letter left out of ``params``, the
 models that drew their emission start from ``random_state`` fitted twice or
-sampled without it) and their pickled models. It refuses to run unless the
+sampled without it, and a ``GMMHMM`` fitted as ``tied`` and then as
+``full``) and their pickled models. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -148,6 +149,10 @@ EXCEPTIONS = {
     "E12": (
         "hmm-craft issue 36",
         "fit leaves random_state and n_trials as passed",
+    ),
+    "E13": (
+        "hmm-craft issue 36",
+        "fit leaves the GMMHMM priors as passed",
     ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
@@ -530,6 +535,12 @@ _REFIT_CLASSES = (
     ("MultinomialHMM", "multi"),
     ("PoissonHMM", "pois"),
 )
+# The leftover cases: a GMMHMM with as many mixture components as states on
+# the four-feature data, fitted as "full" (the twin) or as "tied" and then
+# as "full" on the same object ("tied-then-full", compared under E13 with
+# its twin). 0.3.3's tied arrays of the priors then broadcast to the full
+# shapes, so its second fit kept the tied covariance weight.
+_LEFTOVER_N_MIX = 3
 # The letters cases: each variational class with one letter left out of
 # params, the point estimate of that letter then set by no M-step.
 _LETTERS_CLASSES = (
@@ -556,11 +567,14 @@ def _added_case(
     build=None,
     twin=None,
     n_trials=N_TRIALS,
+    n_mix=None,
 ):
     stat_key = _CLASSES[cls][1]
     name = _case_name(cls, data, cov, start, impl, params, tol)
     if prior is not None:
         name += "|prior=" + prior
+    if n_mix is not None:
+        name += f"|n_mix={n_mix}"
     if build is not None:
         name += "|" + build
     case = {
@@ -585,6 +599,8 @@ def _added_case(
         case["twin"] = twin
     if n_trials != N_TRIALS:
         case["n_trials"] = n_trials
+    if n_mix is not None:
+        case["n_mix"] = n_mix
     return case
 
 
@@ -711,6 +727,26 @@ def _added_cases():
                     n_trials=None if cls == "MultinomialHMM" else N_TRIALS,
                 ),
             ]
+    leftover_cases = []
+    for impl in IMPLEMENTATIONS:
+        keywords = {"n_mix": _LEFTOVER_N_MIX}
+        twin = _added_case(
+            "GMMHMM", "wide4", "full", "seeded", impl, "leftover", **keywords
+        )
+        leftover_cases += [
+            twin,
+            _added_case(
+                "GMMHMM",
+                "wide4",
+                "tied",
+                "seeded",
+                impl,
+                "leftover",
+                build="tied-then-full",
+                twin=twin["name"],
+                **keywords,
+            ),
+        ]
     return (
         prior_cases
         + lr_cases
@@ -719,6 +755,7 @@ def _added_cases():
         + monitor_cases
         + letters_cases
         + refit_cases
+        + leftover_cases
     )
 
 
@@ -870,7 +907,7 @@ def _model_keywords(case):
     if case["tol"] == "neginf":
         kw["tol"] = -np.inf
     if name == "GMMHMM":
-        kw["n_mix"] = 2
+        kw["n_mix"] = case.get("n_mix", 2)
     if name == "MultinomialHMM":
         kw["n_trials"] = case.get("n_trials", N_TRIALS)
     if case.get("n_threads", 1) != 1:
@@ -1159,7 +1196,9 @@ def _fit(modules, model, case, X, lengths):
     its total, each row over its own for the matrices), not with code 0.3.3
     ran; the posteriors, the monitor's history and the predictions are
     0.3.3's own. This package's model is fitted as it is: it must set the
-    same estimates itself. The model of a ``refit`` case is fitted twice.
+    same estimates itself. The model of a ``refit`` case is fitted twice;
+    that of a ``tied-then-full`` case is fitted, given
+    ``covariance_type="full"`` and fitted again.
     """
     assign = case.get("family") == "letters" and _is_reference(modules)
     letters = case["params"] or ""
@@ -1169,6 +1208,9 @@ def _fit(modules, model, case, X, lengths):
         )
     model.fit(X, lengths)
     if case.get("build") == "refit":
+        model.fit(X, lengths)
+    elif case.get("build") == "tied-then-full":
+        model.covariance_type = "full"
         model.fit(X, lengths)
     if not assign:
         return
@@ -2414,6 +2456,93 @@ def _rule_e12(case, key):
     return ok
 
 
+# E13: the GMMHMM priors 0.3.3's fit replaced by arrays.
+_E13_PRIORS = (
+    "weights_prior",
+    "means_prior",
+    "means_weight",
+    "covars_prior",
+    "covars_weight",
+)
+
+
+def _e13_stored(covariance_type, nc, nm, nf):
+    """
+    ``{name: (shape, default)}``: the shape hmmlearn 0.3.3's ``fit`` stores
+    each prior with and, for a covariance prior, the number it fills a
+    None one with (None for the others); a transcription of its
+    ``_fix_priors_shape`` and ``_init_covar_priors``. An unknown covariance
+    type has no covariance prior.
+    """
+    stored = {
+        "weights_prior": ((nc, nm), None),
+        "means_prior": ((nc, nm, nf), None),
+        "means_weight": ((nc, nm), None),
+    }
+    covars = {
+        "full": ((nc, nm, nf, nf), 0.0, (nc, nm), -(1.0 + nf + 1.0)),
+        "tied": ((nc, nf, nf), 0.0, (nc,), -(nm + nf + 1.0)),
+        "diag": ((nc, nm, nf), -1.5, (nc, nm, nf), 0.0),
+        "spherical": ((nc, nm), -(nm + 2.0) / 2.0, (nc, nm), 0.0),
+    }.get(covariance_type)
+    if covars is not None:
+        stored["covars_prior"] = covars[0], covars[1]
+        stored["covars_weight"] = covars[2], covars[3]
+    return stored
+
+
+def _rule_e13(case, key):
+    """
+    A ``GMMHMM`` prior that ``fit`` no longer writes, outside the pickled
+    cases: 0.3.3's value has the shape its ``fit`` stores, for the
+    covariance type, ``n_components`` and ``n_mix`` of its parameters and
+    the width of ``X``, and equals, entry for entry and type for type,
+    this package's value broadcast to that shape, a None covariance prior
+    standing for the number 0.3.3 fills it with.
+    """
+    meta = case.meta
+    name = key.removeprefix("params:")
+    if (
+        case.pickled
+        or meta["kind"] != "fit"
+        or meta["cls"] != "GMMHMM"
+        or name == key
+        or name not in _E13_PRIORS
+    ):
+        return False
+    ref_params = case.ref["params"] or {}
+    fork_params = case.fork["params"] or {}
+    nc, nm = ref_params.get("n_components"), ref_params.get("n_mix")
+    if (
+        name not in ref_params
+        or name not in fork_params
+        or not all(type(v) is int for v in (nc, nm))
+    ):
+        return False
+    stored = _e13_stored(
+        ref_params.get("covariance_type"), nc, nm, meta["n_features"]
+    )
+    if name not in stored:
+        return False
+    shape, default = stored[name]
+    value = fork_params[name]
+    if value is None:
+        value = default
+    reference = ref_params[name]
+    try:
+        expected = np.broadcast_to(np.asarray(value), shape).tolist()
+    except ValueError:
+        return False
+    ok = (
+        value is not None
+        and np.shape(reference) == shape
+        and _canonical(expected) == _canonical(reference)
+    )
+    if ok:
+        case.excuse("E13", key)
+    return ok
+
+
 _KEY_RULES = (
     ("E1", _rule_e1),
     ("E2", _rule_e2),
@@ -2421,10 +2550,15 @@ _KEY_RULES = (
     ("E5", _rule_e5),
     ("E10", _rule_e10),
     ("E12", _rule_e12),
+    ("E13", _rule_e13),
 )
 
 # The builds whose fit is compared with its twin's reference, by exception.
-_TWIN_BUILDS = {"set_params-monitor": "E11", "refit": "E12"}
+_TWIN_BUILDS = {
+    "set_params-monitor": "E11",
+    "refit": "E12",
+    "tied-then-full": "E13",
+}
 
 
 def _twin(fork_case, ref_cases, allow):
@@ -2435,13 +2569,14 @@ def _twin(fork_case, ref_cases, allow):
     Under E11 a ``set_params-monitor`` fit is compared with its twin's
     reference, 0.3.3's fit of the same model given ``n_iter`` and ``tol``
     by its constructor; under E12 a ``refit`` fit, the model fitted twice,
-    with 0.3.3's fit of the same model fitted once. A twin absent from the
-    reference dump means no swap. Nothing is excused by the swap; only the
-    reference changes, every exception applying as for any case. A
-    pickled model is compared with its own reference. E11 fires, and E12
-    counts a swap, once per such fit that ends with no difference;
-    ``compare`` prints that count as cases compared with their twin's
-    reference.
+    with 0.3.3's fit of the same model fitted once; under E13 a
+    ``tied-then-full`` fit with 0.3.3's fit of a new ``full`` model. A twin
+    absent from the reference dump means no swap. Nothing is excused by the
+    swap; only the reference changes, every exception applying as for any
+    case. A pickled model is compared with its own reference. E11 fires,
+    and E12 and E13 count a swap, once per such fit that ends with no
+    difference; ``compare`` prints that count as cases compared with their
+    twin's reference.
     """
     meta = fork_case["meta"]
     exception = _TWIN_BUILDS.get(meta.get("build"))

@@ -1,8 +1,10 @@
+import pickle
 import re
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
+from sklearn.base import clone
 
 from ..hmm import GMMHMM
 from .test_gmm_hmm_new import prep_params
@@ -310,12 +312,13 @@ def _fit_bytes(model, X):
     }
 
 
-def test_type_change_after_a_refusal_keeps_the_filled_covars_weight():
+def test_type_change_after_a_refusal_fits_as_a_new_model():
     """
     A ``tied`` model refused on ``X`` of another width, then changed to
-    ``full`` with parameters of that width, fits with the ``covars_weight``
-    the refused call filled in, ``-(n_mix + n_features + 1)`` for four
-    features: as a ``full`` model given that number.
+    ``full`` with parameters of that width, fits as a new ``full`` model
+    with those parameters: its ``covars_weight`` is the ``full`` default
+    for four features, ``-(1 + 4 + 1)``, not the ``tied`` one,
+    ``-(n_mix + 4 + 1)``.
     """
     rs = np.random.RandomState(0)
     model = _started("tied", rs.normal(size=(1, 2, 3)))
@@ -327,23 +330,23 @@ def test_type_change_after_a_refusal_keeps_the_filled_covars_weight():
     model.means_ = means
     model.covars_ = np.tile(np.eye(4), (1, 2, 1, 1))
     model.fit(X4)
-    expected = _started(
-        "full", means, covars_prior=0.0, covars_weight=-7.0
-    ).fit(X4)
+    expected = _started("full", means).fit(X4)
     assert _fit_bytes(model, X4) == _fit_bytes(expected, X4)
+    with_default = _started(
+        "full", means, covars_prior=0.0, covars_weight=-6.0
+    ).fit(X4)
+    assert (
+        _fit_bytes(model, X4)["covars_"]
+        == (_fit_bytes(with_default, X4)["covars_"])
+    )
 
 
-@pytest.mark.parametrize(
-    "covariance_type, covars_weight", [("full", -3.0), ("tied", -4.0)]
-)
-def test_refit_at_another_width_keeps_the_filled_covars_weight(
-    covariance_type, covars_weight
-):
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_refit_at_another_width_fits_as_a_new_model(covariance_type):
     """
     A model refused on one column, given ``n_features`` of its means and
-    fitted on ``X`` of that width, fits with the ``covars_weight`` filled in
-    for one feature: ``-(1 + 1 + 1)`` for ``full``, ``-(n_mix + 1 + 1)``
-    for ``tied``.
+    fitted on ``X`` of that width, fits as a new model: its covariance
+    priors are the defaults for that width, not for the refused one.
     """
     rs = np.random.RandomState(0)
     means = rs.normal(size=(2, 2, 3))
@@ -354,25 +357,22 @@ def test_refit_at_another_width_keeps_the_filled_covars_weight(
         model.fit(X1)
     model.n_features = 3
     model.fit(X3)
-    expected = _started(
-        covariance_type, means, covars_prior=0.0, covars_weight=covars_weight
-    ).fit(X3)
+    expected = _started(covariance_type, means).fit(X3)
     assert _fit_bytes(model, X3) == _fit_bytes(expected, X3)
 
 
 @pytest.mark.parametrize(
-    "covariance_type, n_mix, X_width, priors, error, covars_prior, "
-    "covars_weight",
+    "covariance_type, n_mix, X_width, priors, error",
     [
-        ("full", 2, 4, {}, ValueError, 0.0, -6.0),
-        ("tied", 2, 4, {}, ValueError, 0.0, -7.0),
-        ("diag", 2, 4, {}, ValueError, -1.5, 0.0),
-        ("spherical", 2, 4, {}, ValueError, -2.0, 0.0),
-        ("diag", 2, 3, {"means_prior": np.zeros(5)}, ValueError, -1.5, 0.0),
+        ("full", 2, 4, {}, ValueError),
+        ("tied", 2, 4, {}, ValueError),
+        ("diag", 2, 4, {}, ValueError),
+        ("spherical", 2, 4, {}, ValueError),
+        ("diag", 2, 3, {"means_prior": np.zeros(5)}, ValueError),
         # the start counts the parameters of each known type
-        ("bogus", 2, 3, {}, KeyError, None, None),
+        ("bogus", 2, 3, {}, KeyError),
         # scikit-learn's KMeans refuses n_clusters=0
-        ("diag", 0, 3, {}, ValueError, None, None),
+        ("diag", 0, 3, {}, ValueError),
     ],
     ids=[
         "full-width",
@@ -384,16 +384,14 @@ def test_refit_at_another_width_keeps_the_filled_covars_weight(
         "diag-no-mixture-component",
     ],
 )
-def test_refused_fit_leaves_a_filled_covariance_prior_as_its_number(
-    covariance_type, n_mix, X_width, priors, error, covars_prior, covars_weight
+def test_refused_fit_leaves_the_covariance_priors_as_passed(
+    covariance_type, n_mix, X_width, priors, error
 ):
     """
-    A ``fit`` refused after it filled in a ``None`` ``covars_prior`` or
-    ``covars_weight`` leaves the number it filled in, a float without a
-    shape: refused on the width of ``X``, or by another prior. A
-    ``covariance_type`` that fills nothing leaves both ``None``, and so
-    does ``n_mix=0``, whose priors are broadcast to an empty shape; the
-    caller gets the error of the refusal.
+    A ``fit`` refused, on the width of ``X`` or by another prior, leaves a
+    ``None`` ``covars_prior`` and ``covars_weight`` ``None`` and the other
+    priors as the objects passed, and keeps no priors broadcast for the
+    refused call; the caller gets the error of the refusal.
     """
     rs = np.random.RandomState(0)
     means = rs.normal(size=(2, 2, 3))
@@ -401,18 +399,153 @@ def test_refused_fit_leaves_a_filled_covariance_prior_as_its_number(
     model = _started(valid, means, **priors)
     model.covariance_type = covariance_type
     model.n_mix = n_mix
+    passed = {name: getattr(model, name) for name in PRIORS}
     with pytest.raises(error):
         model.fit(rs.normal(size=(50, X_width)))
-    for name, number in [
-        ("covars_prior", covars_prior),
-        ("covars_weight", covars_weight),
-    ]:
-        value = getattr(model, name)
-        if number is None:
-            assert value is None
-        else:
-            assert type(value) is float
-            assert value == number
+    assert model.covars_prior is None
+    assert model.covars_weight is None
+    for name in PRIORS:
+        assert getattr(model, name) is passed[name]
+    assert "_broadcast_priors" not in vars(model)
+
+
+# The model of the issue's example: two states, two mixture components and
+# the seeded k-means start.
+def _seeded(covariance_type, **keywords):
+    """A model with the default start, seeded."""
+    return GMMHMM(
+        2,
+        2,
+        covariance_type=covariance_type,
+        n_iter=5,
+        random_state=0,
+        **keywords,
+    )
+
+
+def _normal(n_features):
+    """50 rows of standard normal samples, seeded."""
+    return np.random.RandomState(0).normal(size=(50, n_features))
+
+
+@pytest.mark.parametrize("form", ["defaults", "numbers", "arrays"])
+@pytest.mark.parametrize("covariance_type", COVARIANCE_TYPES)
+def test_fit_leaves_the_priors_as_passed(covariance_type, form):
+    """
+    ``fit`` leaves each of the five priors as the object passed, an array
+    with its bytes, and ``get_params()`` returns it: a ``None``
+    ``covars_prior`` or ``covars_weight`` stays ``None``. Given as the
+    defaults, as numbers, and as arrays of the shapes the M-step reads.
+    """
+    if form == "defaults":
+        priors = {}
+    elif form == "numbers":
+        priors = dict(NUMBERS)
+    else:
+        priors = {
+            name: _value(
+                covariance_type, name, FITTED_SHAPES[name][covariance_type]
+            )
+            for name in PRIORS
+        }
+    h, X = _model_and_sample(covariance_type, **priors)
+    before = h.get_params()
+    arrays = {
+        name: before[name].tobytes()
+        for name in PRIORS
+        if isinstance(before[name], np.ndarray)
+    }
+    h.fit(X)
+    after = h.get_params()
+    for name in PRIORS:
+        assert after[name] is before[name], name
+        assert getattr(h, name) is before[name], name
+    for name, data in arrays.items():
+        assert after[name].tobytes() == data, name
+    if form == "defaults":
+        assert h.covars_prior is None
+        assert h.covars_weight is None
+
+
+@pytest.mark.parametrize(
+    "change", [{"n_components": 3}, {"n_mix": 3}], ids=lambda c: next(iter(c))
+)
+@pytest.mark.parametrize("covariance_type", COVARIANCE_TYPES)
+def test_a_clone_with_another_n_components_or_n_mix_fits(
+    covariance_type, change
+):
+    """
+    A clone of a fitted model given another ``n_components`` or ``n_mix``
+    fits, byte for byte, as a new model given them.
+    """
+    X = _normal(3)
+    fitted = _seeded(covariance_type).fit(X)
+    model = clone(fitted)
+    assert isinstance(model, GMMHMM)
+    model.set_params(**change).fit(X)
+    expected = _seeded(covariance_type).set_params(**change).fit(X)
+    assert _fit_bytes(model, X) == _fit_bytes(expected, X)
+
+
+@pytest.mark.parametrize(
+    "first, then, n_features",
+    [
+        ({"covariance_type": "tied"}, {"covariance_type": "full"}, 3),
+        ({"covariance_type": "tied"}, {"n_mix": 3}, 3),
+        ({"covariance_type": "spherical"}, {"covariance_type": "diag"}, 2),
+    ],
+    ids=["tied-then-full", "tied-then-n_mix", "spherical-then-diag"],
+)
+def test_fit_under_another_covariance_type_takes_its_defaults(
+    first, then, n_features
+):
+    """
+    A fitted model whose ``covariance_type`` or ``n_mix`` is changed fits
+    again, byte for byte, as a new model given the changed values: the
+    ``None`` covariance priors take the defaults of the model as it is at
+    that ``fit``, not those of the first.
+    """
+    X = _normal(n_features)
+    covariance_type = first["covariance_type"]
+    model = _seeded(covariance_type).fit(X)
+    model.set_params(**then)
+    model.fit(X)
+    expected = _seeded(covariance_type).set_params(**then).fit(X)
+    assert _fit_bytes(model, X) == _fit_bytes(expected, X)
+
+
+# The arrays an earlier version's fit stored in the five priors of
+# _seeded("full") on three features: the defaults broadcast to the shapes
+# the M-step reads.
+STORED_PRIORS = {
+    "weights_prior": np.ones((2, 2)),
+    "means_prior": np.zeros((2, 2, 3)),
+    "means_weight": np.zeros((2, 2)),
+    "covars_prior": np.zeros((2, 2, 3, 3)),
+    "covars_weight": np.full((2, 2), -(1.0 + 3 + 1.0)),
+}
+
+
+def test_a_state_holding_broadcast_priors_loads_and_refits_as_before():
+    """
+    A fitted model pickled by an earlier version holds its priors as the
+    arrays its ``fit`` stored. It loads with no attribute added, predicts
+    as the model it was pickled from, and fits as a new model given those
+    arrays, which fits as one given the defaults.
+    """
+    X = _normal(3)
+    fitted = _seeded("full").fit(X)
+    state = pickle.loads(pickle.dumps(fitted)).__getstate__()
+    state.pop("_broadcast_priors", None)
+    state.update({name: value.copy() for name, value in STORED_PRIORS.items()})
+    loaded = GMMHMM.__new__(GMMHMM)
+    loaded.__setstate__(dict(state))
+    assert vars(loaded).keys() == state.keys()
+    assert _prediction_bytes(loaded, X) == _prediction_bytes(fitted, X)
+    loaded.fit(X)
+    expected = _seeded("full", **STORED_PRIORS).fit(X)
+    assert _fit_bytes(loaded, X) == _fit_bytes(expected, X)
+    assert _fit_state(loaded, X) == _fit_state(fitted, X)
 
 
 # the row of the reported example, (n_features,), and a value per state

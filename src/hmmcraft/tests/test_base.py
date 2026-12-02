@@ -1326,10 +1326,10 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
     """
     A ``fit`` refused on ``X`` of another width leaves ``n_features`` as it
     was before the call, absent or ``None`` (a ``GaussianHMM`` keeps the
-    width of its ``means_``), and the priors of a ``GMMHMM`` as they were,
-    a covariance prior filled in from ``None`` as its number. A ``fit`` on
-    ``X`` of the model's width then equals a new model's fit, byte for
-    byte.
+    width of its ``means_``), and the priors of a ``GMMHMM`` as the objects
+    passed, the covariance priors ``None``. A ``fit`` on ``X`` of the
+    model's width then equals a new model's fit, byte for byte, and leaves
+    the priors as passed.
     """
     model, wrong, right = _refused_then_fitted(name)
     if before is None:
@@ -1343,21 +1343,18 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
         assert model.n_features is None
     else:
         assert "n_features" not in vars(model)
+    for p in priors:
+        assert getattr(model, p) is priors[p]
     if name == "GMMHMM":
-        for p in ["weights_prior", "means_prior", "means_weight"]:
-            assert getattr(model, p) is priors[p]
-        # the defaults of a "diag" model
-        assert type(model.covars_prior) is float
-        assert model.covars_prior == -1.5
-        assert type(model.covars_weight) is float
-        assert model.covars_weight == 0.0
+        assert model.covars_prior is None
+        assert model.covars_weight is None
     model.fit(right)
     fresh, _, fresh_right = _refused_then_fitted(name)
     fresh.fit(fresh_right)
     assert _fit_state(model) == _fit_state(fresh)
     assert model.n_features == fresh.n_features
     for p in priors:
-        assert _as_bytes(getattr(model, p)) == _as_bytes(getattr(fresh, p))
+        assert getattr(model, p) is priors[p]
 
 
 # The models that draw their emission start from random_state themselves.
@@ -1382,18 +1379,14 @@ def _fit_and_score(model, X):
     return _fit_state(model), _as_bytes(model.score(X))
 
 
-@pytest.mark.parametrize(
-    "case",
-    [case for case in MODEL_CASES if case[0] != "GMMHMM"],
-    ids=[name for name in MODEL_IDS if name != "GMMHMM"],
-)
+@pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
 def test_fit_leaves_every_constructor_parameter_as_passed(case):
     """
     ``get_params()`` after ``fit`` holds, for every parameter, the object
-    passed, with its bytes: ``random_state`` stays the seed and a
-    ``MultinomialHMM`` built without ``n_trials`` keeps ``None``. The
-    categorical models are given ``n_features``, which ``fit`` sets when it
-    is not.
+    passed, with its bytes: ``random_state`` stays the seed, a
+    ``MultinomialHMM`` built without ``n_trials`` keeps ``None`` and the
+    ``GMMHMM`` priors keep their numbers and ``None``. The categorical
+    models are given ``n_features``, which ``fit`` sets when it is not.
     """
     name, factory, X = case
     model = factory(2).set_params(**_GIVEN_PARAMETERS.get(name, {}))
@@ -2956,7 +2949,8 @@ def test_e_step_values_are_removed_after_a_fit_and_when_a_hook_raises(case):
     """
     The E-step's private list does not outlive ``fit``, also when a hook
     raises; every name ``fit`` adds to the instance ends in an underscore,
-    but ``n_features``, which the start sets.
+    but ``n_features``, which the start sets, and for a ``GMMHMM``
+    ``_broadcast_priors``, the priors as its M-step reads them.
     """
     _, model, X, error = case
     before = set(vars(model))
@@ -2970,7 +2964,10 @@ def test_e_step_values_are_removed_after_a_fit_and_when_a_hook_raises(case):
     added = {
         name for name in set(vars(model)) - before if not name.endswith("_")
     }
-    assert added <= {"n_features"}
+    allowed = {"n_features"}
+    if isinstance(model, hmm.GMMHMM):
+        allowed.add("_broadcast_priors")
+    assert added <= allowed
 
 
 # A value the last M-step left NaN or infinite --------------------------------

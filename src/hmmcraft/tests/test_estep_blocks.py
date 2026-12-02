@@ -1044,7 +1044,7 @@ def _fixed_full_or_tied(covariance_type, implementation):
 
 def _fixed_mixture(covariance_type, implementation):
     """A two-state GMMHMM of two components with fixed parameters and the
-    priors as ``fit`` stores them, checked."""
+    priors as ``fit`` holds them for the M-step, checked."""
     model = hmm.GMMHMM(
         2,
         n_mix=2,
@@ -1063,8 +1063,7 @@ def _fixed_mixture(covariance_type, implementation):
         model.covars_ = np.stack([covars, covars[::-1]])
     else:
         model.covars_ = covars
-    model._init_covar_priors()
-    model._fix_priors_shape()
+    model._broadcast_priors = model._priors_for(2)
     model._check()
     return model
 

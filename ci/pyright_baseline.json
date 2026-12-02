@@ -1,7 +1,7 @@
 {
   "src/hmmcraft/_emissions.py": {
     "reportArgumentType": 39,
-    "reportAttributeAccessIssue": 61,
+    "reportAttributeAccessIssue": 60,
     "reportOptionalSubscript": 3
   },
   "src/hmmcraft/base.py": {
@@ -11,19 +11,17 @@
     "reportIndexIssue": 2
   },
   "src/hmmcraft/hmm.py": {
-    "reportArgumentType": 5,
-    "reportAttributeAccessIssue": 9,
-    "reportCallIssue": 2,
-    "reportIndexIssue": 5,
-    "reportOperatorIssue": 8,
-    "reportOptionalOperand": 2
+    "reportArgumentType": 3,
+    "reportAttributeAccessIssue": 8,
+    "reportIndexIssue": 3,
+    "reportOperatorIssue": 5
   },
   "src/hmmcraft/stats.py": {
     "reportAttributeAccessIssue": 1
   },
   "src/hmmcraft/tests/test_base.py": {
     "reportArgumentType": 9,
-    "reportAttributeAccessIssue": 58,
+    "reportAttributeAccessIssue": 54,
     "reportCallIssue": 5
   },
   "src/hmmcraft/tests/test_categorical_hmm.py": {

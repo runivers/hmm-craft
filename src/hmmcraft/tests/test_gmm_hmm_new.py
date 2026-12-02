@@ -86,12 +86,9 @@ class _MStepAsWritten(GMMHMM):
         super(GMMHMM, self)._do_mstep(stats)
         nf = self.n_features
         nm = self.n_mix
-        # The priors as fit stores them: arrays of the shapes of
-        # _prior_shapes.
-        prior = {
-            name: np.asarray(getattr(self, name))
-            for name, _ in self._prior_shapes(nf)
-        }
+        # The priors as fit holds them for the M-step: arrays of the
+        # shapes of _prior_shapes.
+        prior = self._broadcast_priors
         lambdas, mus = prior["means_weight"], prior["means_prior"]
 
         if "w" in self.params:
