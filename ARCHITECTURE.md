@@ -74,13 +74,23 @@ Once the start and `_check_X` have passed, `fit` gives the monitor the
 constructor built (`_own_monitor`) the model's `n_iter`, `tol` and `verbose`;
 a monitor assigned to `monitor_` is used as it is.
 
+Then, before the first iteration, `fit` calls `_set_missing_estimates` in
+numpy's error state `all="ignore"`. The variational models set there the
+point estimates a prediction reads that are not set and that no M-step of the
+call will set, those whose letter is not in `params` and, when no iteration
+runs, all of them: `startprob_`, `transmat_`, `emissionprob_` and the stored
+covariances, by the functions their M-steps call (`_over_total`,
+`_over_row_totals`, `_scale_over_dof`). The other models set nothing there:
+`_init` starts each of their parameters.
+
 ```mermaid
 flowchart TD
     A["fit(X, lengths)"] --> B["_init: starting parameters<br/>(named in init_params, or not yet set)"]
     B --> C["_check: shapes and values"]
     C --> S["_store_checked: what the checked parameters imply"]
     S --> X["_check_X: X against the model"]
-    X --> D["_do_estep"]
+    X --> M["_set_missing_estimates: estimates<br/>no M-step of this fit sets"]
+    M --> D["_do_estep"]
     D --> E["_compute_lower_bound"]
     E --> F["_do_mstep: new parameters<br/>(those named in params)"]
     F --> R["_non_finite_mstep_value: the first<br/>value not finite, or None"]
@@ -253,6 +263,7 @@ A model class supplies these hooks; the loop never changes per class:
 | `_check_for_prediction` | called by `score`/`score_samples`, `decode` and `sample` after `_check`, never by `fit`: the variational models test there the values only a prediction reads, `startprob_`, `transmat_` and `emissionprob_` finite and non-negative, `covars_` without NaN; the base class tests nothing |
 | `_check_X` | checks `X` against the model after `_check`, reading only: its number of columns, or for the categorical models that each symbol is a whole number from 0 to `n_features - 1` and that `X` is not boolean; then, for the multinomial and Poisson models, that each count is a non-negative whole number. The base class checks nothing, so a model that brings its own likelihood takes `X` as it is |
 | `_compute_likelihood` / `_compute_log_likelihood` | at least one implemented; the base class derives a missing one from the other |
+| `_set_missing_estimates` | called by `fit` once, before the first iteration, in numpy's error state `all="ignore"`: sets each point estimate a prediction reads that is not set and that no M-step of the call will set (its letter not in `params`, or no iteration). The variational models set `startprob_`, `transmat_`, `emissionprob_` and `_covars_` there from the posteriors, by their M-step's expressions; the base class sets nothing |
 | `_initialize_sufficient_statistics` | the empty dictionary of statistics |
 | `_accumulate_sufficient_statistics` | adds one sequence's statistics |
 | `_do_mstep` | sets the parameters named in `params` from the statistics |

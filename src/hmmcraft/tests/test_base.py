@@ -3254,14 +3254,6 @@ def test_a_fit_infinite_at_its_end_raises_naming_its_last_iteration(
     assert np.isinf(np.asarray(model.covars_)).any()
 
 
-def test_fit_without_iterations_reads_nothing():
-    """``n_iter=0`` runs no M-step: ``fit`` returns, also on a variational
-    model that has no ``startprob_`` yet."""
-    model = vhmm.VariationalCategoricalHMM(2, n_iter=0, random_state=0)
-    model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
-    assert not hasattr(model, "startprob_")
-
-
 def test_a_value_params_leaves_out_is_not_read():
     """
     A NaN ``startprob_`` assigned before a fit that does not update it
@@ -3296,6 +3288,272 @@ def test_a_value_the_m_step_never_assigns_is_skipped():
     model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
     assert not hasattr(model, "startprob_")
     assert len(model.monitor_.history) == 2
+
+
+# The point estimates of a variational model that no M-step sets --------------
+
+VI_SYMBOLS = np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T
+# point estimate -> its letter in ``params``
+_VI_LETTERS = {"startprob_": "s", "transmat_": "t", "emissionprob_": "e"}
+
+
+def _vi_model(kind, params, n_iter, **kwargs):
+    """
+    ``(model, X)``: a ``VariationalCategoricalHMM`` on ``VI_SYMBOLS`` when
+    *kind* is ``"categorical"``, else a ``VariationalGaussianHMM`` of that
+    covariance type on 100 normal samples of two features; two states.
+    """
+    if kind == "categorical":
+        model = vhmm.VariationalCategoricalHMM(
+            2, n_iter=n_iter, random_state=0, params=params, **kwargs
+        )
+        return model, VI_SYMBOLS
+    model = vhmm.VariationalGaussianHMM(
+        2, kind, n_iter=n_iter, random_state=0, params=params, **kwargs
+    )
+    return model, np.random.RandomState(10).normal(size=(100, 2))
+
+
+def _every_letter(kind):
+    return "ste" if kind == "categorical" else "stmc"
+
+
+def _estimates_by_hand(model):
+    """
+    The point estimates of the variational *model* computed from its
+    posteriors as its M-step computes them: the start posterior over its
+    total, each row of a matrix over its own.
+    """
+    start = np.asarray(model.startprob_posterior_)
+    trans = np.asarray(model.transmat_posterior_)
+    estimates = {
+        "startprob_": start / start.sum(),
+        "transmat_": trans / trans.sum(axis=1)[:, None],
+    }
+    if isinstance(model, vhmm.VariationalCategoricalHMM):
+        emission = np.asarray(model.emissionprob_posterior_)
+        estimates["emissionprob_"] = emission / emission.sum(axis=1)[:, None]
+    return estimates
+
+
+def _missing_estimates(model, params, n_iter):
+    """The names of the estimates of *model* no M-step of the fit sets."""
+    names = ["startprob_", "transmat_"]
+    if isinstance(model, vhmm.VariationalCategoricalHMM):
+        names.append("emissionprob_")
+    return {
+        name for name in names if n_iter < 1 or _VI_LETTERS[name] not in params
+    }
+
+
+def _without_missing_estimates(model):
+    """
+    Make ``model`` fit as a loop with no step before it: its
+    ``_set_missing_estimates`` sets nothing.
+    """
+    cls = type(model)
+
+    class WithoutMissingEstimates(cls):
+        def _set_missing_estimates(self, mstep_runs):
+            """Set nothing."""
+
+    model.__class__ = WithoutMissingEstimates
+    return model
+
+
+def _recording_missing_estimates(model):
+    """
+    Make ``model`` record the attributes its ``_set_missing_estimates``
+    adds; return the list they are appended to.
+    """
+    cls = type(model)
+    added = []
+
+    class RecordingMissingEstimates(cls):
+        def _set_missing_estimates(self, mstep_runs):
+            before = set(vars(self))
+            super()._set_missing_estimates(mstep_runs)
+            added.extend(sorted(set(vars(self)) - before))
+
+    model.__class__ = RecordingMissingEstimates
+    return added
+
+
+VI_KINDS = ["categorical", "spherical", "diag", "full", "tied"]
+VI_LETTER_CASES = [
+    (kind, params, n_iter)
+    for kind in VI_KINDS
+    for params in (
+        ("te", "se", "st") if kind == "categorical" else ("tmc", "smc")
+    )
+    for n_iter in (1, 5)
+] + [(kind, _every_letter(kind), 0) for kind in VI_KINDS]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "n_iter"),
+    VI_LETTER_CASES,
+    ids=["-".join(map(str, case)) for case in VI_LETTER_CASES],
+)
+def test_a_variational_fit_sets_the_estimates_no_m_step_sets(
+    kind, params, n_iter
+):
+    """
+    ``fit`` of a variational model sets each point estimate a prediction
+    reads whose letter is not in ``params``, and each one when ``n_iter`` is
+    0: the posterior the fit starts with over its total, each row over its
+    own for ``transmat_`` and ``emissionprob_``, as the M-step computes it.
+    The model then predicts, scores and samples. After ``n_iter=0`` the
+    monitor has run no iteration and ``state_occupancy_`` is not set.
+    """
+    model, X = _vi_model(kind, params, n_iter)
+    assert model.fit(X) is model
+    expected = _estimates_by_hand(model)
+    missing = _missing_estimates(model, params, n_iter)
+    assert missing
+    for name in missing:
+        value = getattr(model, name)
+        assert (value.dtype, value.shape, value.tobytes()) == (
+            expected[name].dtype,
+            expected[name].shape,
+            expected[name].tobytes(),
+        ), name
+    assert model.predict(X).shape == (len(X),)
+    assert np.isfinite(model.score(X))
+    assert np.isfinite(model.predict_proba(X)).all()
+    sample, states = model.sample(5, random_state=0)
+    assert np.isfinite(sample).all()
+    assert states.shape == (5,)
+    if n_iter == 0:
+        assert model.monitor_.iter == 0
+        assert not model.monitor_.history
+        assert model.monitor_.converged
+        assert not hasattr(model, "state_occupancy_")
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+@pytest.mark.parametrize("kind", ["categorical", "diag", "full"])
+def test_a_fit_with_every_letter_is_the_fit_without_that_step(
+    kind, state, caplog
+):
+    """
+    A variational fit with every letter in ``params`` and iterations to run
+    sets no estimate before the loop and returns what the loop with no such
+    step returns: the error, the fitted arrays and the history as bytes, the
+    warnings and the log records, under the suite's error state
+    (``all="warn"``), ``all="raise"`` and ``all="ignore"``.
+    """
+    model, X = _vi_model(kind, _every_letter(kind), 5)
+    added = _recording_missing_estimates(model)
+    got = _fit_outcome(model, X, None, state, caplog)
+    plain = _without_missing_estimates(
+        _vi_model(kind, _every_letter(kind), 5)[0]
+    )
+    expected = _fit_outcome(plain, X, None, state, caplog)
+    assert added == []
+    assert got == expected
+
+
+VI_RETURNING_CASES = [
+    ("categorical", "te", 5),
+    ("categorical", "st", 5),
+    ("full", "tmc", 5),
+    ("diag", "tmc", 5),
+    ("categorical", "ste", 0),
+    ("full", "stmc", 0),
+]
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+@pytest.mark.parametrize(
+    ("kind", "params", "n_iter"),
+    VI_RETURNING_CASES,
+    ids=["-".join(map(str, case)) for case in VI_RETURNING_CASES],
+)
+def test_a_fit_with_a_letter_left_out_keeps_its_other_arrays(
+    kind, params, n_iter, state, caplog
+):
+    """
+    A variational fit with a letter left out of ``params``, or with no
+    iteration, adds the estimates no M-step sets and changes nothing else:
+    every other fitted array and the history as bytes, the error, the
+    warnings and the log records are those of the loop with no step before
+    it, under the suite's error state (``all="warn"``), ``all="raise"`` and
+    ``all="ignore"``.
+    """
+    model, X = _vi_model(kind, params, n_iter)
+    got = _fit_outcome(model, X, None, state, caplog)
+    plain = _without_missing_estimates(_vi_model(kind, params, n_iter)[0])
+    expected = _fit_outcome(plain, X, None, state, caplog)
+    added = set(got[1]) - set(expected[1])
+    missing = _missing_estimates(model, params, n_iter)
+    if got[0] is None:
+        assert added == missing
+    else:
+        assert added <= missing
+    arrays = {k: v for k, v in got[1].items() if k not in added}
+    assert (got[0], arrays, *got[2:]) == expected
+
+
+VI_REFIT_CASES = [
+    ("categorical", "te", 5),
+    ("categorical", "se", 5),
+    ("categorical", "st", 5),
+    ("categorical", "ste", 0),
+    ("full", "tmc", 5),
+    ("full", "smc", 5),
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "n_iter"),
+    VI_REFIT_CASES,
+    ids=["-".join(map(str, case)) for case in VI_REFIT_CASES],
+)
+def test_a_refit_keeps_an_estimate_it_does_not_update(kind, params, n_iter):
+    """
+    A variational model fitted with every letter, then fitted again with a
+    letter left out of ``params`` or with no iteration, keeps the first
+    fit's value of each estimate the second fit does not update, though the
+    second fit drew its posterior again.
+    """
+    model, X = _vi_model(kind, _every_letter(kind), 5)
+    model.fit(X)
+    before = {
+        name: getattr(model, name).copy() for name in _estimates_by_hand(model)
+    }
+    model.set_params(params=params, n_iter=n_iter)
+    model.fit(X)
+    from_posteriors = _estimates_by_hand(model)
+    kept = _missing_estimates(model, params, n_iter)
+    assert kept
+    for name in kept:
+        value = getattr(model, name)
+        assert value.tobytes() == before[name].tobytes(), name
+        assert value.tobytes() != from_posteriors[name].tobytes(), name
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+def test_a_kept_posterior_with_a_zero_total_reports_nothing_in_fit(state):
+    """
+    A start posterior whose total is zero, kept by a fit with no iteration,
+    gives a NaN ``startprob_`` and no warning in ``fit``, under the suite's
+    error state (``all="warn"``), ``all="raise"`` and ``all="ignore"``; a
+    prediction refuses it, naming ``startprob_``.
+    """
+    model, X = _vi_model("categorical", "te", 0, init_params="te")
+    model.startprob_prior_ = np.full(2, 0.5)
+    model.startprob_posterior_ = np.zeros(2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with np.errstate(**state):
+            assert model.fit(X) is model
+    assert not caught
+    assert np.isnan(np.asarray(model.startprob_)).all()
+    with pytest.raises(
+        ValueError, match=r"^startprob_ must contain only finite values$"
+    ):
+        model.predict(X)
 
 
 def test_a_state_no_transition_leaves_logs_and_returns(caplog):

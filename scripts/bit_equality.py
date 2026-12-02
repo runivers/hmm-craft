@@ -17,8 +17,9 @@ cases: models whose scaled forward pass underflows on one sample, in a
 prediction and in a fit with ``implementation="scaling"``. Then come the
 fits on many short sequences, then the added families (priors, a
 left-to-right chain, sequences of one sample at four features, models built
-by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor)
-and their pickled models. It refuses to run unless the
+by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor,
+variational models fitted with one letter left out of ``params``) and their
+pickled models. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -515,6 +516,12 @@ _SET_PARAMS_MONITOR_TWINS = (
     ("VariationalGaussianHMM", "full", "log"),
     ("VariationalCategoricalHMM", None, "log"),
 )
+# The letters cases: each variational class with one letter left out of
+# params, the point estimate of that letter then set by no M-step.
+_LETTERS_CLASSES = (
+    ("VariationalCategoricalHMM", "cat", ("te", "se", "st")),
+    ("VariationalGaussianHMM", "gauss3", ("tmc", "smc")),
+)
 
 
 def _covariances(cls):
@@ -654,8 +661,20 @@ def _added_cases():
         if (c["cls"] == "GaussianHMM" and c["family"] == "wide")
         or (c["cls"], c["cov"], c["impl"]) in _SET_PARAMS_MONITOR_TWINS
     ]
+    letters_cases = [
+        _added_case(cls, data, cov, "seeded", impl, "letters", params=params)
+        for cls, data, variants in _LETTERS_CLASSES
+        for cov in _covariances(cls)
+        for impl in IMPLEMENTATIONS
+        for params in variants
+    ]
     return (
-        prior_cases + lr_cases + wide_cases + set_params_cases + monitor_cases
+        prior_cases
+        + lr_cases
+        + wide_cases
+        + set_params_cases
+        + monitor_cases
+        + letters_cases
     )
 
 
@@ -1081,6 +1100,43 @@ def _recording_class(cls, stat_key):
     return Recorder
 
 
+def _is_reference(modules):
+    return modules["vhmm"].__name__.split(".")[0] == "hmmlearn"
+
+
+def _fit(modules, model, case, X, lengths):
+    """
+    Fit ``model``. hmmlearn's model of a ``letters`` case is given, by
+    assignment, the point estimates its ``fit`` does not set: a uniform
+    ``transmat_`` before the fit where ``"t"`` is left out (0.3.3's loop reads
+    its row sums after each M-step), and after the fit each estimate whose
+    letter is left out, from its posterior. Those estimates are compared
+    with this script's transcription of 0.3.3's M-step (the posterior over
+    its total, each row over its own for the matrices), not with code 0.3.3
+    ran; the posteriors, the monitor's history and the predictions are
+    0.3.3's own. This package's model is fitted as it is: it must set the
+    same estimates itself.
+    """
+    assign = case.get("family") == "letters" and _is_reference(modules)
+    letters = case["params"] or ""
+    if assign and "t" not in letters:
+        model.transmat_ = np.full(
+            (N_COMPONENTS, N_COMPONENTS), 1 / N_COMPONENTS
+        )
+    model.fit(X, lengths)
+    if not assign:
+        return
+    if "s" not in letters:
+        start = model.startprob_posterior_
+        model.startprob_ = start / start.sum()
+    if "t" not in letters:
+        trans = model.transmat_posterior_
+        model.transmat_ = trans / trans.sum(axis=1)[:, None]
+    if "e" not in letters and hasattr(model, "emissionprob_posterior_"):
+        emission = model.emissionprob_posterior_
+        model.emissionprob_ = emission / emission.sum(axis=1)[:, None]
+
+
 def _fit_recorded(modules, case, data, plain_arrays):
     """Refit with the recording subclass; check it changed nothing."""
     recorder_cls = _recording_class(
@@ -1090,7 +1146,7 @@ def _fit_recorded(modules, case, data, plain_arrays):
     np.random.seed(GLOBAL_SEED)
     model = build_model(modules, case, data)
     model.__class__ = recorder_cls
-    model.fit(data["X"], data["lengths"])
+    _fit(modules, model, case, data["X"], data["lengths"])
     arrays = _model_arrays(model)
     for key in sorted(set(arrays) | set(plain_arrays)):
         if (
@@ -1114,7 +1170,7 @@ def _dump_fit(modules, case, data, pickle_dir):
     model = build_model(modules, case, data)
     params = None
     try:
-        model.fit(X, lengths)
+        _fit(modules, model, case, X, lengths)
     except Exception as exc:  # noqa: BLE001
         errors["fit"] = _error(exc)
     arrays.update(_model_arrays(model))
@@ -2127,6 +2183,9 @@ def _rule_e3(case, key):
     if (
         key != "decode_map_logprob"
         or "predict_proba" not in case.ref["arrays"]
+        # A decode that one package did not record stays a difference.
+        or key not in case.ref["arrays"]
+        or key not in case.fork["arrays"]
     ):
         return False
     posteriors = case.ref["arrays"]["predict_proba"]

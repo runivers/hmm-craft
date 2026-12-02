@@ -29,6 +29,7 @@ check that finds them.
 | `MultinomialHMM` rows off 1 with newer scipy | scipy 1.18.1's `multinomial` refuses a float64 `p` whose sum is further from 1 than 10 times float64's epsilon (about 2.2e-15): its log-probability is NaN and its sampler raises `ValueError`. scipy 1.11.2 had no such test; it replaced the last entry of `p` by 1 minus the others, unless that came within 1e-15 of 0. The model's check accepts an `emissionprob_` row whose sum is within about 1e-5 of 1, so a row such as `[1/3 + 1e-9, 1/3, 1/3]` scores, decodes and samples with scipy 1.11.2, while 0.3.3 with scipy 1.18.1 gives that state NaN log-probabilities, decodes differently and raises in `sample`. In this package a float64 `emissionprob_` row of finite entries, none negative, whose sum is further from 1 than scipy 1.18.1 allows reaches scipy with its last entry set to 1 minus the others, when that is above 1e-15: the entry scipy 1.11.2 computes itself. With scipy 1.18.1 such a model scores, decodes, fits and samples as with scipy 1.11.2. With scipy 1.11.2 nothing changes: scipy computes the same entry from the same other entries. Every other row reaches scipy with the same bytes as before, and `emissionprob_` keeps the values it was given. These stay as before with scipy 1.18.1, NaN or an error: float16 and float32 rows whose sum is further from 1 than scipy's tolerance for them (about 1.2e-6) and within about 1e-5; long double rows whose sum in float64 is not exactly 1; a float64 array in non-native byte order or of an `ndarray` subclass; an `object` array; a row with a NaN, an infinite or a negative entry; a row whose other entries leave 1e-15 or less for the last. | none |
 | `GMMHMM` `aic` and `bic` | The weights of each state sum to 1, so a `GMMHMM` has `n_components * (n_mix - 1)` free weights, and `aic` and `bic` count that many. 0.3.3 counted `n_mix - 1`, the free weights of one state. With more than one state and more than one component, `aic` is higher than 0.3.3's by `2 * (n_components - 1) * (n_mix - 1)` and `bic` by `(n_components - 1) * (n_mix - 1) * log(n_samples)`; no fit, score, decode or sample changes. The warning `fit` logs when `X` holds fewer values than the free scalars it fits counts the same weights when `"w"` is in `params`, the default: it now appears for an `X` of up to `(n_components - 1) * (n_mix - 1)` more values. | none |
 | `n_iter`, `tol` and `verbose` after construction | `fit` gives the convergence monitor the constructor built the `n_iter`, `tol` and `verbose` the model holds when its iterations start, so values set with `set_params` or by assignment, as scikit-learn's `clone` followed by `set_params` does in a parameter search, are used: a larger `n_iter` runs more iterations, `tol` decides when the fit stops, `verbose` prints the iterations. 0.3.3's monitor kept the constructor's values: a fit stopped at the constructor's `n_iter` (or at a smaller one set later), on the constructor's `tol`, and printed as the constructor's `verbose` said; such fits change. After a fit stopped by a smaller `n_iter` set later, the fitted values are 0.3.3's, `monitor_.n_iter` is that value and `monitor_.converged` is true, where 0.3.3 kept the constructor's `n_iter` and gave false, and the warning for a `transmat_` row of zeros is not logged after the last iteration, as with that `n_iter` given to the constructor. A model given these values only through its constructor fits as before. A monitor assigned to `monitor_` is used as it is, whatever these parameters say, as before. A value set directly on the monitor the constructor built, such as `monitor_.n_iter`, is replaced by the model's at the next fit, where 0.3.3 used it; to keep values of its own, a caller assigns a new monitor to `monitor_`. A model unpickled from an earlier version keeps the monitor it was pickled with: `set_params` of these three does not reach it, and its refits are as before; a `clone()` of it does. A refused `fit` leaves the monitor as it was. | none |
+| Variational point estimates | `fit` of a variational model sets the point estimates a prediction reads that are not set and that no M-step of the call will set: `startprob_`, `transmat_`, for `VariationalCategoricalHMM` `emissionprob_`, and for `VariationalGaussianHMM` the covariances `covars_` returns. That is each one whose letter (`"s"`, `"t"`, `"e"`, `"c"`) is not in `params`, and all of them when `n_iter` is less than 1. They come from the posteriors the fit starts with, by the expressions of the M-step: the posterior over its total, each row over its own for `transmat_` and `emissionprob_`, and `scale_posterior_` over `dof_posterior_`. 0.3.3 set them in the M-step alone, each under its letter. Without `"s"`, every prediction raised `NotFittedError`; without `"t"`, `fit` raised `AttributeError` in its first iteration, or every prediction did after a fit of one iteration; a `VariationalCategoricalHMM` without `"e"` raised `AttributeError` in every prediction; after `n_iter=0` every prediction raised `NotFittedError`, where a `GaussianHMM` predicts from its start; and a `VariationalGaussianHMM` whose covariance priors and posteriors were assigned (`"c"` not in `init_params`) and whose `covars_` was not, fitted without `"c"`, raised `AttributeError` in every prediction. An estimate that is already set, by an earlier `fit` or by assignment, is kept: a model fitted with every letter and fitted again with one left out predicts with the earlier value of that estimate, as in 0.3.3, also when the second fit drew its posterior again. Nothing else is written: a fit that returned keeps its posteriors, `monitor_.history` and every other array, and a fit with every letter in `params` and at least one iteration computes nothing more. After `n_iter=0`, `monitor_.iter` is 0, `monitor_.history` is empty and `state_occupancy_` is not set, as for the other models. The estimates are computed with no floating-point report: a kept posterior whose total is zero gives NaN, which every prediction refuses, naming the attribute. The covariance update of a model that keeps its means (`"c"` without `"m"`) is 0.3.3's. | none |
 | `state_occupancy_` | New attribute after `fit`, for every model: the expected number of samples in each state, from the last E-step. | none (new) |
 | `covars_floor` | New `GaussianHMM` parameter. A positive number floors the covariances after every M-step that updates them: variances (`"spherical"`, `"diag"`) and eigenvalues (`"full"`, `"tied"`) below it are raised to it. It is independent of `min_covar`, which keeps its one effect, the term added to the covariance that starts the fit. | `covars_floor=None` (default): 0.3.3's fit |
 | `kmeans_params` | New parameter of `GaussianHMM`, `GMMHMM` and `VariationalGaussianHMM`: a dict of keyword arguments for every scikit-learn `KMeans` of the start (for `GMMHMM`, the one over all samples and the one over each state's samples), such as `n_init`, `max_iter` or `tol`. `n_init` is 10 unless the dict gives it; `n_clusters` and `random_state` come from the model, and `fit` refuses either key with `ValueError`. The dict is passed on as given and is not modified. | `kmeans_params=None` (default) or `{}`: 0.3.3's start |
@@ -117,12 +118,23 @@ nothing else.
   `init_params="mc"`; fit `GaussianHMM` and `GMMHMM` `full`
   and `tied` on the four-feature family as on the short sequences; build
   the prior cases and the variational models with `set_params` after
-  construction, `n_iter`, `tol` and `verbose` given to the constructor; and
+  construction, `n_iter`, `tol` and `verbose` given to the constructor;
   build the eight four-feature `GaussianHMM` fits and one
   `VariationalGaussianHMM` and one `VariationalCategoricalHMM` model of the
   `set_params` cases again, with `n_iter=1` (and `tol=inf` where the case
   sets `tol`) given to the constructor and every keyword, `n_iter` and `tol`
-  among them, to `set_params`.
+  among them, to `set_params`; and fit `VariationalCategoricalHMM` without
+  `"s"`, without `"t"` and without `"e"` in `params`, and
+  `VariationalGaussianHMM` without `"s"` and without `"t"`, from the seeded
+  start. hmmlearn's models of these cases are given, by assignment, the point
+  estimates its `fit` does not set: before the fit a uniform `transmat_` where
+  `"t"` is left out, of which 0.3.3's loop reads the row sums only, and after
+  it each estimate whose letter is left out, the posterior over its total,
+  each row over its own for the matrices, as its M-step computes them. Those
+  estimates are compared with the script's transcription of 0.3.3's
+  expression, not with code 0.3.3 ran; the posteriors, `monitor_.history` and
+  the predictions are 0.3.3's own. This package's models are left as `fit`
+  returns them.
 * **Underflow cases.** 33 cases with `implementation="scaling"` in which the
   scaled forward pass underflows: each predicts on the first sequence alone,
   with `"log"` as well, or fits on both sequences. The models start from the
@@ -419,6 +431,20 @@ models 0.3.3 pickled from them are equal. The tree before, run with the same
 check, gives equal apart from E1 to E10 and reports the ten fits with E11. In
 each environment, the package's results for every other case are byte for
 byte those of the tree before.
+
+At the tree that sets the variational point estimates no M-step sets and adds
+the `letters` cases, the check gives equal apart from E1 to E11 on the data
+above, with Python 3.12.3, Linux x86_64, one thread, 558 fits (130 in the
+added families, 22 of them `letters` cases), the 33 underflow cases and the
+utility arrays, in both environments: numpy 1.26.0, scipy 1.11.2,
+scikit-learn 1.3.1, threadpoolctl 3.5.0, and numpy 2.5.4, scipy 1.18.1,
+scikit-learn 1.9.1, threadpoolctl 3.8.0. The 22 `letters` fits and the 22
+models 0.3.3 pickled from them are equal, E3 and E6 applying to them as to the
+other fits. The tree before, run with the same check, reports differences in
+those 22 fits and nowhere else: 10 raise `AttributeError` in `fit`, the
+others lack the estimates and the predictions that read them. In each
+environment, the package's results for every other case are byte for byte
+those of the tree before.
 
 This is the whole claim of the check: no result is stated for other data,
 other versions, other thread counts than those named above, or another

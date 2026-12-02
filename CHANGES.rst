@@ -11,8 +11,8 @@ Unreleased
   covariance with no posterior mass, and gives no ``GMMHMM`` weight below 0; see DIFFERENCES.md.
 - Fixed: with scipy 1.18, float16 and finite long double give the same results and no warning; a
   float64 ``MultinomialHMM`` row off 1 works; ``GMMHMM`` ``aic``/``bic`` change; see DIFFERENCES.md.
-- Fixed: ``GMMHMM`` ``fit``, ``score``, ``decode``, ``predict`` and ``sample`` with ``full`` or
-  ``tied`` long double ``covars_`` no longer raise ``TypeError`` where long double is 8 bytes.
+- Fixed: variational models predict when ``params`` lacks ``"s"``, ``"t"``, ``"e"`` or ``"c"``,
+  or ``n_iter=0``; long double ``full``/``tied`` ``GMMHMM`` ``covars_`` work on 8-byte long double.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an

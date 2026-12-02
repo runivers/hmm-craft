@@ -184,6 +184,22 @@ def _non_finite_fit_message(first, last, hint):
     )
 
 
+def _over_total(posterior):
+    """
+    Return Dirichlet concentrations over their total, the mean of the
+    distribution: the ``startprob_`` of a variational model.
+    """
+    return posterior / posterior.sum()
+
+
+def _over_row_totals(posterior):
+    """
+    Return each row of Dirichlet concentrations over its total: the
+    ``transmat_`` and ``emissionprob_`` of a variational model.
+    """
+    return posterior / posterior.sum(axis=1)[:, None]
+
+
 def _block_estep(cls):
     """Mark *cls* as the owner of its E-step: it may compute it by blocks."""
     cls._estep_owner = cls
@@ -938,7 +954,13 @@ class _AbstractHMM(BaseEstimator):
         # returns, so nothing is raised before the last M-step.
         first = None
         last = None
-        for iteration in range(1, self.n_iter + 1):
+        iterations = range(1, self.n_iter + 1)
+        # The estimates a prediction reads that no M-step below will set.
+        # Nothing is reported: a posterior whose total is zero gives NaN,
+        # which a prediction refuses by name.
+        with np.errstate(all="ignore"):
+            self._set_missing_estimates(mstep_runs=bool(iterations))
+        for iteration in iterations:
             stats, curr_logprob = self._do_estep(X, lengths)
 
             # Compute lower bound before updating model parameters
@@ -1798,6 +1820,16 @@ class _AbstractHMM(BaseEstimator):
     def _estep_begin(self):
         pass
 
+    def _set_missing_estimates(self, mstep_runs):
+        """
+        Set the point estimates a prediction reads that are not set and
+        that no M-step of this :meth:`fit` will set. :meth:`fit` calls it
+        once the start has passed its checks, before the first iteration;
+        *mstep_runs* tells whether an iteration follows.
+
+        The default sets nothing: the start sets every parameter.
+        """
+
     def _compute_lower_bound(self, curr_logprob):
         raise NotImplementedError("Must be overridden in subclass")
 
@@ -2453,16 +2485,28 @@ class VariationalBaseHMM(_AbstractHMM):
         if "s" in self.params:
             self.startprob_posterior_ = self.startprob_prior_ + stats["start"]
             # For compatability in _AbstractHMM
-            self.startprob_ = (
-                self.startprob_posterior_ / self.startprob_posterior_.sum()
-            )
+            self.startprob_ = _over_total(self.startprob_posterior_)
         if "t" in self.params:
             self.transmat_posterior_ = self.transmat_prior_ + stats["trans"]
             # For compatability in _AbstractHMM
-            self.transmat_ = (
-                self.transmat_posterior_
-                / self.transmat_posterior_.sum(axis=1)[:, None]
-            )
+            self.transmat_ = _over_row_totals(self.transmat_posterior_)
+
+    def _is_missing(self, letter, name, mstep_runs):
+        """
+        Whether the estimate *name* is not set and no M-step of this fit
+        will set it: its *letter* is not in ``params``, or no iteration
+        runs.
+        """
+        return not hasattr(self, name) and not (
+            mstep_runs and letter in self.params
+        )
+
+    def _set_missing_estimates(self, mstep_runs):
+        # The M-step's expressions, on the posteriors the fit starts with.
+        if self._is_missing("s", "startprob_", mstep_runs):
+            self.startprob_ = _over_total(self.startprob_posterior_)
+        if self._is_missing("t", "transmat_", mstep_runs):
+            self.transmat_ = _over_row_totals(self.transmat_posterior_)
 
     def _compute_lower_bound(self, curr_logprob):
         """

@@ -364,6 +364,20 @@ def test_map_rule_does_not_excuse_a_changed_state_sequence(tmp_path):
     assert [d.key for d in result.differences] == ["decode_map_states"]
 
 
+@pytest.mark.parametrize("lacking", ["fork", "reference"])
+def test_a_map_decode_one_package_lacks_is_a_difference(tmp_path, lacking):
+    """A MAP decode that one package did not record (its decode raised) is a
+    difference under E3 too, where the reference has the posteriors."""
+    ref, fork = pair()
+    side = fork if lacking == "fork" else ref
+    del side["arrays"]["decode_map_logprob"]
+    result = run(tmp_path, [ref], [fork], allow=("E3",))
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [
+        ("c", "decode_map_logprob")
+    ]
+
+
 def test_e4_needs_a_fit_that_does_not_raise_and_is_finite(tmp_path):
     ref, fork = pair(params="stc")
     ref["errors"] = {"fit": ["ValueError", "array must not contain infs"]}
@@ -679,7 +693,13 @@ BLOCK_ROWS = 4096
 N_TWO_SEQUENCE_CASES = 374
 # The cases before the added families: the two-sequence and the short ones.
 N_OLD_CASES = 428
-ADDED_FAMILIES = {"prior": 22, "lr": 28, "wide": 16, "set_params": 42}
+ADDED_FAMILIES = {
+    "prior": 22,
+    "lr": 28,
+    "wide": 16,
+    "set_params": 42,
+    "letters": 22,
+}
 N_ADDED_CASES = sum(ADDED_FAMILIES.values())
 # SHA-256 of the JSON of the first N_OLD_CASES recipes (keys sorted), and
 # ``_digest`` of the old data families (names sorted, X then lengths), taken
@@ -2103,3 +2123,102 @@ def test_e11_compares_a_pickled_model_with_its_own_reference(tmp_path):
     assert [(d.case, d.key) for d in result.differences] == [
         ("pickled:m", "score")
     ]
+
+
+def test_letters_cases_leave_one_letter_out():
+    """
+    The ``letters`` family, appended after every other case, fits each
+    variational class from its seeded start with one letter left out of
+    ``params`` (``"s"``, ``"t"`` and, for the categorical class, ``"e"``),
+    every covariance type and both implementations, built by the
+    constructor with the default ``tol`` and no prior.
+    """
+    cases = be.build_cases()
+    letters = _added_cases("letters")
+    assert [i for i, _ in letters] == list(
+        range(len(cases) - len(letters), len(cases))
+    )
+    got = sorted(
+        (c["cls"], c["data"], c["cov"] or "-", c["impl"], c["params"])
+        for _, c in letters
+    )
+    expected = sorted(
+        [
+            ("VariationalCategoricalHMM", "cat", "-", impl, params)
+            for impl in be.IMPLEMENTATIONS
+            for params in ("te", "se", "st")
+        ]
+        + [
+            ("VariationalGaussianHMM", "gauss3", cov, impl, params)
+            for cov in be.COVARIANCE_TYPES
+            for impl in be.IMPLEMENTATIONS
+            for params in ("tmc", "smc")
+        ]
+    )
+    assert got == expected
+    for _, case in letters:
+        assert case["start"] == "seeded"
+        assert case["tol"] == "default"
+        assert case["prior"] is None
+        assert "build" not in case
+        assert be._model_keywords(case)["params"] == case["params"]
+
+
+class _PosteriorModel:
+    """A model with the three posteriors; its fit records ``transmat_``."""
+
+    def __init__(self):
+        rs = np.random.RandomState(0)
+        self.startprob_posterior_ = rs.rand(be.N_COMPONENTS) + 1
+        self.transmat_posterior_ = rs.rand(be.N_COMPONENTS, be.N_COMPONENTS)
+        self.emissionprob_posterior_ = rs.rand(be.N_COMPONENTS, 4)
+        self.transmat_at_fit = None
+
+    def fit(self, X, lengths=None):
+        self.transmat_at_fit = getattr(self, "transmat_", None)
+        return self
+
+
+_REFERENCE = {"vhmm": types.ModuleType("hmmlearn.vhmm")}
+_PACKAGE = {"vhmm": types.ModuleType("hmmcraft.vhmm")}
+
+
+@pytest.mark.parametrize("params", ["te", "se", "st", "ste"])
+def test_the_reference_is_given_the_estimates(params):
+    """
+    For a ``letters`` case, hmmlearn's model is given a uniform
+    ``transmat_`` before its fit when ``"t"`` is left out, and after it each
+    point estimate whose letter is left out: the posterior over its total,
+    each row over its own for the matrices. This package's model, and a
+    model of another family, are given nothing.
+    """
+    X = np.zeros((sum(LENGTHS), 1))
+    case = {"family": "letters", "params": params}
+    model = _PosteriorModel()
+    be._fit(_REFERENCE, model, case, X, LENGTHS)
+    if "t" in params:
+        assert model.transmat_at_fit is None
+    else:
+        uniform = np.full(
+            (be.N_COMPONENTS, be.N_COMPONENTS), 1 / be.N_COMPONENTS
+        )
+        assert model.transmat_at_fit.tobytes() == uniform.tobytes()
+    start = model.startprob_posterior_
+    trans = model.transmat_posterior_
+    emission = model.emissionprob_posterior_
+    expected = {
+        "s": ("startprob_", start / start.sum()),
+        "t": ("transmat_", trans / trans.sum(axis=1)[:, None]),
+        "e": ("emissionprob_", emission / emission.sum(axis=1)[:, None]),
+    }
+    for letter, (name, value) in expected.items():
+        if letter in params:
+            assert not hasattr(model, name), name
+        else:
+            assert getattr(model, name).tobytes() == value.tobytes(), name
+    for modules, family in ((_PACKAGE, "letters"), (_REFERENCE, "prior")):
+        model = _PosteriorModel()
+        be._fit(modules, model, dict(case, family=family), X, LENGTHS)
+        assert model.transmat_at_fit is None
+        for name in ("startprob_", "transmat_", "emissionprob_"):
+            assert not hasattr(model, name), name
