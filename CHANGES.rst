@@ -22,8 +22,8 @@ Unreleased
 - Changed: the ``docs`` extra needs Sphinx 8.2 or newer, which its theme requires.
 - Changed: ``GMMHMM.fit`` with ``full`` or ``tied`` covariances factors each covariance once per
   E-step, not at every sequence; same results in DIFFERENCES.md's check.
-- Changed: ``fit`` keeps parameters as passed and uses ``n_iter``/``tol``/``verbose`` set later over
-  any on its monitor (an assigned one stays): such fits change; unequal spherical ``covars_`` raise.
+- Changed: ``fit`` writes no parameter but ``n_features``; ``n_iter``/``tol``/``verbose`` set later
+  replace its monitor's, not an assigned one: such fits change; unequal spherical ``covars_`` raise.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
