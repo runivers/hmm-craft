@@ -434,6 +434,14 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         * (n_components, n_features, n_features)  if "full",
         * (n_features, n_features)                if "tied".
 
+        Read, it gives one full matrix per state, shape (n_components,
+        n_features, n_features), for every type, and that array can be
+        assigned back: given to a "spherical", "diag" or "tied" model, such
+        matrices are stored in the type's shape listed above when they are
+        multiples of the identity, diagonal, or the same for every state,
+        tested exactly. A "spherical" array of shape (n_components,
+        n_features) must hold one value in each row.
+
         :meth:`fit` stores ``scale_posterior_`` over ``dof_posterior_`` in
         every M-step when ``"c"`` is in ``params``, and otherwise, or when no
         iteration runs, once from the posteriors it starts with, unless

@@ -404,11 +404,11 @@ class BaseGaussianHMM(_AbstractHMM):
 
     @covars_.setter
     def covars_(self, covars):
-        covars = np.array(covars, copy=True)
-        _utils._validate_covars(
-            covars, self.covariance_type, self.n_components
+        self._covars_ = _utils._covars_to_store(
+            np.array(covars, copy=True),
+            self.covariance_type,
+            self.n_components,
         )
-        self._covars_ = covars
 
     def _n_features_from_emissions(self):
         name = self._means_name

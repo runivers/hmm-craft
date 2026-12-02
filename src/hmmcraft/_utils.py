@@ -107,6 +107,13 @@ def _validate_covars(covars, covariance_type, n_components):
             raise ValueError("'spherical' covars have length n_components")
         if np.any(covars <= 0):
             raise ValueError("'spherical' covars must be positive")
+        # One variance per state: a row of an (n_components, n_dim) array
+        # holds it once per feature.
+        if covars.ndim == 2 and not _same_values(covars, covars[:, :1]).all():
+            raise ValueError(
+                "'spherical' covars of shape (n_components, n_dim) must "
+                "hold one value in each row"
+            )
     elif covariance_type == "tied":
         if covars.shape[0] != covars.shape[1]:
             raise ValueError("'tied' covars must have shape (n_dim, n_dim)")
@@ -141,6 +148,99 @@ def _validate_covars(covars, covariance_type, n_components):
             "covariance_type must be one of "
             + "'spherical', 'tied', 'diag', 'full'"
         )
+
+
+def _same_values(a, b):
+    """Elementwise: ``a`` equals ``b``, or both are NaN. Comparisons only."""
+    return (a == b) | ((a != a) & (b != b))
+
+
+_FORMS = {
+    "spherical": "multiples of the identity",
+    "diag": "diagonal",
+    "tied": "the same matrix for every state",
+}
+
+
+def _one_matrix_per_state(covars, covariance_type, n_components):
+    """
+    Whether *covars* has the shape ``covars_`` returns, given to a type
+    other than ``full``: ``(n_components, n_dim, n_dim)``, ``n_dim`` at
+    least 1.
+    """
+    return (
+        covariance_type in _FORMS
+        and covars.ndim == 3
+        and covars.shape[0] == n_components
+        and covars.shape[1] == covars.shape[2] >= 1
+    )
+
+
+def _covars_from_full(covars, covariance_type, n_components):
+    """
+    Return the covariances *covars*, one full matrix per state as
+    ``covars_`` returns them, in the layout ``covariance_type`` stores, or
+    None if they are not of that shape or do not have the type's form.
+
+    The form is tested exactly, by comparisons: off the diagonal every
+    entry is zero (``spherical``, ``diag``), the diagonal of each matrix
+    holds one value (``spherical``), every state holds the same matrix
+    (``tied``); a NaN matches only a NaN. The entries returned are those
+    of *covars*, of its dtype, in a writeable C-ordered copy, so that
+    ``covars_`` reads back the same bytes.
+    """
+    if not _one_matrix_per_state(covars, covariance_type, n_components):
+        return None
+    if covariance_type == "tied":
+        if not _same_values(covars, covars[:1]).all():
+            return None
+        return covars[0].copy()
+    off_diagonal = ~np.eye(covars.shape[1], dtype=bool)
+    if not (covars[:, off_diagonal] == 0).all():
+        return None
+    diagonal = np.diagonal(covars, axis1=1, axis2=2)
+    if covariance_type == "diag":
+        return diagonal.copy()
+    if not _same_values(diagonal, diagonal[:, :1]).all():
+        return None
+    return diagonal[:, 0].copy()
+
+
+def _covars_to_store(covars, covariance_type, n_components):
+    """
+    Return the array the ``covars_`` setter stores for *covars* (an array
+    the setter owns), or raise ValueError.
+
+    One full matrix per state, as ``covars_`` returns them, is stored in
+    the type's layout when it has the type's form (``_covars_from_full``);
+    anything else is tested by ``_validate_covars`` and stored as given.
+    Such matrices that test refuses raise naming the form. A reduced
+    matrix that test refuses is tested as given instead, and stored as
+    given when that test accepts it (a ``tied`` stack of a matrix that is
+    not symmetric, with constant rows); otherwise the reduced matrix's
+    error is raised.
+    """
+    stored = _covars_from_full(covars, covariance_type, n_components)
+    if stored is not None:
+        try:
+            _validate_covars(stored, covariance_type, n_components)
+        except ValueError as reduced_error:
+            try:
+                _validate_covars(covars, covariance_type, n_components)
+            except ValueError:
+                raise reduced_error from None
+            return covars
+        return stored
+    try:
+        _validate_covars(covars, covariance_type, n_components)
+    except ValueError:
+        if _one_matrix_per_state(covars, covariance_type, n_components):
+            raise ValueError(
+                f"'{covariance_type}' covars of shape (n_components, "
+                f"n_dim, n_dim) must be {_FORMS[covariance_type]}"
+            ) from None
+        raise
+    return covars
 
 
 # Copied from scikit-learn 0.19.

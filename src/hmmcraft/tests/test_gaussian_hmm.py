@@ -3,8 +3,13 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from sklearn.utils import check_random_state
 
-from .. import hmm
-from . import assert_log_likelihood_increasing, make_covar_matrix, normalized
+from .. import _utils, hmm
+from . import (
+    assert_log_likelihood_increasing,
+    make_covar_matrix,
+    normalized,
+    value_bytes,
+)
 
 
 class _MStepAsWritten(hmm.GaussianHMM):
@@ -72,6 +77,12 @@ def _same_bytes(a, b):
     assert a.dtype == b.dtype
     assert a.shape == b.shape
     assert a.tobytes() == b.tobytes()
+
+
+def _dtype_shape_bytes(a):
+    """The dtype, shape and value bytes (``value_bytes``) of an array."""
+    a = np.asarray(a)
+    return a.dtype, a.shape, value_bytes(a)
 
 
 class GaussianHMMTestMixin:
@@ -166,6 +177,32 @@ class GaussianHMMTestMixin:
             assert new().covars_.tobytes() == expected.tobytes()
         h = hmm.GaussianHMM(self.n_components, self.covariance_type)
         assert not hasattr(h, "covars_")
+
+    @pytest.mark.parametrize(
+        "dtype",
+        [np.float16, np.float32, np.float64, np.longdouble],
+        ids=["float16", "float32", "float64", "longdouble"],
+    )
+    def test_covars_returned_can_be_assigned_back(self, dtype):
+        """
+        The matrices ``covars_`` returns, assigned to a model of the same
+        type, give the same ``covars_``, dtype and bytes; the model stores
+        the source's layout and values, in the dtype ``covars_`` returns.
+        """
+        covars = self.covars
+        assert covars is not None
+        source = self._built()
+        source.covars_ = covars.astype(dtype)
+        target = hmm.GaussianHMM(self.n_components, source.covariance_type)
+        target.means_ = source.means_
+        target.covars_ = source.covars_
+        assert _dtype_shape_bytes(target.covars_) == _dtype_shape_bytes(
+            source.covars_
+        )
+        stored = np.asarray(source._covars_, dtype=source.covars_.dtype)
+        assert _dtype_shape_bytes(target._covars_) == _dtype_shape_bytes(
+            stored
+        )
 
     def _built(self):
         """A model with every parameter set by hand, started from them."""
@@ -825,6 +862,59 @@ class TestGaussianHMMWithSphericalCovars(GaussianHMMTestMixin):
         assert h._covars_.shape == (3,)
         assert_array_equal(h._covars_[1:], [start, start])
 
+    @pytest.mark.parametrize(
+        "row", [[0.5, 2.0], [1.0, np.nan]], ids=["unequal", "nan"]
+    )
+    def test_per_feature_variances_that_differ_raise(self, row):
+        """
+        A ``covars_`` of shape ``(n_components, n_features)`` with unequal
+        values in a row raises ``ValueError``; a NaN equals only a NaN.
+        """
+        h = hmm.GaussianHMM(2, "spherical")
+        with pytest.raises(
+            ValueError, match="must hold one value in each row"
+        ):
+            h.covars_ = np.array([row, row])
+
+    @pytest.mark.parametrize(
+        "value", [0.5, np.nan, np.inf], ids=["finite", "nan", "inf"]
+    )
+    def test_per_feature_variances_that_are_equal_are_kept(self, value):
+        """
+        A ``covars_`` of shape ``(n_components, n_features)`` whose rows
+        each hold one value is stored as given, and ``covars_`` and
+        ``score`` are those of the model given one value per state. A row
+        of NaN or of infinity is stored too; ``score`` refuses it, naming
+        ``covars_``.
+        """
+        given = np.array([[value, value], [2.0, 2.0]])
+        X = np.random.RandomState(3).normal(size=(30, 2))
+
+        def model(covars):
+            h = hmm.GaussianHMM(2, "spherical")
+            h.startprob_ = np.array([0.6, 0.4])
+            h.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+            h.means_ = np.array([[0.0, 0.0], [3.0, 3.0]])
+            h.covars_ = covars
+            return h
+
+        h = model(given)
+        assert _dtype_shape_bytes(h._covars_) == _dtype_shape_bytes(given)
+        if np.isfinite(value):
+            expected = model(np.array([value, 2.0]))
+            assert _dtype_shape_bytes(h.covars_) == _dtype_shape_bytes(
+                expected.covars_
+            )
+            assert _dtype_shape_bytes(h.score(X)) == _dtype_shape_bytes(
+                expected.score(X)
+            )
+        else:
+            with (
+                np.errstate(all="ignore"),
+                pytest.raises(ValueError, match="covars_"),
+            ):
+                h.score(X)
+
 
 class TestGaussianHMMWithDiagonalCovars(GaussianHMMTestMixin):
     covariance_type = "diag"
@@ -1257,3 +1347,163 @@ def test_fit_starting_means_replaces_means_of_another_shape(
     assert model.monitor_.history == expected.monitor_.history
     assert model.means_.tobytes() == expected.means_.tobytes()
     assert model._covars_.tobytes() == expected._covars_.tobytes()
+
+
+@pytest.mark.parametrize(
+    "n_features", [2, 1], ids=["two-features", "one-feature"]
+)
+@pytest.mark.parametrize(
+    "covariance_type", ["spherical", "diag", "full", "tied"]
+)
+def test_model_rebuilt_from_another_predicts_as_it(
+    covariance_type, n_features
+):
+    """
+    A model given the ``startprob_``, ``transmat_``, ``means_`` and
+    ``covars_`` of a fitted one predicts as it and gives the same score.
+    """
+    X = np.random.RandomState(10).normal(size=(100, n_features))
+    model = hmm.GaussianHMM(3, covariance_type, random_state=0).fit(X)
+    copy = hmm.GaussianHMM(3, covariance_type)
+    copy.startprob_ = model.startprob_
+    copy.transmat_ = model.transmat_
+    copy.means_ = model.means_
+    copy.covars_ = model.covars_
+    assert_array_equal(copy.predict(X), model.predict(X))
+    assert _dtype_shape_bytes(copy.score(X)) == _dtype_shape_bytes(
+        model.score(X)
+    )
+
+
+@pytest.mark.parametrize(
+    "covariance_type, covars, form",
+    [
+        (
+            "spherical",
+            [np.diag([1.0, 2.0]), np.diag([1.0, 2.0])],
+            "multiples of the identity",
+        ),
+        (
+            "spherical",
+            [[[1.0, 0.5], [0.5, 1.0]], np.eye(2)],
+            "multiples of the identity",
+        ),
+        ("diag", [[[1.0, 0.5], [0.5, 1.0]], np.eye(2)], "diagonal"),
+        (
+            "tied",
+            [np.eye(2), 2.0 * np.eye(2)],
+            "the same matrix for every state",
+        ),
+    ],
+    ids=[
+        "spherical-unequal-diagonal",
+        "spherical-off-diagonal",
+        "diag-off-diagonal",
+        "tied-unequal-states",
+    ],
+)
+def test_full_matrices_without_the_type_form_raise(
+    covariance_type, covars, form
+):
+    """
+    Matrices of shape ``(n_components, n_features, n_features)`` given to
+    a ``spherical``, ``diag`` or ``tied`` model raise ``ValueError``
+    naming the type's form when they do not have it and the test of the
+    type's own layout refuses them.
+    """
+    h = hmm.GaussianHMM(2, covariance_type)
+    with pytest.raises(
+        ValueError,
+        match=rf"'{covariance_type}' covars of shape "
+        rf"\(n_components, n_dim, n_dim\) must be {form}",
+    ):
+        h.covars_ = np.array(covars)
+
+
+@pytest.mark.parametrize(
+    "matrix, means, startprob, transmat",
+    [
+        ([[2.0]], [[0.0]], [1.0], [[1.0]]),
+        (
+            [[1.0, 1.0 + 1e-6], [1.0 + 1e-6, 1.0 + 3e-6]],
+            [[0.0, 0.0], [2.0, 2.0]],
+            [0.6, 0.4],
+            [[0.7, 0.3], [0.4, 0.6]],
+        ),
+    ],
+    ids=["one-feature", "rows-nearly-constant"],
+)
+def test_tied_stack_of_one_matrix_scores_as_the_matrix(
+    matrix, means, startprob, transmat
+):
+    """
+    A ``tied`` model with as many states as features, given its matrix once
+    per state as ``covars_`` returns it, stores the one matrix, and scores,
+    predicts and decodes as the model given the matrix. The matrices are
+    ones whose stack the ``tied`` test of a symmetric matrix also accepts.
+    """
+    matrix = np.array(matrix)
+    nc = len(means)
+
+    def model(covars):
+        h = hmm.GaussianHMM(nc, "tied", init_params="")
+        h.startprob_ = np.array(startprob)
+        h.transmat_ = np.array(transmat)
+        h.means_ = np.array(means)
+        h.covars_ = covars
+        return h
+
+    expected = model(matrix)
+    X, _ = expected.sample(40, random_state=0)
+    h = model(np.tile(matrix, (nc, 1, 1)))
+    pairs = [
+        (h._covars_, expected._covars_),
+        (h.covars_, expected.covars_),
+        (h.score(X), expected.score(X)),
+        (h.predict_proba(X), expected.predict_proba(X)),
+        *zip(h.decode(X), expected.decode(X), strict=True),
+        *zip(
+            h.decode(X, algorithm="map"),
+            expected.decode(X, algorithm="map"),
+            strict=True,
+        ),
+    ]
+    for got, want in pairs:
+        assert _dtype_shape_bytes(got) == _dtype_shape_bytes(want)
+
+
+def test_tied_stack_the_tied_test_accepts_is_stored_as_given():
+    """
+    A stack of one matrix that is not symmetric, given to a ``tied`` model
+    with as many states as features, is stored as given and scores as
+    before when the ``tied`` test of the stack accepts it (its rows are
+    constant, and newer scipy batches the eigenvalues), and raises
+    ``ValueError`` when that test refuses it.
+    """
+    stack = np.tile([[3.0, 3.0], [1.0, 1.0]], (2, 1, 1))
+    X = np.random.RandomState(0).normal(size=(20, 2))
+
+    def model():
+        h = hmm.GaussianHMM(2, "tied", init_params="")
+        h.startprob_ = np.array([0.6, 0.4])
+        h.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+        h.means_ = np.zeros((2, 2))
+        return h
+
+    h = model()
+    try:
+        _utils._validate_covars(stack, "tied", 2)
+    except ValueError:
+        with pytest.raises(
+            ValueError, match="'tied' covars must be symmetric, positive-def"
+        ):
+            h.covars_ = stack
+        return
+    h.covars_ = stack
+    assert _dtype_shape_bytes(h._covars_) == _dtype_shape_bytes(stack)
+    # The model as stored before, past the setter.
+    expected = model()
+    expected._covars_ = stack.copy()
+    assert _dtype_shape_bytes(h.score(X)) == _dtype_shape_bytes(
+        expected.score(X)
+    )

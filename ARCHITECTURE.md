@@ -306,6 +306,11 @@ The value is kept in the instance's `__dict__` under the parameter's own name,
 so `vars(model)` and a pickle hold what a plain attribute would.
 `_AbstractHMM.__setstate__` assigns these parameters again, so a pickle that
 holds one as a list loads it as an array. `_check` therefore only reads.
+The `covars_` of `GaussianHMM` and `VariationalGaussianHMM` is a property over
+`_covars_`: it returns one full matrix per state (`fill_covars`); its setter
+stores a copy, reduced to the type's layout when it is given one full matrix
+per state of the type's form (`_utils._covars_to_store`), and the M-steps
+write `_covars_` directly.
 
 `score` runs the forward pass alone; `score_samples`, `predict_proba` and
 `decode(algorithm="map")` run the forward and backward passes; none of them

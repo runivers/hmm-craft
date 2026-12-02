@@ -690,6 +690,35 @@ def test_covars_before_n_features():
     assert model.covars_.tobytes() == expected.tobytes()
 
 
+@pytest.mark.parametrize(
+    "covariance_type", ["full", "diag", "spherical", "tied"]
+)
+def test_covars_returned_can_be_assigned_back(covariance_type):
+    """
+    The matrices ``covars_`` returns, assigned to a model of the same type,
+    give the same ``covars_``, dtype and bytes; the model stores the
+    source's layout and values, in the dtype ``covars_`` returns.
+    """
+    X = np.random.RandomState(10).normal(size=(100, 3))
+    source = vhmm.VariationalGaussianHMM(
+        2, covariance_type, random_state=0, n_iter=5
+    ).fit(X)
+    target = vhmm.VariationalGaussianHMM(2, covariance_type)
+    target.means_posterior_ = source.means_posterior_
+    covars = source.covars_
+    assert covars is not None
+    target.covars_ = covars
+    for got, want in [
+        (target.covars_, covars),
+        (target._covars_, np.asarray(source._covars_, dtype=covars.dtype)),
+    ]:
+        assert (got.dtype, got.shape, got.tobytes()) == (
+            want.dtype,
+            want.shape,
+            want.tobytes(),
+        )
+
+
 def _copy_fitted(source, model):
     """Give *model* every fitted attribute of *source* but the monitor."""
     for name, value in vars(source).items():
