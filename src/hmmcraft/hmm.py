@@ -12,7 +12,7 @@ from sklearn.utils import check_random_state
 from threadpoolctl import threadpool_limits
 
 from . import _emissions, _utils
-from .base import _ABSENT, BaseHMM, _block_estep, _ConvertedAttribute
+from .base import BaseHMM, _block_estep, _ConvertedAttribute
 from .stats import _covar_factors
 from .utils import normalize
 
@@ -99,13 +99,17 @@ def _check_prior_symmetric(name, value, shape, covariance_type):
 
 def _covars_pass_on_stack(covars):  # shape and finiteness already tested
     """
-    Return True when every covariance matrix in the float64 stack *covars*
-    is symmetric and clearly positive definite; False leaves the decision
-    to the tests made one matrix at a time.
+    Return True when every covariance matrix in the native float64 stack
+    *covars* is symmetric and clearly positive definite; False leaves the
+    decision to the tests made one matrix at a time.
     """
     if (
         type(covars) is not np.ndarray
         or covars.dtype != np.float64
+        # numpy's linalg reads the scalar type: where long double is
+        # double (Windows, macOS arm64) np.longdouble equals float64 and
+        # linalg refuses it, so the matrix-by-matrix tests decide it.
+        or covars.dtype.char != "d"
         or covars.size == 0
     ):
         return False
@@ -309,10 +313,14 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
 
-        self.random_state = check_random_state(self.random_state)
+        # The emission draw takes a generator of its own, as the start and
+        # transition draw does: with an int seed each starts from the seed,
+        # None and a RandomState instance give the same generator to both.
+        # random_state itself stays as passed.
+        random_state = check_random_state(self.random_state)
 
         if self._needs_init("e", "emissionprob_"):
-            self.emissionprob_ = self.random_state.rand(
+            self.emissionprob_ = random_state.rand(
                 self.n_components, self.n_features
             )
             normalize(self.emissionprob_, axis=1)
@@ -372,6 +380,14 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         * (n_components, n_features)              if "diag",
         * (n_components, n_features, n_features)  if "full",
         * (n_features, n_features)                if "tied".
+
+        Read, it gives one full matrix per state, shape (n_components,
+        n_features, n_features), for every type, and that array can be
+        assigned back: given to a "spherical", "diag" or "tied" model, such
+        matrices are stored in the type's shape listed above when they are
+        multiples of the identity, diagonal, or the same for every state,
+        tested exactly. A "spherical" array of shape (n_components,
+        n_features) must hold one value in each row.
 
     Examples
     --------
@@ -1010,6 +1026,11 @@ class GMMHMM(_emissions.BaseGMMHMM):
             the shape of :attr:`covars_`, is not symmetric as
             ``np.allclose`` tests it.
 
+            The default, None, gives 0 for "full" and "tied", -1.5 for
+            "diag" and ``-(n_mix + 2) / 2`` for "spherical": each
+            :meth:`fit` takes the number for the model as it is then, and
+            the parameter stays None.
+
         covars_weight : float or array, optional
             Parameters of the prior distribution for :attr:`covars_`, with
             ``covars_prior``: the scale parameter of the inverse gamma
@@ -1022,6 +1043,13 @@ class GMMHMM(_emissions.BaseGMMHMM):
               accepts.
             * "tied": a number, or an array of shape ``(n_components, )``,
               one value per state.
+
+            The default, None, gives ``-(n_features + 2)`` for "full",
+            ``-(n_mix + n_features + 1)`` for "tied" and 0 for "diag" and
+            "spherical": each :meth:`fit` takes the number for the model
+            as it is then, with the number of features of ``X``, and the
+            parameter stays None.  :meth:`fit` leaves the five priors as
+            passed: it broadcasts them to the shapes above for its own use.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1172,9 +1200,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
         def compute_cv():
             return np.cov(X.T) + self.min_covar * np.eye(nf)
 
-        # Default values for covariance prior parameters
-        self._init_covar_priors()
-        self._fix_priors_shape()
+        # The priors as the M-step reads them, a None covariance prior
+        # replaced by its default; the parameters stay as passed.
+        self._broadcast_priors = self._priors_for(nf)
 
         main_kmeans = cluster.KMeans(
             n_clusters=nc, random_state=self.random_state, **kmeans_options
@@ -1232,38 +1260,31 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 self.covars_ = np.zeros((nc, nm))
                 self.covars_[:] = cv.mean()
 
-    def _init_covar_priors(self):
+    def _covar_prior_defaults(self, nf):
+        """
+        Return ``{name: number}``: the ``covars_prior`` and
+        ``covars_weight`` a model of this covariance type takes for *nf*
+        features when they are None; empty for an unknown type.
+        """
         if self.covariance_type == "full":
-            if self.covars_prior is None:
-                self.covars_prior = 0.0
-            if self.covars_weight is None:
-                self.covars_weight = -(1.0 + self.n_features + 1.0)
-        elif self.covariance_type == "tied":
-            if self.covars_prior is None:
-                self.covars_prior = 0.0
-            if self.covars_weight is None:
-                self.covars_weight = -(self.n_mix + self.n_features + 1.0)
-        elif self.covariance_type == "diag":
-            if self.covars_prior is None:
-                self.covars_prior = -1.5
-            if self.covars_weight is None:
-                self.covars_weight = 0.0
-        elif self.covariance_type == "spherical":
-            if self.covars_prior is None:
-                self.covars_prior = -(self.n_mix + 2.0) / 2.0
-            if self.covars_weight is None:
-                self.covars_weight = 0.0
+            return {"covars_prior": 0.0, "covars_weight": -(1.0 + nf + 1.0)}
+        if self.covariance_type == "tied":
+            return {
+                "covars_prior": 0.0,
+                "covars_weight": -(self.n_mix + nf + 1.0),
+            }
+        if self.covariance_type == "diag":
+            return {"covars_prior": -1.5, "covars_weight": 0.0}
+        if self.covariance_type == "spherical":
+            return {
+                "covars_prior": -(self.n_mix + 2.0) / 2.0,
+                "covars_weight": 0.0,
+            }
+        return {}
 
-    # The priors fit broadcasts to the width of X (_prior_shapes): keep the
-    # two lists in step.
-    _derived_from_X = (
-        "n_features",
-        "weights_prior",
-        "means_prior",
-        "means_weight",
-        "covars_prior",
-        "covars_weight",
-    )
+    # What the start derives from the width of X: the priors broadcast to it
+    # (_priors_for). A refused fit puts back those of the last fit, or none.
+    _derived_from_X = ("n_features", "_broadcast_priors")
 
     def _prior_shapes(self, nf):
         """
@@ -1290,28 +1311,22 @@ class GMMHMM(_emissions.BaseGMMHMM):
             ]
         return shapes
 
-    def _fix_priors_shape(self):
-        # If priors are numbers, this function will make them into a
-        # matrix of proper shape
-        for name, shape in self._prior_shapes(self.n_features):
-            setattr(
-                self, name, np.broadcast_to(getattr(self, name), shape).copy()
-            )
-
-    def _value_after_refused_fit(self, name, before, current):
-        # _init_covar_priors fills a None covariance prior with a number;
-        # the prior keeps that number, without the width of the refused X,
-        # so a later fit reads the value it read before. A prior broadcast
-        # to an empty shape (n_mix=0) holds no number and goes back to None.
-        if (
-            name in ("covars_prior", "covars_weight")
-            and before is None
-            and current is not None
-            and current is not _ABSENT
-            and np.size(current) > 0
-        ):
-            return float(np.asarray(current).flat[0])
-        return super()._value_after_refused_fit(name, before, current)
+    def _priors_for(self, nf):
+        """
+        Return ``{name: array}``: each prior broadcast, as a copy, to the
+        shape the M-step reads it with for *nf* features, a covariance
+        prior that is None replaced by the default of the covariance type
+        for the model as it is now. The parameters are read, never written.
+        """
+        shapes = self._prior_shapes(nf)
+        values = {name: getattr(self, name) for name, _ in shapes}
+        for name, default in self._covar_prior_defaults(nf).items():
+            if values[name] is None:
+                values[name] = default
+        return {
+            name: np.broadcast_to(values[name], shape).copy()
+            for name, shape in shapes
+        }
 
     def _store_checked(self):
         super()._store_checked()
@@ -1324,7 +1339,10 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 "covars_prior"
             ]
             _check_prior_symmetric(
-                "covars_prior", self.covars_prior, shape, self.covariance_type
+                "covars_prior",
+                self._broadcast_priors["covars_prior"],
+                shape,
+                self.covariance_type,
             )
 
     def _check(self):
@@ -1437,10 +1455,11 @@ class GMMHMM(_emissions.BaseGMMHMM):
         super()._do_mstep(stats)
         nf = self.n_features
         nm = self.n_mix
+        priors = self._broadcast_priors
 
         # Maximizing weights
         if "w" in self.params:
-            alphas_minus_one = self.weights_prior - 1
+            alphas_minus_one = priors["weights_prior"] - 1
             w_n = stats["post_mix_sum"] + alphas_minus_one
             w_d = (stats["post_sum"] + alphas_minus_one.sum(axis=1))[:, None]
             # A weights_prior below 1 gives a negative numerator to a
@@ -1469,7 +1488,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
         # Maximizing means
         if "m" in self.params:
             m_n = stats["m_n"]
-            m_d = stats["post_mix_sum"] + self.means_weight
+            m_d = stats["post_mix_sum"] + priors["means_weight"]
             # If a componenent has zero weight, then replace nan (0/0?) means
             # by 0 (0/1).  The actual value is irrelevant as the component will
             # be unused.  This needs to be done before maximizing covariances
@@ -1480,7 +1499,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
 
         # Maximizing covariances
         if "c" in self.params:
-            lambdas, mus = self.means_weight, self.means_prior
+            lambdas, mus = priors["means_weight"], priors["means_prior"]
             centered_means = self.means_ - mus
 
             def outer_f(x):  # Outer product over features.
@@ -1489,8 +1508,10 @@ class GMMHMM(_emissions.BaseGMMHMM):
             if self.covariance_type == "full":
                 centered_means_dots = outer_f(centered_means)
 
-                psis_t = np.transpose(self.covars_prior, axes=(0, 1, 3, 2))
-                nus = self.covars_weight
+                psis_t = np.transpose(
+                    priors["covars_prior"], axes=(0, 1, 3, 2)
+                )
+                nus = priors["covars_weight"]
 
                 c_n = psis_t + lambdas[:, :, None, None] * centered_means_dots
                 c_n += stats["c_n"]
@@ -1499,8 +1520,8 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 ]
 
             elif self.covariance_type == "diag":
-                alphas = self.covars_prior
-                betas = self.covars_weight
+                alphas = priors["covars_prior"]
+                betas = priors["covars_weight"]
                 centered_means2 = centered_means**2
 
                 c_n = lambdas[:, :, None] * centered_means2 + 2 * betas
@@ -1512,8 +1533,8 @@ class GMMHMM(_emissions.BaseGMMHMM):
                     "...i,...i", centered_means, centered_means
                 )
 
-                alphas = self.covars_prior
-                betas = self.covars_weight
+                alphas = priors["covars_prior"]
+                betas = priors["covars_weight"]
 
                 c_n = lambdas * centered_means_norm2 + 2 * betas
                 c_n += stats["c_n"]
@@ -1522,8 +1543,8 @@ class GMMHMM(_emissions.BaseGMMHMM):
             elif self.covariance_type == "tied":
                 centered_means_dots = outer_f(centered_means)
 
-                psis_t = np.transpose(self.covars_prior, axes=(0, 2, 1))
-                nus = self.covars_weight
+                psis_t = np.transpose(priors["covars_prior"], axes=(0, 2, 1))
+                nus = priors["covars_weight"]
 
                 c_n = (
                     np.einsum("ij,ijkl->ikl", lambdas, centered_means_dots)
@@ -1608,9 +1629,11 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         n_components : int
             Number of states.
 
-        n_trials : int or array of int
+        n_trials : int or array of int, optional
             Number of trials (when sampling, all samples must have the same
-            :attr:`n_trials`).
+            :attr:`n_trials`). With ``None``, each :meth:`fit` takes the
+            total of each row of its ``X``, which :meth:`sample` then reads,
+            and ``n_trials`` stays ``None``.
 
         startprob_prior : array, shape (n_components, ), optional
             Parameters of the Dirichlet prior distribution for
@@ -1693,9 +1716,10 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths=None)
-        self.random_state = check_random_state(self.random_state)
+        # As in CategoricalHMM._init: random_state stays as passed.
+        random_state = check_random_state(self.random_state)
         if self._needs_init("e", "emissionprob_"):
-            self.emissionprob_ = self.random_state.rand(
+            self.emissionprob_ = random_state.rand(
                 self.n_components, self.n_features
             )
             normalize(self.emissionprob_, axis=1)
@@ -1712,8 +1736,8 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         self._check_sum_1(
             "emissionprob_", np.asarray(self.emissionprob_, dtype=float)
         )
-        if self.n_trials is None:
-            raise ValueError("n_trials must be set")
+        # Raises when neither n_trials nor the totals of a fit are set.
+        self._get_n_trials()
 
     def _do_mstep(self, stats):
         super()._do_mstep(stats)
@@ -1867,14 +1891,15 @@ class PoissonHMM(_emissions.BasePoissonHMM):
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
-        self.random_state = check_random_state(self.random_state)
+        # As in CategoricalHMM._init: random_state stays as passed.
+        random_state = check_random_state(self.random_state)
 
         mean_X = X.mean()
         var_X = X.var()
 
         if self._needs_init("l", "lambdas_"):
             # initialize with method of moments based on X
-            self.lambdas_ = self.random_state.gamma(
+            self.lambdas_ = random_state.gamma(
                 shape=mean_X**2 / var_X,
                 scale=var_X / mean_X,  # numpy uses theta = 1 / beta
                 size=(self.n_components, self.n_features),

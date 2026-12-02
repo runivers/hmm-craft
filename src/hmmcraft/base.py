@@ -184,6 +184,22 @@ def _non_finite_fit_message(first, last, hint):
     )
 
 
+def _over_total(posterior):
+    """
+    Return Dirichlet concentrations over their total, the mean of the
+    distribution: the ``startprob_`` of a variational model.
+    """
+    return posterior / posterior.sum()
+
+
+def _over_row_totals(posterior):
+    """
+    Return each row of Dirichlet concentrations over its total: the
+    ``transmat_`` and ``emissionprob_`` of a variational model.
+    """
+    return posterior / posterior.sum(axis=1)[:, None]
+
+
 def _block_estep(cls):
     """Mark *cls* as the owner of its E-step: it may compute it by blocks."""
     cls._estep_owner = cls
@@ -212,7 +228,12 @@ class ConvergenceMonitor:
     Use custom convergence criteria by subclassing ``ConvergenceMonitor``
     and redefining the ``converged`` method. The resulting subclass can
     be used by creating an instance and pointing a model's ``monitor_``
-    attribute to it prior to fitting.
+    attribute to it prior to fitting. ``fit`` gives the monitor built by
+    the model's constructor the model's ``n_iter``, ``tol`` and
+    ``verbose``, so values set with ``set_params`` are used; a monitor
+    assigned to ``monitor_`` is used as it is. A value set directly on the
+    monitor the constructor built is replaced by the model's at the next
+    fit; to keep values of its own, assign a new monitor.
 
     >>> from hmmcraft.base import ConvergenceMonitor
     >>> from hmmcraft import hmm
@@ -850,10 +871,19 @@ class _AbstractHMM(BaseEstimator):
 
         If ``fit`` raises before its first iteration, ``n_features`` is put
         back as it was before the call, unless the emission parameter gives
-        the number the call set; so are the priors of a ``GMMHMM``, a
-        covariance prior that the call filled in keeping its number. The
-        parameters its start drew, and the ``n_trials`` of a
-        ``MultinomialHMM``, stay.
+        the number the call set. The parameters its start drew stay. A
+        ``MultinomialHMM`` built with ``n_trials=None`` gets back the row
+        totals its last ``fit`` took from ``X``; one that held none keeps
+        those of the refused ``X``.
+
+        ``fit`` writes no constructor parameter but ``n_features``. The
+        start builds its generators from ``random_state`` at each ``fit``,
+        so with an int seed no ``fit`` continues the stream of another; the
+        row totals a ``MultinomialHMM`` built with ``n_trials=None``
+        samples with, and the priors of a ``GMMHMM`` broadcast to its
+        shapes, a ``None`` covariance prior replaced by the default of the
+        model as it is at that ``fit``, are kept apart from the
+        parameters.
 
         Parameters
         ----------
@@ -918,7 +948,14 @@ class _AbstractHMM(BaseEstimator):
         except BaseException:
             self._restore_derived_from_X(saved)
             raise
-        self.monitor_._reset()
+        monitor = self.monitor_
+        # The monitor the constructor built takes the values the model
+        # holds now; one assigned to monitor_ is used as it is.
+        if monitor is vars(self).get("_own_monitor", _ABSENT):
+            monitor.tol = self.tol
+            monitor.n_iter = self.n_iter
+            monitor.verbose = self.verbose
+        monitor._reset()
 
         # Since the values the M-step writes were last all finite: the
         # first that was not, with its iteration. A value can be infinite
@@ -926,7 +963,13 @@ class _AbstractHMM(BaseEstimator):
         # returns, so nothing is raised before the last M-step.
         first = None
         last = None
-        for iteration in range(1, self.n_iter + 1):
+        iterations = range(1, self.n_iter + 1)
+        # The estimates a prediction reads that no M-step below will set.
+        # Nothing is reported: a posterior whose total is zero gives NaN,
+        # which a prediction refuses by name.
+        with np.errstate(all="ignore"):
+            self._set_missing_estimates(mstep_runs=bool(iterations))
+        for iteration in iterations:
             stats, curr_logprob = self._do_estep(X, lengths)
 
             # Compute lower bound before updating model parameters
@@ -1786,6 +1829,16 @@ class _AbstractHMM(BaseEstimator):
     def _estep_begin(self):
         pass
 
+    def _set_missing_estimates(self, mstep_runs):
+        """
+        Set the point estimates a prediction reads that are not set and
+        that no M-step of this :meth:`fit` will set. :meth:`fit` calls it
+        once the start has passed its checks, before the first iteration;
+        *mstep_runs* tells whether an iteration follows.
+
+        The default sets nothing: the start sets every parameter.
+        """
+
     def _compute_lower_bound(self, curr_logprob):
         raise NotImplementedError("Must be overridden in subclass")
 
@@ -1903,7 +1956,11 @@ class BaseHMM(_AbstractHMM):
         )
         self.startprob_prior = startprob_prior
         self.transmat_prior = transmat_prior
-        self.monitor_ = ConvergenceMonitor(self.tol, self.n_iter, self.verbose)
+        # fit gives this monitor the model's n_iter, tol and verbose; one
+        # assigned to monitor_ later is used as it is.
+        self.monitor_ = self._own_monitor = ConvergenceMonitor(
+            self.tol, self.n_iter, self.verbose
+        )
 
     startprob_ = _ConvertedAttribute(np.asarray)
     transmat_ = _ConvertedAttribute(np.asarray)
@@ -2145,7 +2202,11 @@ class VariationalBaseHMM(_AbstractHMM):
 
         self.startprob_prior = startprob_prior
         self.transmat_prior = transmat_prior
-        self.monitor_ = ConvergenceMonitor(self.tol, self.n_iter, self.verbose)
+        # fit gives this monitor the model's n_iter, tol and verbose; one
+        # assigned to monitor_ later is used as it is.
+        self.monitor_ = self._own_monitor = ConvergenceMonitor(
+            self.tol, self.n_iter, self.verbose
+        )
 
     startprob_prior_ = _ConvertedAttribute(np.asarray)
     startprob_posterior_ = _ConvertedAttribute(np.asarray)
@@ -2433,16 +2494,28 @@ class VariationalBaseHMM(_AbstractHMM):
         if "s" in self.params:
             self.startprob_posterior_ = self.startprob_prior_ + stats["start"]
             # For compatability in _AbstractHMM
-            self.startprob_ = (
-                self.startprob_posterior_ / self.startprob_posterior_.sum()
-            )
+            self.startprob_ = _over_total(self.startprob_posterior_)
         if "t" in self.params:
             self.transmat_posterior_ = self.transmat_prior_ + stats["trans"]
             # For compatability in _AbstractHMM
-            self.transmat_ = (
-                self.transmat_posterior_
-                / self.transmat_posterior_.sum(axis=1)[:, None]
-            )
+            self.transmat_ = _over_row_totals(self.transmat_posterior_)
+
+    def _is_missing(self, letter, name, mstep_runs):
+        """
+        Whether the estimate *name* is not set and no M-step of this fit
+        will set it: its *letter* is not in ``params``, or no iteration
+        runs.
+        """
+        return not hasattr(self, name) and not (
+            mstep_runs and letter in self.params
+        )
+
+    def _set_missing_estimates(self, mstep_runs):
+        # The M-step's expressions, on the posteriors the fit starts with.
+        if self._is_missing("s", "startprob_", mstep_runs):
+            self.startprob_ = _over_total(self.startprob_posterior_)
+        if self._is_missing("t", "transmat_", mstep_runs):
+            self.transmat_ = _over_row_totals(self.transmat_posterior_)
 
     def _compute_lower_bound(self, curr_logprob):
         """

@@ -66,9 +66,24 @@ computed from invalid `lengths`. After `_init`, `_check` and `_store_checked`,
 and before the first E-step, `_check_X` checks `X` against the model. If one
 of these four raises, `fit` puts back what its start derived from `X`, as the
 class lists it in `_derived_from_X`: `n_features`, unless
-`_n_features_from_emissions` gives the number it set; for `GMMHMM` also its
-priors (a covariance prior filled from `None` keeps its number). The
+`_n_features_from_emissions` gives the number it set; for `GMMHMM` also the
+priors broadcast for the fit (`_broadcast_priors`); for `MultinomialHMM` the
+row totals of `X` it holds when built with `n_trials=None` (a model that held
+none keeps those of the refused `X`). The
 categorical models list nothing. Then the error propagates.
+
+Once the start and `_check_X` have passed, `fit` gives the monitor the
+constructor built (`_own_monitor`) the model's `n_iter`, `tol` and `verbose`;
+a monitor assigned to `monitor_` is used as it is.
+
+Then, before the first iteration, `fit` calls `_set_missing_estimates` in
+numpy's error state `all="ignore"`. The variational models set there the
+point estimates a prediction reads that are not set and that no M-step of the
+call will set, those whose letter is not in `params` and, when no iteration
+runs, all of them: `startprob_`, `transmat_`, `emissionprob_` and the stored
+covariances, by the functions their M-steps call (`_over_total`,
+`_over_row_totals`, `_scale_over_dof`). The other models set nothing there:
+`_init` starts each of their parameters.
 
 ```mermaid
 flowchart TD
@@ -76,7 +91,8 @@ flowchart TD
     B --> C["_check: shapes and values"]
     C --> S["_store_checked: what the checked parameters imply"]
     S --> X["_check_X: X against the model"]
-    X --> D["_do_estep"]
+    X --> M["_set_missing_estimates: estimates<br/>no M-step of this fit sets"]
+    M --> D["_do_estep"]
     D --> E["_compute_lower_bound"]
     E --> F["_do_mstep: new parameters<br/>(those named in params)"]
     F --> R["_non_finite_mstep_value: the first<br/>value not finite, or None"]
@@ -249,6 +265,7 @@ A model class supplies these hooks; the loop never changes per class:
 | `_check_for_prediction` | called by `score`/`score_samples`, `decode` and `sample` after `_check`, never by `fit`: the variational models test there the values only a prediction reads, `startprob_`, `transmat_` and `emissionprob_` finite and non-negative, `covars_` without NaN; the base class tests nothing |
 | `_check_X` | checks `X` against the model after `_check`, reading only: its number of columns, or for the categorical models that each symbol is a whole number from 0 to `n_features - 1` and that `X` is not boolean; then, for the multinomial and Poisson models, that each count is a non-negative whole number. The base class checks nothing, so a model that brings its own likelihood takes `X` as it is |
 | `_compute_likelihood` / `_compute_log_likelihood` | at least one implemented; the base class derives a missing one from the other |
+| `_set_missing_estimates` | called by `fit` once, before the first iteration, in numpy's error state `all="ignore"`: sets each point estimate a prediction reads that is not set and that no M-step of the call will set (its letter not in `params`, or no iteration). The variational models set `startprob_`, `transmat_`, `emissionprob_` and `_covars_` there from the posteriors, by their M-step's expressions; the base class sets nothing |
 | `_initialize_sufficient_statistics` | the empty dictionary of statistics |
 | `_accumulate_sufficient_statistics` | adds one sequence's statistics |
 | `_do_mstep` | sets the parameters named in `params` from the statistics |
@@ -259,7 +276,15 @@ A model class supplies these hooks; the loop never changes per class:
 | `_n_features_from_emissions` | the number of features the emission parameter implies (`means_`, `means_posterior_`, `emissionprob_`, `emissionprob_posterior_` or `lambdas_`) |
 
 `n_features` is set by `fit` alone, from `X` (`GaussianHMM` stores the width
-of `means_` in `_store_checked`); a prediction never sets it.
+of `means_` in `_store_checked`); a prediction never sets it. `fit` writes no
+other constructor parameter: each draw of the start builds its generator from
+`random_state` (`check_random_state`) and keeps none; a `MultinomialHMM` built
+with `n_trials=None` holds the row totals of its last `X` in
+`_n_trials_from_X`, which `_check` and `sample` read through `_get_n_trials`;
+`GMMHMM._init` holds the priors broadcast to the shapes of `_prior_shapes`, a
+`None` covariance prior replaced by the default of `_covar_prior_defaults`, in
+`_broadcast_priors` (`_priors_for`), which the M-step, its statistics and
+`_store_checked` read.
 `_get_n_features` returns it, or when it is not set the count the emission
 parameter implies; `aic`, `bic` and a spherical `covars_` read it there.
 `GaussianHMM` reads the width of `means_` once a `means_` of a valid shape is
@@ -291,6 +316,11 @@ The value is kept in the instance's `__dict__` under the parameter's own name,
 so `vars(model)` and a pickle hold what a plain attribute would.
 `_AbstractHMM.__setstate__` assigns these parameters again, so a pickle that
 holds one as a list loads it as an array. `_check` therefore only reads.
+The `covars_` of `GaussianHMM` and `VariationalGaussianHMM` is a property over
+`_covars_`: it returns one full matrix per state (`fill_covars`); its setter
+stores a copy, reduced to the type's layout when it is given one full matrix
+per state of the type's form (`_utils._covars_to_store`), and the M-steps
+write `_covars_` directly.
 
 `score` runs the forward pass alone; `score_samples`, `predict_proba` and
 `decode(algorithm="map")` run the forward and backward passes; none of them

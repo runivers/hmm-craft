@@ -1,6 +1,7 @@
 import copy
 import decimal
 import itertools
+import pickle
 import re
 import warnings
 
@@ -8,6 +9,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy import special
+from sklearn.base import clone
 
 from hmmcraft import _hmmc, base, hmm, vhmm
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
@@ -59,6 +61,258 @@ class TestMonitor:
         assert not out
         assert len(err.splitlines()) == n_iter
         assert len(m.history) == n_iter
+
+
+_MONITOR_MODELS = ["CategoricalHMM", "VariationalCategoricalHMM"]
+_MONITOR_X = np.random.RandomState(0).randint(0, 3, (30, 1))
+
+
+def _categorical_start(model):
+    """Give a ``CategoricalHMM`` its starting parameters, others nothing."""
+    if isinstance(model, hmm.CategoricalHMM):
+        model.startprob_ = np.array([0.6, 0.4])
+        model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+        model.emissionprob_ = np.array([[0.2, 0.3, 0.5], [0.5, 0.3, 0.2]])
+    return model
+
+
+def _monitor_model(name, **kwargs):
+    """
+    A two-state model of three symbols: a ``CategoricalHMM`` from set
+    parameters, or a ``VariationalCategoricalHMM`` from a seeded start.
+    """
+    if name == "CategoricalHMM":
+        return _categorical_start(
+            hmm.CategoricalHMM(2, init_params="", **kwargs)
+        )
+    return vhmm.VariationalCategoricalHMM(
+        2, n_features=3, random_state=0, **kwargs
+    )
+
+
+def _clone(model):
+    """scikit-learn's ``clone`` of one of the models above."""
+    cloned = clone(model)
+    assert isinstance(
+        cloned, (hmm.CategoricalHMM, vhmm.VariationalCategoricalHMM)
+    )
+    return cloned
+
+
+def _set_after_construction(model, how, **values):
+    """Set ``values`` on ``model`` with ``set_params``, by assignment, or
+    on a ``clone`` with ``set_params``; return the model to fit."""
+    if how == "set_params":
+        return model.set_params(**values)
+    if how == "assignment":
+        for name, value in values.items():
+            setattr(model, name, value)
+        return model
+    return _categorical_start(_clone(model).set_params(**values))
+
+
+@pytest.mark.parametrize("how", ["set_params", "assignment", "clone"])
+@pytest.mark.parametrize(
+    "built, changed, expected",
+    [
+        pytest.param(
+            {"n_iter": 2, "tol": -np.inf},
+            {"n_iter": 5},
+            {"n_iter": 5, "tol": -np.inf, "iter": 5},
+            id="larger-n_iter",
+        ),
+        pytest.param(
+            {"n_iter": 5, "tol": np.inf},
+            {"tol": -np.inf},
+            {"n_iter": 5, "tol": -np.inf, "iter": 5},
+            id="tol",
+        ),
+        pytest.param(
+            {"n_iter": 5, "tol": -np.inf},
+            {"n_iter": 2},
+            {"n_iter": 2, "tol": -np.inf, "iter": 2},
+            id="smaller-n_iter",
+        ),
+    ],
+)
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_fit_uses_n_iter_and_tol_set_after_construction(
+    name, built, changed, expected, how
+):
+    """
+    ``n_iter`` and ``tol`` set after construction reach the monitor the
+    constructor built: the fit runs that many iterations and the monitor
+    reports those values and that it converged.
+    """
+    model = _set_after_construction(
+        _monitor_model(name, **built), how, **changed
+    )
+    model.fit(_MONITOR_X)
+    monitor = model.monitor_
+    assert monitor.n_iter == expected["n_iter"]
+    assert monitor.tol == expected["tol"]
+    assert monitor.iter == expected["iter"]
+    assert len(monitor.history) == expected["iter"]
+    assert monitor.converged
+
+
+@pytest.mark.parametrize("built, changed", [(False, True), (True, False)])
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_fit_prints_as_verbose_set_after_construction(
+    name, built, changed, capsys
+):
+    """``verbose`` set after construction decides whether the iterations
+    are printed to stderr, one line each."""
+    model = _monitor_model(name, n_iter=3, tol=-np.inf, verbose=built)
+    model.set_params(verbose=changed)
+    model.fit(_MONITOR_X)
+    out, err = capsys.readouterr()
+    assert not out
+    assert len(err.splitlines()) == (3 if changed else 0)
+    assert model.monitor_.verbose is changed
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_fit_after_set_params_equals_the_fit_of_the_constructed_model(
+    name,
+):
+    """A model given ``n_iter`` and ``tol`` by ``set_params`` fits as the
+    model given them by its constructor: every fitted attribute equal as
+    bytes, and the monitor's values and history equal."""
+    model = _monitor_model(name, n_iter=1, tol=np.inf)
+    model.set_params(n_iter=5, tol=-np.inf).fit(_MONITOR_X)
+    expected = _monitor_model(name, n_iter=5, tol=-np.inf).fit(_MONITOR_X)
+
+    def fitted(m):
+        return {
+            key: (np.asarray(value).dtype, np.asarray(value).tobytes())
+            for key, value in vars(m).items()
+            if key.endswith("_") and key != "monitor_"
+        }
+
+    assert fitted(model) == fitted(expected)
+    for attribute in ["iter", "converged", "n_iter", "tol"]:
+        assert getattr(model.monitor_, attribute) == getattr(
+            expected.monitor_, attribute
+        )
+    assert list(model.monitor_.history) == list(expected.monitor_.history)
+
+
+class _SubclassedMonitor(ConvergenceMonitor):
+    """A monitor of a class other than ``ConvergenceMonitor``."""
+
+
+@pytest.mark.parametrize("monitor", ["plain", "subclass", "other-model"])
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_monitor_assigned_to_the_model_is_kept(name, monitor, capsys):
+    """A monitor assigned to ``monitor_``, of any class or another model's,
+    is used as it is: ``set_params`` of ``n_iter``, ``tol`` and
+    ``verbose`` does not reach it."""
+    if monitor == "plain":
+        assigned = ConvergenceMonitor(-np.inf, 3, False)
+    elif monitor == "subclass":
+        assigned = _SubclassedMonitor(-np.inf, 3, False)
+    else:
+        assigned = _monitor_model(
+            name, n_iter=3, tol=-np.inf, verbose=False
+        ).monitor_
+    model = _monitor_model(name)
+    model.monitor_ = assigned
+    model.set_params(n_iter=7, tol=1.0, verbose=True).fit(_MONITOR_X)
+    out, err = capsys.readouterr()
+    assert model.monitor_ is assigned
+    assert (assigned.tol, assigned.n_iter, assigned.verbose) == (
+        -np.inf,
+        3,
+        False,
+    )
+    assert assigned.iter == 3
+    assert not out and not err
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_constructed_model_keeps_its_monitor_across_fits(name):
+    """Refitting keeps the same monitor object, with its values; its
+    ``history`` holds the last fit's values only."""
+    model = _monitor_model(name, n_iter=3, tol=-np.inf)
+    monitor = model.monitor_
+    model.fit(_MONITOR_X)
+    X = _MONITOR_X[::-1]
+    expected = copy.deepcopy(model)
+    expected.monitor_ = ConvergenceMonitor(-np.inf, 3, False)
+    model.fit(X)
+    expected.fit(X)
+    assert model.monitor_ is monitor
+    assert (monitor.tol, monitor.n_iter, monitor.verbose) == (
+        -np.inf,
+        3,
+        False,
+    )
+    assert monitor.iter == 3
+    assert list(monitor.history) == list(expected.monitor_.history)
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_values_set_on_the_constructed_monitor_are_replaced_at_fit(name):
+    """``n_iter`` and ``tol`` set directly on the monitor the constructor
+    built are replaced by the model's at the next fit."""
+    model = _monitor_model(name, n_iter=5, tol=-np.inf)
+    model.monitor_.n_iter = 2
+    model.monitor_.tol = 1.0
+    model.fit(_MONITOR_X)
+    assert model.monitor_.n_iter == 5
+    assert model.monitor_.tol == -np.inf
+    assert model.monitor_.iter == 5
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_refused_fit_leaves_the_monitor_as_it_was(name):
+    """A fit refused before its iterations leaves the monitor's values
+    and history as the last fit left them."""
+    model = _monitor_model(name, n_iter=3, tol=-np.inf).fit(_MONITOR_X)
+    history = list(model.monitor_.history)
+    model.set_params(n_iter=5)
+    with pytest.raises(ValueError):
+        model.fit(np.array([[0], [3], [1]]))
+    assert model.monitor_.n_iter == 3
+    assert model.monitor_.iter == 3
+    assert list(model.monitor_.history) == history
+
+
+@pytest.mark.parametrize("copier", ["pickle", "deepcopy"])
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_pickled_or_copied_model_follows_its_parameters(name, copier):
+    """A pickled or deep-copied model keeps the monitor its constructor
+    built as its own: ``set_params`` reaches it."""
+    model = _monitor_model(name, n_iter=2, tol=-np.inf).fit(_MONITOR_X)
+    if copier == "pickle":
+        copied = pickle.loads(pickle.dumps(model))
+    else:
+        copied = copy.deepcopy(model)
+    assert copied.monitor_ is vars(copied)["_own_monitor"]
+    copied.set_params(n_iter=5).fit(_MONITOR_X)
+    assert copied.monitor_.n_iter == 5
+    assert copied.monitor_.iter == 5
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_model_pickled_without_its_monitor_mark_keeps_the_monitor(name):
+    """A model pickled by a version that did not mark the constructor's
+    monitor keeps the monitor it was pickled with, whatever ``set_params``
+    says; a ``clone`` of it follows its parameters."""
+    fitted = _monitor_model(name, n_iter=2, tol=-np.inf).fit(_MONITOR_X)
+    state = pickle.loads(pickle.dumps(fitted)).__getstate__()
+    state.pop("_own_monitor", None)
+    loaded = type(fitted).__new__(type(fitted))
+    loaded.__setstate__(state)
+    monitor = loaded.monitor_
+    loaded.set_params(n_iter=5).fit(_MONITOR_X)
+    assert loaded.monitor_ is monitor
+    assert monitor.n_iter == 2
+    assert monitor.iter == 2
+    cloned = _categorical_start(_clone(loaded)).fit(_MONITOR_X)
+    assert cloned.monitor_.n_iter == 5
+    assert cloned.monitor_.iter == 5
 
 
 class StubHMM(BaseHMM):
@@ -1072,10 +1326,10 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
     """
     A ``fit`` refused on ``X`` of another width leaves ``n_features`` as it
     was before the call, absent or ``None`` (a ``GaussianHMM`` keeps the
-    width of its ``means_``), and the priors of a ``GMMHMM`` as they were,
-    a covariance prior filled in from ``None`` as its number. A ``fit`` on
-    ``X`` of the model's width then equals a new model's fit, byte for
-    byte.
+    width of its ``means_``), and the priors of a ``GMMHMM`` as the objects
+    passed, the covariance priors ``None``. A ``fit`` on ``X`` of the
+    model's width then equals a new model's fit, byte for byte, and leaves
+    the priors as passed.
     """
     model, wrong, right = _refused_then_fitted(name)
     if before is None:
@@ -1089,21 +1343,185 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
         assert model.n_features is None
     else:
         assert "n_features" not in vars(model)
+    for p, value in priors.items():
+        assert getattr(model, p) is value
     if name == "GMMHMM":
-        for p in ["weights_prior", "means_prior", "means_weight"]:
-            assert getattr(model, p) is priors[p]
-        # the defaults of a "diag" model
-        assert type(model.covars_prior) is float
-        assert model.covars_prior == -1.5
-        assert type(model.covars_weight) is float
-        assert model.covars_weight == 0.0
+        assert model.covars_prior is None
+        assert model.covars_weight is None
     model.fit(right)
     fresh, _, fresh_right = _refused_then_fitted(name)
     fresh.fit(fresh_right)
     assert _fit_state(model) == _fit_state(fresh)
     assert model.n_features == fresh.n_features
-    for p in priors:
-        assert _as_bytes(getattr(model, p)) == _as_bytes(getattr(fresh, p))
+    for p, value in priors.items():
+        assert getattr(model, p) is value
+
+
+# The models that draw their emission start from random_state themselves.
+SEEDED_EMISSIONS = ["CategoricalHMM", "MultinomialHMM", "PoissonHMM"]
+# Keywords that leave fit no parameter to set: the categorical models are
+# given n_features, and the MultinomialHMM is given no n_trials.
+_GIVEN_PARAMETERS = {
+    "CategoricalHMM": {"n_features": 3},
+    "VariationalCategoricalHMM": {"n_features": 3},
+    "MultinomialHMM": {"n_trials": None},
+}
+
+
+def _model_case(name):
+    """The ``MODEL_CASES`` entry of ``name``: (id, factory, X)."""
+    return MODEL_CASES[MODEL_IDS.index(name)]
+
+
+def _fit_and_score(model, X):
+    """The state ``_fit_state`` gives after ``fit``, and the score."""
+    model.fit(X)
+    return _fit_state(model), _as_bytes(model.score(X))
+
+
+@pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
+def test_fit_leaves_every_constructor_parameter_as_passed(case):
+    """
+    ``get_params()`` after ``fit`` holds, for every parameter, the object
+    passed, with its bytes: ``random_state`` stays the seed, a
+    ``MultinomialHMM`` built without ``n_trials`` keeps ``None`` and the
+    ``GMMHMM`` priors keep their numbers and ``None``. The categorical
+    models are given ``n_features``, which ``fit`` sets when it is not.
+    """
+    name, factory, X = case
+    model = factory(2).set_params(**_GIVEN_PARAMETERS.get(name, {}))
+    before = model.get_params()
+    pickled = {key: pickle.dumps(value) for key, value in before.items()}
+    model.fit(X)
+    after = model.get_params()
+    assert after.keys() == before.keys()
+    for key, value in before.items():
+        assert after[key] is value, key
+        assert pickle.dumps(after[key]) == pickled[key], key
+
+
+@pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
+def test_a_second_fit_equals_the_first(case):
+    """
+    A second ``fit`` of a model seeded with an int, on the same ``X``,
+    equals the first, byte for byte: every fitted array, the monitor's
+    history and the score.
+    """
+    _, factory, X = case
+    model = factory(2)
+    first = _fit_and_score(model, X)
+    assert _fit_and_score(model, X) == first
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_a_fit_after_a_refused_fit_is_a_first_fit(name):
+    """
+    A ``fit`` refused after its start drew (an unknown ``implementation``,
+    read by the first E-step) leaves no generator behind: the next ``fit``
+    equals a new model's, byte for byte.
+    """
+    _, factory, X = _model_case(name)
+    model = factory(2).set_params(implementation="foo")
+    with pytest.raises(ValueError, match="implementation"):
+        model.fit(X)
+    assert model.random_state == 0
+    model.implementation = "log"
+    assert _fit_and_score(model, X) == _fit_and_score(factory(2), X)
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_sample_without_random_state_draws_from_the_seed(name):
+    """
+    After ``fit``, ``sample()`` without ``random_state`` of a model seeded
+    with an int draws from a new generator of that seed at each call: the
+    sample of ``random_state=0``, every time.
+    """
+    _, factory, X = _model_case(name)
+    model = factory(2).fit(X)
+    seeded = _as_bytes(model.sample(20, random_state=0))
+    assert _as_bytes(model.sample(20)) == seeded
+    assert _as_bytes(model.sample(20)) == seeded
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_sample_without_random_state_advances_a_generator_passed(name):
+    """
+    A model given a ``RandomState`` instance draws its samples from it,
+    each call where the last one stopped: two calls differ, and each equals
+    the draw of a copy of the instance taken after ``fit``.
+    """
+    _, factory, X = _model_case(name)
+    generator = np.random.RandomState(0)
+    model = factory(2).set_params(random_state=generator).fit(X)
+    twin = copy.deepcopy(generator)
+    first, second = _as_bytes(model.sample(20)), _as_bytes(model.sample(20))
+    assert first != second
+    assert _as_bytes(model.sample(20, random_state=twin)) == first
+    assert _as_bytes(model.sample(20, random_state=twin)) == second
+
+
+@pytest.mark.parametrize("copier", ["clone", "deepcopy", "pickle"])
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_a_clone_or_pickle_of_a_fitted_model_fits_as_a_new_model(name, copier):
+    """
+    A ``clone``, a deep copy or an unpickled copy of a fitted model seeded
+    with an int carries the seed: its ``fit`` and its ``sample()`` equal a
+    new model's, byte for byte.
+    """
+    _, factory, X = _model_case(name)
+    model = factory(2).fit(X)
+    if copier == "clone":
+        copied = clone(model)
+    elif copier == "deepcopy":
+        copied = copy.deepcopy(model)
+    else:
+        copied = pickle.loads(pickle.dumps(model))
+    assert isinstance(copied, BaseHMM)
+    assert copied.random_state == 0
+    new = factory(2)
+    assert _fit_and_score(copied, X) == _fit_and_score(new, X)
+    assert _as_bytes(copied.sample(20)) == _as_bytes(new.sample(20))
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_fit_without_random_state_leaves_none_and_draws_from_numpy(name):
+    """
+    With ``random_state=None``, ``fit`` draws from numpy's global generator
+    and leaves ``None``: two fits after the same ``np.random.seed`` are
+    equal, and a ``clone`` or an unpickled copy of the fitted model holds
+    ``None``.
+    """
+    _, factory, X = _model_case(name)
+    state = np.random.get_state()
+    try:
+        model = factory(2).set_params(random_state=None)
+        np.random.seed(0)
+        first = _fit_and_score(model, X)
+        assert model.random_state is None
+        np.random.seed(0)
+        assert _fit_and_score(model, X) == first
+    finally:
+        np.random.set_state(state)
+    cloned = clone(model)
+    assert isinstance(cloned, BaseHMM)
+    assert cloned.random_state is None
+    assert pickle.loads(pickle.dumps(model)).random_state is None
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_a_generator_passed_as_random_state_is_kept_and_advanced(name):
+    """
+    A ``RandomState`` instance given as ``random_state`` stays that object,
+    and ``fit`` draws from it where the last draw stopped: a second ``fit``
+    starts elsewhere and differs from the first.
+    """
+    _, factory, X = _model_case(name)
+    generator = np.random.RandomState(0)
+    model = factory(2).set_params(random_state=generator)
+    first = _fit_and_score(model, X)
+    assert model.random_state is generator
+    assert _fit_and_score(model, X) != first
+    assert model.random_state is generator
 
 
 EM_NAMES = [
@@ -2531,7 +2949,8 @@ def test_e_step_values_are_removed_after_a_fit_and_when_a_hook_raises(case):
     """
     The E-step's private list does not outlive ``fit``, also when a hook
     raises; every name ``fit`` adds to the instance ends in an underscore,
-    but ``n_features``, which the start sets.
+    but ``n_features``, which the start sets, and for a ``GMMHMM``
+    ``_broadcast_priors``, the priors as its M-step reads them.
     """
     _, model, X, error = case
     before = set(vars(model))
@@ -2545,7 +2964,10 @@ def test_e_step_values_are_removed_after_a_fit_and_when_a_hook_raises(case):
     added = {
         name for name in set(vars(model)) - before if not name.endswith("_")
     }
-    assert added <= {"n_features"}
+    allowed = {"n_features"}
+    if isinstance(model, hmm.GMMHMM):
+        allowed.add("_broadcast_priors")
+    assert added <= allowed
 
 
 # A value the last M-step left NaN or infinite --------------------------------
@@ -3000,14 +3422,6 @@ def test_a_fit_infinite_at_its_end_raises_naming_its_last_iteration(
     assert np.isinf(np.asarray(model.covars_)).any()
 
 
-def test_fit_without_iterations_reads_nothing():
-    """``n_iter=0`` runs no M-step: ``fit`` returns, also on a variational
-    model that has no ``startprob_`` yet."""
-    model = vhmm.VariationalCategoricalHMM(2, n_iter=0, random_state=0)
-    model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
-    assert not hasattr(model, "startprob_")
-
-
 def test_a_value_params_leaves_out_is_not_read():
     """
     A NaN ``startprob_`` assigned before a fit that does not update it
@@ -3042,6 +3456,272 @@ def test_a_value_the_m_step_never_assigns_is_skipped():
     model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
     assert not hasattr(model, "startprob_")
     assert len(model.monitor_.history) == 2
+
+
+# The point estimates of a variational model that no M-step sets --------------
+
+VI_SYMBOLS = np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T
+# point estimate -> its letter in ``params``
+_VI_LETTERS = {"startprob_": "s", "transmat_": "t", "emissionprob_": "e"}
+
+
+def _vi_model(kind, params, n_iter, **kwargs):
+    """
+    ``(model, X)``: a ``VariationalCategoricalHMM`` on ``VI_SYMBOLS`` when
+    *kind* is ``"categorical"``, else a ``VariationalGaussianHMM`` of that
+    covariance type on 100 normal samples of two features; two states.
+    """
+    if kind == "categorical":
+        model = vhmm.VariationalCategoricalHMM(
+            2, n_iter=n_iter, random_state=0, params=params, **kwargs
+        )
+        return model, VI_SYMBOLS
+    model = vhmm.VariationalGaussianHMM(
+        2, kind, n_iter=n_iter, random_state=0, params=params, **kwargs
+    )
+    return model, np.random.RandomState(10).normal(size=(100, 2))
+
+
+def _every_letter(kind):
+    return "ste" if kind == "categorical" else "stmc"
+
+
+def _estimates_by_hand(model):
+    """
+    The point estimates of the variational *model* computed from its
+    posteriors as its M-step computes them: the start posterior over its
+    total, each row of a matrix over its own.
+    """
+    start = np.asarray(model.startprob_posterior_)
+    trans = np.asarray(model.transmat_posterior_)
+    estimates = {
+        "startprob_": start / start.sum(),
+        "transmat_": trans / trans.sum(axis=1)[:, None],
+    }
+    if isinstance(model, vhmm.VariationalCategoricalHMM):
+        emission = np.asarray(model.emissionprob_posterior_)
+        estimates["emissionprob_"] = emission / emission.sum(axis=1)[:, None]
+    return estimates
+
+
+def _missing_estimates(model, params, n_iter):
+    """The names of the estimates of *model* no M-step of the fit sets."""
+    names = ["startprob_", "transmat_"]
+    if isinstance(model, vhmm.VariationalCategoricalHMM):
+        names.append("emissionprob_")
+    return {
+        name for name in names if n_iter < 1 or _VI_LETTERS[name] not in params
+    }
+
+
+def _without_missing_estimates(model):
+    """
+    Make ``model`` fit as a loop with no step before it: its
+    ``_set_missing_estimates`` sets nothing.
+    """
+    cls = type(model)
+
+    class WithoutMissingEstimates(cls):
+        def _set_missing_estimates(self, mstep_runs):
+            """Set nothing."""
+
+    model.__class__ = WithoutMissingEstimates
+    return model
+
+
+def _recording_missing_estimates(model):
+    """
+    Make ``model`` record the attributes its ``_set_missing_estimates``
+    adds; return the list they are appended to.
+    """
+    cls = type(model)
+    added = []
+
+    class RecordingMissingEstimates(cls):
+        def _set_missing_estimates(self, mstep_runs):
+            before = set(vars(self))
+            super()._set_missing_estimates(mstep_runs)
+            added.extend(sorted(set(vars(self)) - before))
+
+    model.__class__ = RecordingMissingEstimates
+    return added
+
+
+VI_KINDS = ["categorical", "spherical", "diag", "full", "tied"]
+VI_LETTER_CASES = [
+    (kind, params, n_iter)
+    for kind in VI_KINDS
+    for params in (
+        ("te", "se", "st") if kind == "categorical" else ("tmc", "smc")
+    )
+    for n_iter in (1, 5)
+] + [(kind, _every_letter(kind), 0) for kind in VI_KINDS]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "n_iter"),
+    VI_LETTER_CASES,
+    ids=["-".join(map(str, case)) for case in VI_LETTER_CASES],
+)
+def test_a_variational_fit_sets_the_estimates_no_m_step_sets(
+    kind, params, n_iter
+):
+    """
+    ``fit`` of a variational model sets each point estimate a prediction
+    reads whose letter is not in ``params``, and each one when ``n_iter`` is
+    0: the posterior the fit starts with over its total, each row over its
+    own for ``transmat_`` and ``emissionprob_``, as the M-step computes it.
+    The model then predicts, scores and samples. After ``n_iter=0`` the
+    monitor has run no iteration and ``state_occupancy_`` is not set.
+    """
+    model, X = _vi_model(kind, params, n_iter)
+    assert model.fit(X) is model
+    expected = _estimates_by_hand(model)
+    missing = _missing_estimates(model, params, n_iter)
+    assert missing
+    for name in missing:
+        value = getattr(model, name)
+        assert (value.dtype, value.shape, value.tobytes()) == (
+            expected[name].dtype,
+            expected[name].shape,
+            expected[name].tobytes(),
+        ), name
+    assert model.predict(X).shape == (len(X),)
+    assert np.isfinite(model.score(X))
+    assert np.isfinite(model.predict_proba(X)).all()
+    sample, states = model.sample(5, random_state=0)
+    assert np.isfinite(sample).all()
+    assert states.shape == (5,)
+    if n_iter == 0:
+        assert model.monitor_.iter == 0
+        assert not model.monitor_.history
+        assert model.monitor_.converged
+        assert not hasattr(model, "state_occupancy_")
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+@pytest.mark.parametrize("kind", ["categorical", "diag", "full"])
+def test_a_fit_with_every_letter_is_the_fit_without_that_step(
+    kind, state, caplog
+):
+    """
+    A variational fit with every letter in ``params`` and iterations to run
+    sets no estimate before the loop and returns what the loop with no such
+    step returns: the error, the fitted arrays and the history as bytes, the
+    warnings and the log records, under the suite's error state
+    (``all="warn"``), ``all="raise"`` and ``all="ignore"``.
+    """
+    model, X = _vi_model(kind, _every_letter(kind), 5)
+    added = _recording_missing_estimates(model)
+    got = _fit_outcome(model, X, None, state, caplog)
+    plain = _without_missing_estimates(
+        _vi_model(kind, _every_letter(kind), 5)[0]
+    )
+    expected = _fit_outcome(plain, X, None, state, caplog)
+    assert added == []
+    assert got == expected
+
+
+VI_RETURNING_CASES = [
+    ("categorical", "te", 5),
+    ("categorical", "st", 5),
+    ("full", "tmc", 5),
+    ("diag", "tmc", 5),
+    ("categorical", "ste", 0),
+    ("full", "stmc", 0),
+]
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+@pytest.mark.parametrize(
+    ("kind", "params", "n_iter"),
+    VI_RETURNING_CASES,
+    ids=["-".join(map(str, case)) for case in VI_RETURNING_CASES],
+)
+def test_a_fit_with_a_letter_left_out_keeps_its_other_arrays(
+    kind, params, n_iter, state, caplog
+):
+    """
+    A variational fit with a letter left out of ``params``, or with no
+    iteration, adds the estimates no M-step sets and changes nothing else:
+    every other fitted array and the history as bytes, the error, the
+    warnings and the log records are those of the loop with no step before
+    it, under the suite's error state (``all="warn"``), ``all="raise"`` and
+    ``all="ignore"``.
+    """
+    model, X = _vi_model(kind, params, n_iter)
+    got = _fit_outcome(model, X, None, state, caplog)
+    plain = _without_missing_estimates(_vi_model(kind, params, n_iter)[0])
+    expected = _fit_outcome(plain, X, None, state, caplog)
+    added = set(got[1]) - set(expected[1])
+    missing = _missing_estimates(model, params, n_iter)
+    if got[0] is None:
+        assert added == missing
+    else:
+        assert added <= missing
+    arrays = {k: v for k, v in got[1].items() if k not in added}
+    assert (got[0], arrays, *got[2:]) == expected
+
+
+VI_REFIT_CASES = [
+    ("categorical", "te", 5),
+    ("categorical", "se", 5),
+    ("categorical", "st", 5),
+    ("categorical", "ste", 0),
+    ("full", "tmc", 5),
+    ("full", "smc", 5),
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "n_iter"),
+    VI_REFIT_CASES,
+    ids=["-".join(map(str, case)) for case in VI_REFIT_CASES],
+)
+def test_a_refit_keeps_an_estimate_it_does_not_update(kind, params, n_iter):
+    """
+    A variational model fitted with every letter, then fitted again with a
+    letter left out of ``params`` or with no iteration, keeps the first
+    fit's value of each estimate the second fit does not update, though the
+    second fit drew its posterior again.
+    """
+    model, X = _vi_model(kind, _every_letter(kind), 5)
+    model.fit(X)
+    before = {
+        name: getattr(model, name).copy() for name in _estimates_by_hand(model)
+    }
+    model.set_params(params=params, n_iter=n_iter)
+    model.fit(X)
+    from_posteriors = _estimates_by_hand(model)
+    kept = _missing_estimates(model, params, n_iter)
+    assert kept
+    for name in kept:
+        value = getattr(model, name)
+        assert value.tobytes() == before[name].tobytes(), name
+        assert value.tobytes() != from_posteriors[name].tobytes(), name
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+def test_a_kept_posterior_with_a_zero_total_reports_nothing_in_fit(state):
+    """
+    A start posterior whose total is zero, kept by a fit with no iteration,
+    gives a NaN ``startprob_`` and no warning in ``fit``, under the suite's
+    error state (``all="warn"``), ``all="raise"`` and ``all="ignore"``; a
+    prediction refuses it, naming ``startprob_``.
+    """
+    model, X = _vi_model("categorical", "te", 0, init_params="te")
+    model.startprob_prior_ = np.full(2, 0.5)
+    model.startprob_posterior_ = np.zeros(2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with np.errstate(**state):
+            assert model.fit(X) is model
+    assert not caught
+    assert np.isnan(np.asarray(model.startprob_)).all()
+    with pytest.raises(
+        ValueError, match=r"^startprob_ must contain only finite values$"
+    ):
+        model.predict(X)
 
 
 def test_a_state_no_transition_leaves_logs_and_returns(caplog):

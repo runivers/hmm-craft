@@ -217,9 +217,10 @@ _NEEDS_WIDER_LONG_DOUBLE = pytest.mark.skipif(
             np.float64,
         ),
         (
-            lambda: (
-                np.arange(6.0, dtype=np.longdouble).reshape(2, 3, order="F")
-                / 3
+            # Converted after the division: where long double is double,
+            # dividing a long double array can return float64.
+            lambda: (np.arange(6.0).reshape(2, 3, order="F") / 3).astype(
+                np.longdouble
             ),
             np.float64,
         ),

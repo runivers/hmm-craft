@@ -690,6 +690,35 @@ def test_covars_before_n_features():
     assert model.covars_.tobytes() == expected.tobytes()
 
 
+@pytest.mark.parametrize(
+    "covariance_type", ["full", "diag", "spherical", "tied"]
+)
+def test_covars_returned_can_be_assigned_back(covariance_type):
+    """
+    The matrices ``covars_`` returns, assigned to a model of the same type,
+    give the same ``covars_``, dtype and bytes; the model stores the
+    source's layout and values, in the dtype ``covars_`` returns.
+    """
+    X = np.random.RandomState(10).normal(size=(100, 3))
+    source = vhmm.VariationalGaussianHMM(
+        2, covariance_type, random_state=0, n_iter=5
+    ).fit(X)
+    target = vhmm.VariationalGaussianHMM(2, covariance_type)
+    target.means_posterior_ = source.means_posterior_
+    covars = source.covars_
+    assert covars is not None
+    target.covars_ = covars
+    for got, want in [
+        (target.covars_, covars),
+        (target._covars_, np.asarray(source._covars_, dtype=covars.dtype)),
+    ]:
+        assert (got.dtype, got.shape, got.tobytes()) == (
+            want.dtype,
+            want.shape,
+            want.tobytes(),
+        )
+
+
 def _copy_fitted(source, model):
     """Give *model* every fitted attribute of *source* but the monitor."""
     for name, value in vars(source).items():
@@ -792,3 +821,58 @@ def test_list_start_and_transition_posteriors_fit(covariance_type):
         from_lists.means_posterior_.tobytes()
         == from_arrays.means_posterior_.tobytes()
     )
+
+
+def _copy_posteriors(source, model):
+    """Give *model* the priors and posteriors of *source*, and nothing else."""
+    for name, value in vars(source).items():
+        if name.endswith(("_prior_", "_posterior_")):
+            setattr(model, name, value)
+
+
+@pytest.mark.parametrize(("params", "n_iter"), [("stm", 5), ("stmc", 0)])
+@pytest.mark.parametrize(
+    "covariance_type", ["full", "diag", "spherical", "tied"]
+)
+def test_fit_sets_covars_from_assigned_posteriors(
+    covariance_type, params, n_iter
+):
+    """
+    A model given its priors and posteriors and no covariances, fitted with
+    ``"c"`` left out of ``params`` or with no iteration, stores as its
+    covariances ``scale_posterior_`` over ``dof_posterior_``, as the M-step
+    computes them, and predicts.
+    """
+    X = np.random.RandomState(10).normal(size=(100, 2))
+    fitted = vhmm.VariationalGaussianHMM(
+        2, covariance_type, random_state=0, n_iter=5
+    ).fit(X)
+    model = vhmm.VariationalGaussianHMM(
+        2,
+        covariance_type,
+        init_params="",
+        params=params,
+        random_state=0,
+        n_iter=n_iter,
+    )
+    _copy_posteriors(fitted, model)
+    assert not hasattr(model, "_covars_")
+    assert model.fit(X) is model
+    scale = np.asarray(model.scale_posterior_)
+    dof = np.asarray(model.dof_posterior_)
+    if covariance_type == "full":
+        expected = scale / dof[:, None, None]
+    elif covariance_type == "diag":
+        expected = scale / dof[:, None]
+    else:
+        expected = scale / dof
+    stored = model._covars_
+    assert (stored.dtype, stored.shape, stored.tobytes()) == (
+        expected.dtype,
+        expected.shape,
+        expected.tobytes(),
+    )
+    covars = model.covars_
+    assert covars is not None
+    assert covars.shape == (2, 2, 2)
+    assert model.predict(X).shape == (100,)

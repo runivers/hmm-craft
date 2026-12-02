@@ -86,12 +86,9 @@ class _MStepAsWritten(GMMHMM):
         super(GMMHMM, self)._do_mstep(stats)
         nf = self.n_features
         nm = self.n_mix
-        # The priors as fit stores them: arrays of the shapes of
-        # _prior_shapes.
-        prior = {
-            name: np.asarray(getattr(self, name))
-            for name, _ in self._prior_shapes(nf)
-        }
+        # The priors as fit holds them for the M-step: arrays of the
+        # shapes of _prior_shapes.
+        prior = self._broadcast_priors
         lambdas, mus = prior["means_weight"], prior["means_prior"]
 
         if "w" in self.params:
@@ -1371,6 +1368,49 @@ def test_stack_screen_sets_no_floating_point_flag():
     ).reshape(2, 2, 2, 2)
     with np.errstate(all="raise"):
         assert hmm._covars_pass_on_stack(covars)
+
+
+@pytest.mark.parametrize("covariance_type", ["tied", "full"])
+@pytest.mark.parametrize(
+    "dtype, expected",
+    [
+        pytest.param(np.float64, True, id="float64"),
+        pytest.param(
+            np.dtype(np.float64).newbyteorder(), False, id="float64-non-native"
+        ),
+        pytest.param(np.longdouble, False, id="long double"),
+        pytest.param(np.float32, False, id="float32"),
+    ],
+)
+def test_stack_screen_decides_a_native_float64_stack_alone(
+    covariance_type, dtype, expected
+):
+    """
+    The stack test decides only a native float64 stack; every other dtype,
+    long double included where it compares equal to float64, is left to the
+    tests made one matrix at a time.
+    """
+    covars = _stack(covariance_type, {}).astype(dtype)
+    assert hmm._covars_pass_on_stack(covars) is expected
+
+
+@pytest.mark.parametrize("covariance_type", ["tied", "full"])
+def test_long_double_covariances_score_and_sample_as_float64(covariance_type):
+    """
+    A model whose covariances are long double scores and samples as the
+    same model with float64 covariances.
+    """
+    covars = _stack(covariance_type, {})
+    X = np.random.RandomState(0).normal(size=(10, 3))
+    narrow = _gmm_with(covariance_type, covars)
+    wide = _gmm_with(covariance_type, covars.astype(np.longdouble))
+    assert wide.score(X) == narrow.score(X)
+    for got, want in zip(
+        wide.sample(5, random_state=0),
+        narrow.sample(5, random_state=0),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(got, want)
 
 
 @pytest.mark.parametrize("implementation", ["scaling", "log"])

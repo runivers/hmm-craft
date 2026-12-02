@@ -17,7 +17,11 @@ cases: models whose scaled forward pass underflows on one sample, in a
 prediction and in a fit with ``implementation="scaling"``. Then come the
 fits on many short sequences, then the added families (priors, a
 left-to-right chain, sequences of one sample at four features, models built
-by ``set_params``) and their pickled models. It refuses to run unless the
+by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor,
+variational models fitted with one letter left out of ``params``, the
+models that drew their emission start from ``random_state`` fitted twice or
+sampled without it, and a ``GMMHMM`` fitted as ``tied`` and then as
+``full``) and their pickled models. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -134,6 +138,21 @@ EXCEPTIONS = {
             "aic and bic of a GMMHMM count the free mixture weights of "
             "every state, not of one"
         ),
+    ),
+    "E11": (
+        "hmm-craft issue 35",
+        (
+            "n_iter, tol and verbose set after construction reach the "
+            "monitor the constructor built"
+        ),
+    ),
+    "E12": (
+        "hmm-craft issue 36",
+        "fit leaves random_state and n_trials as passed",
+    ),
+    "E13": (
+        "hmm-craft issue 36",
+        "fit leaves the GMMHMM priors as passed",
     ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
@@ -501,6 +520,33 @@ _SET_PARAMS_CLASSES = (
     ("VariationalGaussianHMM", "gauss3"),
     ("VariationalCategoricalHMM", "cat"),
 )
+# The set_params cases, besides the four-feature GaussianHMM fits, that a
+# set_params-monitor case takes as its twin: one per variational class.
+_SET_PARAMS_MONITOR_TWINS = (
+    ("VariationalGaussianHMM", "full", "log"),
+    ("VariationalCategoricalHMM", None, "log"),
+)
+# The refit cases: the models that drew their emission start from a
+# generator they then kept in random_state, each fitted twice ("refit",
+# compared under E12 with its twin, the main seeded case) or once with two
+# more samples ("sample"; the MultinomialHMM built with n_trials=None).
+_REFIT_CLASSES = (
+    ("CategoricalHMM", "cat"),
+    ("MultinomialHMM", "multi"),
+    ("PoissonHMM", "pois"),
+)
+# The leftover cases: a GMMHMM with as many mixture components as states on
+# the four-feature data, fitted as "full" (the twin) or as "tied" and then
+# as "full" on the same object ("tied-then-full", compared under E13 with
+# its twin). 0.3.3's tied arrays of the priors then broadcast to the full
+# shapes, so its second fit kept the tied covariance weight.
+_LEFTOVER_N_MIX = 3
+# The letters cases: each variational class with one letter left out of
+# params, the point estimate of that letter then set by no M-step.
+_LETTERS_CLASSES = (
+    ("VariationalCategoricalHMM", "cat", ("te", "se", "st")),
+    ("VariationalGaussianHMM", "gauss3", ("tmc", "smc")),
+)
 
 
 def _covariances(cls):
@@ -519,11 +565,16 @@ def _added_case(
     params=None,
     tol="default",
     build=None,
+    twin=None,
+    n_trials=N_TRIALS,
+    n_mix=None,
 ):
     stat_key = _CLASSES[cls][1]
     name = _case_name(cls, data, cov, start, impl, params, tol)
     if prior is not None:
         name += "|prior=" + prior
+    if n_mix is not None:
+        name += f"|n_mix={n_mix}"
     if build is not None:
         name += "|" + build
     case = {
@@ -544,6 +595,12 @@ def _added_case(
     }
     if build is not None:
         case["build"] = build
+    if twin is not None:
+        case["twin"] = twin
+    if n_trials != N_TRIALS:
+        case["n_trials"] = n_trials
+    if n_mix is not None:
+        case["n_mix"] = n_mix
     return case
 
 
@@ -616,7 +673,90 @@ def _added_cases():
         for cov in _covariances(cls)
         for impl in IMPLEMENTATIONS
     ]
-    return prior_cases + lr_cases + wide_cases + set_params_cases
+    # Built with stale n_iter and tol, then given every keyword by
+    # set_params: each fits as its twin only where set_params reaches the
+    # monitor the constructor built (E11).
+    monitor_cases = [
+        _added_case(
+            c["cls"],
+            c["data"],
+            c["cov"],
+            c["start"],
+            c["impl"],
+            "set_params",
+            c["prior"],
+            params=c["params"],
+            tol=c["tol"],
+            build="set_params-monitor",
+            twin=c["name"],
+        )
+        for c in wide_cases + set_params_cases
+        if (c["cls"] == "GaussianHMM" and c["family"] == "wide")
+        or (c["cls"], c["cov"], c["impl"]) in _SET_PARAMS_MONITOR_TWINS
+    ]
+    letters_cases = [
+        _added_case(cls, data, cov, "seeded", impl, "letters", params=params)
+        for cls, data, variants in _LETTERS_CLASSES
+        for cov in _covariances(cls)
+        for impl in IMPLEMENTATIONS
+        for params in variants
+    ]
+    refit_cases = []
+    for cls, data in _REFIT_CLASSES:
+        for impl in IMPLEMENTATIONS:
+            twin = _case_name(cls, data, None, "seeded", impl, None, "default")
+            refit_cases += [
+                _added_case(
+                    cls,
+                    data,
+                    None,
+                    "seeded",
+                    impl,
+                    "refit",
+                    build="refit",
+                    twin=twin,
+                ),
+                _added_case(
+                    cls,
+                    data,
+                    None,
+                    "seeded",
+                    impl,
+                    "refit",
+                    build="sample",
+                    n_trials=None if cls == "MultinomialHMM" else N_TRIALS,
+                ),
+            ]
+    leftover_cases = []
+    for impl in IMPLEMENTATIONS:
+        keywords = {"n_mix": _LEFTOVER_N_MIX}
+        twin = _added_case(
+            "GMMHMM", "wide4", "full", "seeded", impl, "leftover", **keywords
+        )
+        leftover_cases += [
+            twin,
+            _added_case(
+                "GMMHMM",
+                "wide4",
+                "tied",
+                "seeded",
+                impl,
+                "leftover",
+                build="tied-then-full",
+                twin=twin["name"],
+                **keywords,
+            ),
+        ]
+    return (
+        prior_cases
+        + lr_cases
+        + wide_cases
+        + set_params_cases
+        + monitor_cases
+        + letters_cases
+        + refit_cases
+        + leftover_cases
+    )
 
 
 def _class_cases(cls, stat_key, families, variants):
@@ -767,9 +907,9 @@ def _model_keywords(case):
     if case["tol"] == "neginf":
         kw["tol"] = -np.inf
     if name == "GMMHMM":
-        kw["n_mix"] = 2
+        kw["n_mix"] = case.get("n_mix", 2)
     if name == "MultinomialHMM":
-        kw["n_trials"] = N_TRIALS
+        kw["n_trials"] = case.get("n_trials", N_TRIALS)
     if case.get("n_threads", 1) != 1:
         kw["n_threads"] = case["n_threads"]
     return kw
@@ -840,9 +980,13 @@ def _prior_keywords(case, truth):
     return kw
 
 
-# The keywords that reach the convergence monitor only when given to the
-# constructor: a model built by set_params receives them there.
+# The keywords of the convergence monitor. 0.3.3's monitor takes them from
+# the constructor only, so a set_params case gives them there; a
+# set_params-monitor case gives the constructor the stale values below and
+# set_params every keyword, these included.
 _MONITOR_KEYWORDS = ("n_iter", "tol", "verbose")
+_STALE_N_ITER = 1
+_STALE_TOL = np.inf
 
 
 def build_model(modules, case, data):
@@ -852,6 +996,12 @@ def build_model(modules, case, data):
     if case.get("build") == "set_params":
         monitor = {k: kw.pop(k) for k in _MONITOR_KEYWORDS if k in kw}
         model = cls(**monitor)
+        model.set_params(**kw)
+    elif case.get("build") == "set_params-monitor":
+        stale = {"n_iter": _STALE_N_ITER}
+        if "tol" in kw:
+            stale["tol"] = _STALE_TOL
+        model = cls(**stale)
         model.set_params(**kw)
     else:
         model = cls(**kw)
@@ -1031,6 +1181,50 @@ def _recording_class(cls, stat_key):
     return Recorder
 
 
+def _is_reference(modules):
+    return modules["vhmm"].__name__.split(".")[0] == "hmmlearn"
+
+
+def _fit(modules, model, case, X, lengths):
+    """
+    Fit ``model``. hmmlearn's model of a ``letters`` case is given, by
+    assignment, the point estimates its ``fit`` does not set: a uniform
+    ``transmat_`` before the fit where ``"t"`` is left out (0.3.3's loop reads
+    its row sums after each M-step), and after the fit each estimate whose
+    letter is left out, from its posterior. Those estimates are compared
+    with this script's transcription of 0.3.3's M-step (the posterior over
+    its total, each row over its own for the matrices), not with code 0.3.3
+    ran; the posteriors, the monitor's history and the predictions are
+    0.3.3's own. This package's model is fitted as it is: it must set the
+    same estimates itself. The model of a ``refit`` case is fitted twice;
+    that of a ``tied-then-full`` case is fitted, given
+    ``covariance_type="full"`` and fitted again.
+    """
+    assign = case.get("family") == "letters" and _is_reference(modules)
+    letters = case["params"] or ""
+    if assign and "t" not in letters:
+        model.transmat_ = np.full(
+            (N_COMPONENTS, N_COMPONENTS), 1 / N_COMPONENTS
+        )
+    model.fit(X, lengths)
+    if case.get("build") == "refit":
+        model.fit(X, lengths)
+    elif case.get("build") == "tied-then-full":
+        model.covariance_type = "full"
+        model.fit(X, lengths)
+    if not assign:
+        return
+    if "s" not in letters:
+        start = model.startprob_posterior_
+        model.startprob_ = start / start.sum()
+    if "t" not in letters:
+        trans = model.transmat_posterior_
+        model.transmat_ = trans / trans.sum(axis=1)[:, None]
+    if "e" not in letters and hasattr(model, "emissionprob_posterior_"):
+        emission = model.emissionprob_posterior_
+        model.emissionprob_ = emission / emission.sum(axis=1)[:, None]
+
+
 def _fit_recorded(modules, case, data, plain_arrays):
     """Refit with the recording subclass; check it changed nothing."""
     recorder_cls = _recording_class(
@@ -1040,7 +1234,7 @@ def _fit_recorded(modules, case, data, plain_arrays):
     np.random.seed(GLOBAL_SEED)
     model = build_model(modules, case, data)
     model.__class__ = recorder_cls
-    model.fit(data["X"], data["lengths"])
+    _fit(modules, model, case, data["X"], data["lengths"])
     arrays = _model_arrays(model)
     for key in sorted(set(arrays) | set(plain_arrays)):
         if (
@@ -1064,7 +1258,7 @@ def _dump_fit(modules, case, data, pickle_dir):
     model = build_model(modules, case, data)
     params = None
     try:
-        model.fit(X, lengths)
+        _fit(modules, model, case, X, lengths)
     except Exception as exc:  # noqa: BLE001
         errors["fit"] = _error(exc)
     arrays.update(_model_arrays(model))
@@ -1075,7 +1269,26 @@ def _dump_fit(modules, case, data, pickle_dir):
         if pickle_dir is not None:
             blob = pickle.dumps(model)
             (pickle_dir / f"{case['index']:04d}.pkl").write_bytes(blob)
+        if case.get("build") == "sample":
+            _sample_from_the_model(model, arrays, errors)
     return {"meta": case, "arrays": arrays, "errors": errors, "params": params}
+
+
+def _sample_from_the_model(model, arrays, errors):
+    """
+    Record a sample drawn with ``random_state=MODEL_SEED``, then one drawn
+    from the model's own ``random_state``. Last, since the second may
+    advance a generator the model holds.
+    """
+    run, put = _recorders(arrays, errors, "")
+    for label, keywords in (
+        ("sample_model_seed", {"random_state": MODEL_SEED}),
+        ("sample_unseeded", {}),
+    ):
+        out = run(label, lambda k=keywords: model.sample(N_SAMPLES, **k))
+        if out is not None:
+            put(label + "_X", out[0])
+            put(label + "_states", out[1])
 
 
 def _underflow_model(modules, case, data):
@@ -1562,6 +1775,9 @@ class Result:
         self.differences = []
         self.fired = Counter()
         self.examples = {}
+        # Cases compared, equal, with their twin's reference, by the
+        # exception that swapped it (E11 counts its own in ``fired``).
+        self.swapped = Counter()
         self.n_cases = 0
         self.n_arrays = 0
         self.ref_environment = None
@@ -2077,6 +2293,9 @@ def _rule_e3(case, key):
     if (
         key != "decode_map_logprob"
         or "predict_proba" not in case.ref["arrays"]
+        # A decode that one package did not record stays a difference.
+        or key not in case.ref["arrays"]
+        or key not in case.fork["arrays"]
     ):
         return False
     posteriors = case.ref["arrays"]["predict_proba"]
@@ -2160,13 +2379,254 @@ def _rule_e10(case, key):
     return True
 
 
+# E12: the classes whose fit stored the generator of its emission draw in
+# random_state, and the keys ``_model_arrays`` records from that generator.
+_E12_CLASSES = ("CategoricalHMM", "MultinomialHMM", "PoissonHMM")
+_E12_GENERATOR_KEYS = (
+    "random_state_key",
+    "random_state_pos",
+    "random_state_gauss",
+)
+# The sample drawn without random_state -> the one drawn with MODEL_SEED.
+_E12_SAMPLES = {
+    "sample_unseeded_X": "sample_model_seed_X",
+    "sample_unseeded_states": "sample_model_seed_states",
+}
+
+
+def _rule_e12(case, key):
+    """
+    What ``fit`` no longer writes into ``random_state`` and ``n_trials``,
+    for the three classes that wrote them, outside the pickled cases.
+
+    ``params:random_state``: 0.3.3's generator against ``MODEL_SEED`` here.
+    A generator key: in 0.3.3's dump only, this package's parameter being
+    ``MODEL_SEED`` or not recorded (a fit that raised). ``params:n_trials``
+    of a fit built with ``n_trials=None``: 0.3.3's row totals, ``N_TRIALS``
+    for every sample, against ``None`` here. The sample drawn without
+    ``random_state``: this package's equal, byte for byte, to 0.3.3's
+    sample with ``MODEL_SEED``, 0.3.3's own two samples differing.
+    """
+    meta = case.meta
+    if (
+        case.pickled
+        or meta["kind"] not in ("fit", "underflow")
+        or meta["cls"] not in _E12_CLASSES
+    ):
+        return False
+    ref, fork = case.ref, case.fork
+    fork_params = fork["params"] or {}
+    if key == "params:random_state":
+        ok = (ref["params"] or {}).get("random_state") == "<RandomState>" and (
+            fork_params.get("random_state") == MODEL_SEED
+        )
+    elif key in _E12_GENERATOR_KEYS:
+        ok = (
+            key in ref["arrays"]
+            and key not in fork["arrays"]
+            and fork_params.get("random_state", MODEL_SEED) == MODEL_SEED
+        )
+    elif key == "params:n_trials":
+        totals = (ref["params"] or {}).get("n_trials")
+        ok = (
+            meta["cls"] == "MultinomialHMM"
+            and "n_trials" in meta
+            and meta["n_trials"] is None
+            and "n_trials" in fork_params
+            and fork_params["n_trials"] is None
+            and isinstance(totals, list)
+            and len(totals) == sum(meta["lengths"])
+            and all(t == N_TRIALS for t in totals)
+        )
+    elif key in _E12_SAMPLES and meta.get("build") == "sample":
+        seeded = ref["arrays"].get(_E12_SAMPLES[key])
+        own = ref["arrays"].get(key)
+        value = fork["arrays"].get(key)
+        ok = (
+            seeded is not None
+            and own is not None
+            and value is not None
+            and _same(seeded, value)
+            and not _same(seeded, own)
+        )
+    else:
+        return False
+    if ok:
+        case.excuse("E12", key)
+    return ok
+
+
+# E13: the GMMHMM priors 0.3.3's fit replaced by arrays.
+_E13_PRIORS = (
+    "weights_prior",
+    "means_prior",
+    "means_weight",
+    "covars_prior",
+    "covars_weight",
+)
+
+
+def _e13_stored(covariance_type, nc, nm, nf):
+    """
+    ``{name: (shape, default)}``: the shape hmmlearn 0.3.3's ``fit`` stores
+    each prior with and, for a covariance prior, the number it fills a
+    None one with (None for the others); a transcription of its
+    ``_fix_priors_shape`` and ``_init_covar_priors``. An unknown covariance
+    type has no covariance prior.
+    """
+    stored = {
+        "weights_prior": ((nc, nm), None),
+        "means_prior": ((nc, nm, nf), None),
+        "means_weight": ((nc, nm), None),
+    }
+    covars = {
+        "full": ((nc, nm, nf, nf), 0.0, (nc, nm), -(1.0 + nf + 1.0)),
+        "tied": ((nc, nf, nf), 0.0, (nc,), -(nm + nf + 1.0)),
+        "diag": ((nc, nm, nf), -1.5, (nc, nm, nf), 0.0),
+        "spherical": ((nc, nm), -(nm + 2.0) / 2.0, (nc, nm), 0.0),
+    }.get(covariance_type)
+    if covars is not None:
+        stored["covars_prior"] = covars[0], covars[1]
+        stored["covars_weight"] = covars[2], covars[3]
+    return stored
+
+
+def _rule_e13(case, key):
+    """
+    A ``GMMHMM`` prior that ``fit`` no longer writes, outside the pickled
+    cases: 0.3.3's value has the shape its ``fit`` stores, for the
+    covariance type, ``n_components`` and ``n_mix`` of its parameters and
+    the width of ``X``, and equals, entry for entry and type for type,
+    this package's value broadcast to that shape, a None covariance prior
+    standing for the number 0.3.3 fills it with.
+    """
+    meta = case.meta
+    name = key.removeprefix("params:")
+    if (
+        case.pickled
+        or meta["kind"] != "fit"
+        or meta["cls"] != "GMMHMM"
+        or name == key
+        or name not in _E13_PRIORS
+    ):
+        return False
+    ref_params = case.ref["params"] or {}
+    fork_params = case.fork["params"] or {}
+    nc, nm = ref_params.get("n_components"), ref_params.get("n_mix")
+    if (
+        name not in ref_params
+        or name not in fork_params
+        or not all(type(v) is int for v in (nc, nm))
+    ):
+        return False
+    stored = _e13_stored(
+        ref_params.get("covariance_type"), nc, nm, meta["n_features"]
+    )
+    if name not in stored:
+        return False
+    shape, default = stored[name]
+    value = fork_params[name]
+    if value is None:
+        value = default
+    reference = ref_params[name]
+    try:
+        expected = np.broadcast_to(np.asarray(value), shape).tolist()
+    except ValueError:
+        return False
+    ok = (
+        value is not None
+        and np.shape(reference) == shape
+        and _canonical(expected) == _canonical(reference)
+    )
+    if ok:
+        case.excuse("E13", key)
+    return ok
+
+
 _KEY_RULES = (
     ("E1", _rule_e1),
     ("E2", _rule_e2),
     ("E3", _rule_e3),
     ("E5", _rule_e5),
     ("E10", _rule_e10),
+    ("E12", _rule_e12),
+    ("E13", _rule_e13),
 )
+
+# The builds whose fit is compared with its twin's reference, by exception.
+_TWIN_BUILDS = {
+    "set_params-monitor": "E11",
+    "refit": "E12",
+    "tied-then-full": "E13",
+}
+
+
+def _twin(fork_case, ref_cases, allow):
+    """
+    ``(exception, reference case)`` a fit is compared with, or
+    ``(None, None)``.
+
+    Under E11 a ``set_params-monitor`` fit is compared with its twin's
+    reference, 0.3.3's fit of the same model given ``n_iter`` and ``tol``
+    by its constructor; under E12 a ``refit`` fit, the model fitted twice,
+    with 0.3.3's fit of the same model fitted once; under E13 a
+    ``tied-then-full`` fit with 0.3.3's fit of a new ``full`` model. A twin
+    absent from the reference dump means no swap. Nothing is excused by the
+    swap; only the reference changes, every exception applying as for any
+    case. A pickled model is compared with its own reference. E11 fires,
+    and E12 and E13 count a swap, once per such fit that ends with no
+    difference; ``compare`` prints that count as cases compared with their
+    twin's reference.
+    """
+    meta = fork_case["meta"]
+    exception = _TWIN_BUILDS.get(meta.get("build"))
+    if exception not in allow or meta["kind"] != "fit":
+        return None, None
+    twin = ref_cases.get(meta.get("twin"))
+    return (None, None) if twin is None else (exception, twin)
+
+
+def _e12_sample_problems(ref_case, fork_case):
+    """
+    What a ``sample`` case must show under E12 and does not: 0.3.3's two
+    samples differ, this package's sample without ``random_state`` is
+    0.3.3's sample with ``MODEL_SEED``, and a fit built with
+    ``n_trials=None`` leaves it ``None``. An equal result is no evidence
+    of the change.
+    """
+    ref, fork = ref_case["arrays"], fork_case["arrays"]
+    problems = []
+    if all(
+        key in ref and seeded in ref and _same(ref[key], ref[seeded])
+        for key, seeded in _E12_SAMPLES.items()
+    ):
+        problems.append(
+            "the reference's sample without random_state equals its "
+            "sample with the model's seed: the case shows no move"
+        )
+    if not all(
+        key in fork and seeded in ref and _same(ref[seeded], fork[key])
+        for key, seeded in _E12_SAMPLES.items()
+    ):
+        problems.append(
+            "the fork's sample without random_state is not the "
+            "reference's sample with the model's seed"
+        )
+    meta = fork_case["meta"]
+    params = fork_case["params"] or {}
+    if (
+        "n_trials" in meta
+        and meta["n_trials"] is None
+        and params.get("n_trials", "<absent>") is not None
+    ):
+        problems.append("the fork's n_trials is not None")
+    return problems
+
+
+def _same_arrays(a, b):
+    """Whether two cases hold the same arrays, every one equal as bytes."""
+    a, b = a["arrays"], b["arrays"]
+    return set(a) == set(b) and all(_same(a[k], b[k]) for k in a)
 
 
 def compare_dumps(ref_dir, fork_dir, allow=()):
@@ -2184,10 +2644,30 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
         return result
     allow = set(allow)
     for name, fork_case in fork[1].items():
-        ref_name = name.removeprefix(_PICKLED)
-        case = _Case(name, ref[1][ref_name], fork_case, allow, result)
+        ref_case = ref[1][name.removeprefix(_PICKLED)]
+        exception, twin = _twin(fork_case, ref[1], allow)
+        before = len(result.differences)
+        case = _Case(name, twin or ref_case, fork_case, allow, result)
+        if twin is not None and _same_arrays(ref_case, twin):
+            case.problem(
+                exception,
+                "the reference's fit equals its twin's: the case shows no "
+                "move",
+            )
+        if (
+            "E12" in allow
+            and not case.pickled
+            and fork_case["meta"].get("build") == "sample"
+        ):
+            for text in _e12_sample_problems(ref_case, fork_case):
+                case.problem("E12", text)
         case.collect()
         case.apply_exceptions()
+        if twin is not None and len(result.differences) == before:
+            if exception == "E11":
+                result.fire("E11", name)
+            else:
+                result.swapped[exception] += 1
         result.n_cases += 1
     if result.fork_environment.get("pickles_loaded"):
         eligible = {
@@ -2227,12 +2707,30 @@ def format_result(result):
             f"compared {result.n_cases} cases, {result.n_arrays} arrays "
             "byte for byte"
         )
-        for exception, count in sorted(result.fired.items()):
+        for exception in sorted(set(result.fired) | set(result.swapped)):
             item, what = EXCEPTIONS[exception]
+            count = result.fired[exception]
+            done = []
+            if exception == "E11":
+                # E11 excuses nothing: it counts the cases compared, equal,
+                # with their twin's reference.
+                done.append(
+                    f"compared {count} case(s) with their twin's reference"
+                )
+            elif count:
+                done.append(
+                    f"excused {count} difference(s) in "
+                    f"{len(result.examples[exception])} case(s)"
+                )
+            if result.swapped[exception]:
+                done.append(
+                    f"compared {result.swapped[exception]} case(s) with "
+                    "their twin's reference"
+                )
+            example = result.examples.get(exception, ["-"])[0]
             lines.append(
-                f"exception {exception} ({item}: {what}) excused {count} "
-                f"difference(s) in {len(result.examples[exception])} "
-                f"case(s), e.g. {result.examples[exception][0]}"
+                f"exception {exception} ({item}: {what}) "
+                f"{'; '.join(done)}, e.g. {example}"
             )
     lines.extend(
         f"DIFFERENCE {diff.case} | {diff.key} | {diff.text}"
@@ -2240,7 +2738,7 @@ def format_result(result):
     )
     equal = (
         "equal apart from the named exceptions"
-        if result.fired
+        if result.fired or result.swapped
         else "bit-equal"
     )
     verdict = {

@@ -12,7 +12,12 @@ from threadpoolctl import threadpool_limits
 from . import _kl_divergence as _kl
 from . import _utils
 from ._emissions import BaseCategoricalHMM, BaseGaussianHMM
-from .base import VariationalBaseHMM, _block_estep, _ConvertedAttribute
+from .base import (
+    VariationalBaseHMM,
+    _block_estep,
+    _ConvertedAttribute,
+    _over_row_totals,
+)
 from .hmm import COVARIANCE_TYPES
 from .utils import fill_covars
 
@@ -32,6 +37,19 @@ def _as_dof(value):
     if isinstance(value, numbers.Number):
         return value
     return np.asarray(value, dtype=float)
+
+
+def _scale_over_dof(scale_posterior, dof_posterior, covariance_type):
+    """
+    Return a Wishart scale over its degrees of freedom, each state's own
+    where the covariance type has them per state: the covariances a
+    ``VariationalGaussianHMM`` stores.
+    """
+    if covariance_type == "full":
+        dof_posterior = dof_posterior[:, None, None]
+    elif covariance_type == "diag":
+        dof_posterior = dof_posterior[:, None]
+    return scale_posterior / dof_posterior
 
 
 @_block_estep
@@ -63,6 +81,20 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
     transmat_posterior_ : array, shape (n_components, n_components)
         Posterior estimate of the transition probabilities between states.
 
+    startprob_ : array, shape (n_components, )
+        Initial state occupation distribution: ``startprob_posterior_`` over
+        its total.
+        :meth:`fit` sets it in every M-step when ``"s"`` is in ``params``,
+        and otherwise, or when no iteration runs, once from the posterior it
+        starts with, unless it is already set.
+
+    transmat_ : array, shape (n_components, n_components)
+        Matrix of transition probabilities between states: each row of
+        ``transmat_posterior_`` over its own total.
+        :meth:`fit` sets it in every M-step when ``"t"`` is in ``params``,
+        and otherwise, or when no iteration runs, once from the posterior it
+        starts with, unless it is already set.
+
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
@@ -72,6 +104,13 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
 
     emissionprob_posterior_ : array, shape (n_components, n_features)
         Posterior estimate of emitting a given symbol when in each state.
+
+    emissionprob_ : array, shape (n_components, n_features)
+        Probability of emitting a given symbol when in each state: each row
+        of ``emissionprob_posterior_`` over its own total.
+        :meth:`fit` sets it in every M-step when ``"e"`` is in ``params``,
+        and otherwise, or when no iteration runs, once from the posterior it
+        starts with, unless it is already set.
 
     Examples
     --------
@@ -277,7 +316,7 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
 
     def _check_for_prediction(self):
         super()._check_for_prediction()
-        # A model fitted without "e" in params has no emissionprob_; the
+        # A model that was never fitted may have no emissionprob_; the
         # prediction then raises where it reads it.
         if hasattr(self, "emissionprob_"):
             self._check_finite("emissionprob_", self.emissionprob_)
@@ -302,8 +341,12 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
                 self.emissionprob_prior_ + stats["obs"]
             )
             # Provide the normalized probabilities at the posterior median
-            div = self.emissionprob_posterior_.sum(axis=1)[:, None]
-            self.emissionprob_ = self.emissionprob_posterior_ / div
+            self.emissionprob_ = _over_row_totals(self.emissionprob_posterior_)
+
+    def _set_missing_estimates(self, mstep_runs):
+        super()._set_missing_estimates(mstep_runs)
+        if self._is_missing("e", "emissionprob_", mstep_runs):
+            self.emissionprob_ = _over_row_totals(self.emissionprob_posterior_)
 
     def _compute_lower_bound(self, log_prob):
         """Compute the lower bound of the model."""
@@ -351,6 +394,20 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     transmat_posterior_ : array, shape (n_components, n_components)
         Posterior estimate of the transition probabilities between states.
 
+    startprob_ : array, shape (n_components, )
+        Initial state occupation distribution: ``startprob_posterior_`` over
+        its total.
+        :meth:`fit` sets it in every M-step when ``"s"`` is in ``params``,
+        and otherwise, or when no iteration runs, once from the posterior it
+        starts with, unless it is already set.
+
+    transmat_ : array, shape (n_components, n_components)
+        Matrix of transition probabilities between states: each row of
+        ``transmat_posterior_`` over its own total.
+        :meth:`fit` sets it in every M-step when ``"t"`` is in ``params``,
+        and otherwise, or when no iteration runs, once from the posterior it
+        starts with, unless it is already set.
+
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
@@ -376,6 +433,19 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         * (n_components, n_features)              if "diag",
         * (n_components, n_features, n_features)  if "full",
         * (n_features, n_features)                if "tied".
+
+        Read, it gives one full matrix per state, shape (n_components,
+        n_features, n_features), for every type, and that array can be
+        assigned back: given to a "spherical", "diag" or "tied" model, such
+        matrices are stored in the type's shape listed above when they are
+        multiples of the identity, diagonal, or the same for every state,
+        tested exactly. A "spherical" array of shape (n_components,
+        n_features) must hold one value in each row.
+
+        :meth:`fit` stores ``scale_posterior_`` over ``dof_posterior_`` in
+        every M-step when ``"c"`` is in ``params``, and otherwise, or when no
+        iteration runs, once from the posteriors it starts with, unless
+        covariances are already stored.
 
     dof_prior_: int / array
         The Degrees Of Freedom prior for each state's Wishart distribution.
@@ -984,8 +1054,10 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                         self.means_posterior_,
                     )
                 )
-                self._covars_ = (
-                    self.scale_posterior_ / self.dof_posterior_[:, None, None]
+                self._covars_ = _scale_over_dof(
+                    self.scale_posterior_,
+                    self.dof_posterior_,
+                    self.covariance_type,
                 )
             elif self.covariance_type == "tied":
                 # Update DOF
@@ -1007,7 +1079,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                         self.means_posterior_,
                     )
                 )
-                self._covars_ = self.scale_posterior_ / self.dof_posterior_
+                self._covars_ = _scale_over_dof(
+                    self.scale_posterior_,
+                    self.dof_posterior_,
+                    self.covariance_type,
+                )
             elif self.covariance_type == "diag":
                 # Update DOF
                 self.dof_posterior_ = self.dof_prior_ + stats["post"]
@@ -1028,8 +1104,10 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                         self.means_posterior_,
                     )
                 )
-                self._covars_ = (
-                    self.scale_posterior_ / self.dof_posterior_[:, None]
+                self._covars_ = _scale_over_dof(
+                    self.scale_posterior_,
+                    self.dof_posterior_,
+                    self.covariance_type,
                 )
             elif self.covariance_type == "spherical":
                 # Update DOF
@@ -1052,7 +1130,21 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                 )
                 self.scale_posterior_ = self.scale_prior_ + term2.mean(axis=1)
                 self.scale_posterior_ = self.scale_posterior_
-                self._covars_ = self.scale_posterior_ / self.dof_posterior_
+                self._covars_ = _scale_over_dof(
+                    self.scale_posterior_,
+                    self.dof_posterior_,
+                    self.covariance_type,
+                )
+
+    def _set_missing_estimates(self, mstep_runs):
+        super()._set_missing_estimates(mstep_runs)
+        # Tested on _covars_: reading covars_ can raise for spherical.
+        if self._is_missing("c", "_covars_", mstep_runs):
+            self._covars_ = _scale_over_dof(
+                self.scale_posterior_,
+                self.dof_posterior_,
+                self.covariance_type,
+            )
 
     def _compute_lower_bound(self, log_prob):
 
