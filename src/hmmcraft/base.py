@@ -97,6 +97,27 @@ def _warn_zero_probability(zero, n_sequences):
     )
 
 
+def _filtered_log(fwdlattice):
+    """
+    Return the filtered posteriors of a forward lattice in log space: each
+    row normalised on its own, so row ``t`` depends on the samples up to
+    ``t`` only. Modifies *fwdlattice* in place.
+    """
+    log_normalize(fwdlattice, axis=1)
+    with np.errstate(under="ignore"):
+        return np.exp(fwdlattice)
+
+
+def _filtered_scaling(fwdlattice):
+    """
+    Return the filtered posteriors of a scaled forward lattice, whose rows
+    the kernel already divided by their sums: each row normalised again,
+    as the smoothed posteriors are. Modifies *fwdlattice* in place.
+    """
+    normalize(fwdlattice, axis=1)
+    return fwdlattice
+
+
 def _reports_as_errors():
     """numpy's error state with each report it would make as an error."""
     # The Poisson and multinomial hooks run their shorter lines in this
@@ -519,12 +540,13 @@ class _AbstractHMM(BaseEstimator):
         """
         Compute the log probability under the model and compute posteriors.
 
-        The posteriors are those of :meth:`predict_proba`: the posterior at
-        each sample depends on every sample of its sequence, the samples
-        after it included. A sequence the model gives probability zero
-        (log-probability ``-inf``) logs one warning per call on the
-        ``hmmcraft.base`` logger, and its posteriors are NaN; with
-        ``implementation="scaling"`` it raises ValueError instead.
+        The posteriors are those of :meth:`predict_proba` at its default,
+        ``filtered=False``: the posterior at each sample depends on every
+        sample of its sequence, the samples after it included. A sequence
+        the model gives probability zero (log-probability ``-inf``) logs one
+        warning per call on the ``hmmcraft.base`` logger, and its posteriors
+        are NaN; with ``implementation="scaling"`` it raises ValueError
+        instead.
 
         Parameters
         ----------
@@ -595,13 +617,14 @@ class _AbstractHMM(BaseEstimator):
         """
         return self._score(X, lengths, compute_posteriors=False)[0]
 
-    def _score(self, X, lengths=None, *, compute_posteriors):
+    def _score(self, X, lengths=None, *, compute_posteriors, filtered=False):
         """
-        Helper for `score` and `score_samples`.
+        Helper for `score`, `score_samples` and `predict_proba`.
 
         Compute the log probability under the model, as well as posteriors if
         *compute_posteriors* is True (otherwise, an empty array is returned
-        for the latter).
+        for the latter): the filtered ones if *filtered* is True, from the
+        forward pass alone, otherwise the smoothed ones.
         """
         check_is_fitted(self, "startprob_")
         self._check()
@@ -612,17 +635,29 @@ class _AbstractHMM(BaseEstimator):
         impl = self._by_implementation(
             log=self._score_log, scaling=self._score_scaling
         )
+        # filtered is passed only when set, so the default calls the
+        # hooks as before and a subclass hook without it still serves it.
+        extra = {"filtered": True} if filtered else {}
         return impl(
-            X=X, lengths=lengths, compute_posteriors=compute_posteriors
+            X=X,
+            lengths=lengths,
+            compute_posteriors=compute_posteriors,
+            **extra,
         )
 
     def _score_log(
-        self, X, lengths=None, *, compute_posteriors, underflow=None
+        self,
+        X,
+        lengths=None,
+        *,
+        compute_posteriors,
+        filtered=False,
+        underflow=None,
     ):
         """
         Compute the log probability under the model, as well as posteriors if
         *compute_posteriors* is True (otherwise, an empty array is returned
-        for the latter).
+        for the latter): filtered if *filtered* is True, else smoothed.
 
         *underflow* is the error the scaled forward pass raised for *X*;
         when the log-likelihood of a sequence is not finite, the error that
@@ -642,7 +677,9 @@ class _AbstractHMM(BaseEstimator):
             if log_probij == -np.inf:
                 zero.append(i)
             log_prob += log_probij
-            if compute_posteriors:
+            if compute_posteriors and filtered:
+                sub_posteriors.append(_filtered_log(fwdlattice))
+            elif compute_posteriors:
                 bwdlattice = _hmmc.backward_log(
                     self.startprob_, self.transmat_, log_frameprob
                 )
@@ -655,11 +692,14 @@ class _AbstractHMM(BaseEstimator):
             _warn_zero_probability(zero, len(sub_Xs))
         return log_prob, np.concatenate(sub_posteriors)
 
-    def _score_scaling(self, X, lengths=None, *, compute_posteriors):
+    def _score_scaling(
+        self, X, lengths=None, *, compute_posteriors, filtered=False
+    ):
         log_prob = 0
         sub_posteriors = [np.empty((0, self.n_components))]
         sub_Xs = _utils.split_X_lengths(X, lengths)
         fallen = []
+        extra = {"filtered": True} if filtered else {}
         for i, sub_X in enumerate(sub_Xs):
             frameprob = self._compute_likelihood(sub_X)
             try:
@@ -674,14 +714,19 @@ class _AbstractHMM(BaseEstimator):
                 # Computed with the log functions; they raise when they give
                 # no finite log-likelihood either.
                 log_probij, posteriors = self._score_log(
-                    sub_X, compute_posteriors=compute_posteriors, underflow=exc
+                    sub_X,
+                    compute_posteriors=compute_posteriors,
+                    underflow=exc,
+                    **extra,
                 )
                 fallen.append(i)
                 log_prob += log_probij
                 sub_posteriors.append(posteriors)
                 continue
             log_prob += log_probij
-            if compute_posteriors:
+            if compute_posteriors and filtered:
+                sub_posteriors.append(_filtered_scaling(fwdlattice))
+            elif compute_posteriors:
                 bwdlattice = _hmmc.backward_scaling(
                     self.startprob_, self.transmat_, frameprob, scaling_factors
                 )
@@ -717,7 +762,8 @@ class _AbstractHMM(BaseEstimator):
         The state given to each sample depends on every sample of its
         sequence, the samples after it included: "viterbi" traces the path
         back from the last sample, and "map" takes the posteriors of
-        :meth:`predict_proba`, which combine a forward and a backward pass.
+        :meth:`predict_proba` at its default, which combine a forward and a
+        backward pass.
         Decoding a sequence again after samples are added to it can change
         the states of its earlier samples. With ``lengths``, each sequence
         is decoded on its own. A sequence the model gives probability zero
@@ -802,11 +848,12 @@ class _AbstractHMM(BaseEstimator):
         "viterbi" gives the most likely state sequence, "map" the most
         likely state of each sample on its own. Either way the state of a
         sample depends on the samples after it in the same sequence. The
-        most likely state given the samples up to sample ``t`` only is the
-        argmax of the last row of ``predict_proba(X[:t + 1])``. With "map",
-        the last element of ``predict(X[:t + 1])`` is that state; with
-        "viterbi", it ends the most likely path and can differ from it. A
-        sequence of probability zero is logged as by :meth:`decode`.
+        most likely state of each sample given the samples up to it only is
+        ``predict_proba(X, lengths, filtered=True).argmax(axis=1)``. With
+        "map", the last element of ``predict(X[:t + 1])`` is that state at
+        ``t``; with "viterbi", it ends the most likely path and can differ
+        from it. A sequence of probability zero is logged as by
+        :meth:`decode`.
 
         Parameters
         ----------
@@ -824,20 +871,21 @@ class _AbstractHMM(BaseEstimator):
         _, state_sequence = self.decode(X, lengths)
         return state_sequence
 
-    def predict_proba(self, X, lengths=None):
+    def predict_proba(self, X, lengths=None, *, filtered=False):
         """
         Compute the posterior probability for each state in the model.
 
-        The posterior at sample ``t`` is conditioned on every sample of its
-        sequence, the samples after ``t`` included: it combines a forward
-        and a backward pass over the sequence (smoothing). With ``lengths``,
-        each sequence is treated on its own. The probability given the
-        samples up to ``t`` only (filtering) is the last row of
-        ``predict_proba(X[:t + 1])``, for either ``implementation``: at the
-        last sample of a sequence, the backward pass is the same for every
-        state. Following a sequence this way runs both passes over each
-        prefix again, so the cost grows with the square of its length. A
-        sequence of probability zero is logged as by :meth:`score_samples`.
+        The posterior at sample ``t`` is by default conditioned on every
+        sample of its sequence, the samples after ``t`` included: it
+        combines a forward and a backward pass over the sequence
+        (smoothing). With ``filtered=True`` it is conditioned on the samples
+        up to ``t`` only (filtering), from the forward pass alone: row ``t``
+        is then, up to rounding, the last row of
+        ``predict_proba(X[:t + 1])``. With ``lengths``, each sequence is
+        treated on its own, from its first sample. A sequence of probability
+        zero is logged as by :meth:`score_samples`; with ``filtered=True``
+        its rows are NaN from the first sample at which the samples so far
+        have probability zero.
 
         Parameters
         ----------
@@ -846,12 +894,21 @@ class _AbstractHMM(BaseEstimator):
         lengths : array-like of integers, shape (n_sequences, ), optional
             Positive integer lengths of the sequences in ``X``. The sum of
             these should be ``n_samples``.
+        filtered : bool, default=False
+            If True, the probability of each state at each sample given the
+            samples of its sequence up to that sample; if False, given every
+            sample of its sequence.
 
         Returns
         -------
         posteriors : array, shape (n_samples, n_components)
             State-membership probabilities for each sample from ``X``.
         """
+        if filtered:
+            _, posteriors = self._score(
+                X, lengths, compute_posteriors=True, filtered=True
+            )
+            return posteriors
         _, posteriors = self.score_samples(X, lengths)
         return posteriors
 

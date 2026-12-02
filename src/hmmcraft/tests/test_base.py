@@ -2476,6 +2476,7 @@ def _far_gaussian():
         lambda h, X: h.score(X),
         lambda h, X: h.score_samples(X),
         lambda h, X: h.predict_proba(X),
+        lambda h, X: h.predict_proba(X, filtered=True),
         lambda h, X: h.decode(X, algorithm="map"),
         lambda h, X: h.decode(X, algorithm="viterbi"),
         lambda h, X: h.aic(X),
@@ -2485,6 +2486,7 @@ def _far_gaussian():
         "score",
         "score_samples",
         "predict_proba",
+        "predict_proba-filtered",
         "decode-map",
         "decode-viterbi",
         "aic",
@@ -2803,6 +2805,7 @@ IMPOSSIBLE = np.array([[0], [1], [2], [1], [0]])
         lambda h, X, n: h.score(X, n),
         lambda h, X, n: h.score_samples(X, n),
         lambda h, X, n: h.predict_proba(X, n),
+        lambda h, X, n: h.predict_proba(X, n, filtered=True),
         lambda h, X, n: h.decode(X, n, algorithm="map"),
         lambda h, X, n: h.aic(X, n),
         lambda h, X, n: h.fit(X, n),
@@ -2811,6 +2814,7 @@ IMPOSSIBLE = np.array([[0], [1], [2], [1], [0]])
         "score",
         "score_samples",
         "predict_proba",
+        "predict_proba-filtered",
         "decode-map",
         "aic",
         "fit",
@@ -2858,7 +2862,8 @@ def test_scaling_underflow_logs_one_warning_per_call(caplog):
     """
     A scoring call in which a sequence falls back logs one warning naming
     how many of how many sequences did and the first index, MAP ``decode``
-    included; a scaling call without underflow logs none.
+    and filtered ``predict_proba`` included; a scaling call without
+    underflow logs none.
     """
     model, _ = _far_gaussian()
     A, B, C = _three_sequences()
@@ -2871,7 +2876,12 @@ def test_scaling_underflow_logs_one_warning_per_call(caplog):
         caplog.clear()
         model.decode(np.concatenate([A, B, C]), [40, 30, 50], "map")
         map_records = _underflow_records(caplog)
-    for found in (records, map_records):
+        caplog.clear()
+        model.predict_proba(
+            np.concatenate([A, B, C]), [40, 30, 50], filtered=True
+        )
+        filtered_records = _underflow_records(caplog)
+    for found in (records, map_records, filtered_records):
         assert len(found) == 1
         assert found[0].levelname == "WARNING"
         assert "1 of 3 sequences" in found[0].getMessage()
@@ -2939,6 +2949,9 @@ CYCLE_CALLS = {
     "predict-map": _predict_map,
     "score_samples": lambda h, X, n: h.score_samples(X, n),
     "predict_proba": lambda h, X, n: h.predict_proba(X, n),
+    "predict_proba-filtered": (
+        lambda h, X, n: h.predict_proba(X, n, filtered=True)
+    ),
 }
 # The calls that return under implementation="scaling" for an impossible
 # sequence: Viterbi runs in log space under either implementation.
@@ -2946,7 +2959,11 @@ CYCLE_SCALING_CALLS = ("decode-viterbi", "predict")
 
 
 def _check_impossible_values(name, result):
-    """Assert the values 0.3.3 gives *name* on ``CYCLE_IMPOSSIBLE``."""
+    """
+    Assert the values *name* gives on ``CYCLE_IMPOSSIBLE``: 0.3.3's, and for
+    the filtered posteriors the first sample's state, then NaN from the
+    impossible second sample on.
+    """
     nan_rows = np.full((2, 3), np.nan)
     if name == "decode-viterbi":
         log_prob, states = result
@@ -2966,6 +2983,9 @@ def _check_impossible_values(name, result):
         assert log_prob == -np.inf
         assert posteriors.dtype == np.float64
         assert_array_equal(posteriors, nan_rows)
+    elif name == "predict_proba-filtered":
+        assert result.dtype == np.float64
+        assert_array_equal(result, [[1.0, 0.0, 0.0], [np.nan] * 3])
     else:
         assert result.dtype == np.float64
         assert_array_equal(result, nan_rows)
@@ -2984,7 +3004,8 @@ def test_a_sequence_of_probability_zero_logs_one_warning_with_its_values(
     """
     A call on a sequence the model gives probability zero returns 0.3.3's
     values (a Viterbi path the model cannot take with log-probability -inf,
-    NaN posteriors, MAP states from them with a NaN log-probability) and
+    NaN posteriors, MAP states from them with a NaN log-probability; the
+    filtered posteriors are NaN from the impossible sample on) and
     logs one ``WARNING`` on ``hmmcraft.base`` with the count, the number of
     sequences and the first index. Runs under
     ``np.errstate(invalid="ignore")``: the posteriors subtract -inf from
@@ -3045,6 +3066,7 @@ def _states_or_posteriors(result):
         ("predict-map", "log"),
         ("score_samples", "log"),
         ("predict_proba", "log"),
+        ("predict_proba-filtered", "log"),
     ],
     ids=lambda v: v,
 )

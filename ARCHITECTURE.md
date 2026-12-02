@@ -327,13 +327,19 @@ write `_covars_` directly.
 
 `score` runs the forward pass alone; `score_samples`, `predict_proba` and
 `decode(algorithm="map")` run the forward and backward passes; none of them
-fits. With `implementation="scaling"` they compute a sequence whose scaled
-forward pass underflows with the log functions (`_score_log`), as the E-step
-does, and log one warning per call; `decode(algorithm="map")` takes the
-posteriors of one `score_samples` call over every sequence (`_decode_map`).
+fits. `predict_proba(filtered=True)` runs the forward pass alone (`_score`
+with `filtered`) and normalises each row of the forward lattice: under
+`"log"` with `log_normalize`, under `"scaling"` the rows the kernel already
+divided by their sums, divided by their sums again; a sequence that falls
+back gets the `"log"` rows. With `implementation="scaling"` these calls
+compute a sequence whose scaled forward pass underflows with the log
+functions (`_score_log`), as the E-step does, and log one warning per call;
+`decode(algorithm="map")` takes the posteriors of one `score_samples` call
+over every sequence (`_decode_map`).
 A sequence whose log-probability is minus infinity is logged once per call,
-with the count and the index of the first such sequence: by `score_samples`
-(so `predict_proba` and MAP `decode`) under `"log"`, and by Viterbi `decode`
+with the count and the index of the first such sequence: by `_score_log`
+when it computes posteriors (`score_samples`, `predict_proba` filtered or
+not, and MAP `decode`) under `"log"`, and by Viterbi `decode`
 under either implementation; `score` logs none. Each, and `decode`, runs
 `_check` and then `_check_X` on `X` before it is split into sequences
 (`_check_for_prediction` between them); none writes to the model. `decode`

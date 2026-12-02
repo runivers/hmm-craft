@@ -28,6 +28,8 @@ Unreleased
   says so; MAP ``decode`` logs a ``"scaling"`` fallback once per call, not per sequence.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
+- Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples
+  up to each sample only (filtering), not the whole sequence; the default, ``False``, is unchanged.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 
