@@ -313,10 +313,14 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
 
-        self.random_state = check_random_state(self.random_state)
+        # The emission draw takes a generator of its own, as the start and
+        # transition draw does: with an int seed each starts from the seed,
+        # None and a RandomState instance give the same generator to both.
+        # random_state itself stays as passed.
+        random_state = check_random_state(self.random_state)
 
         if self._needs_init("e", "emissionprob_"):
-            self.emissionprob_ = self.random_state.rand(
+            self.emissionprob_ = random_state.rand(
                 self.n_components, self.n_features
             )
             normalize(self.emissionprob_, axis=1)
@@ -1620,9 +1624,11 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         n_components : int
             Number of states.
 
-        n_trials : int or array of int
+        n_trials : int or array of int, optional
             Number of trials (when sampling, all samples must have the same
-            :attr:`n_trials`).
+            :attr:`n_trials`). With ``None``, each :meth:`fit` takes the
+            total of each row of its ``X``, which :meth:`sample` then reads,
+            and ``n_trials`` stays ``None``.
 
         startprob_prior : array, shape (n_components, ), optional
             Parameters of the Dirichlet prior distribution for
@@ -1705,9 +1711,10 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths=None)
-        self.random_state = check_random_state(self.random_state)
+        # As in CategoricalHMM._init: random_state stays as passed.
+        random_state = check_random_state(self.random_state)
         if self._needs_init("e", "emissionprob_"):
-            self.emissionprob_ = self.random_state.rand(
+            self.emissionprob_ = random_state.rand(
                 self.n_components, self.n_features
             )
             normalize(self.emissionprob_, axis=1)
@@ -1724,8 +1731,8 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         self._check_sum_1(
             "emissionprob_", np.asarray(self.emissionprob_, dtype=float)
         )
-        if self.n_trials is None:
-            raise ValueError("n_trials must be set")
+        # Raises when neither n_trials nor the totals of a fit are set.
+        self._get_n_trials()
 
     def _do_mstep(self, stats):
         super()._do_mstep(stats)
@@ -1879,14 +1886,15 @@ class PoissonHMM(_emissions.BasePoissonHMM):
 
     def _init(self, X, lengths=None):
         super()._init(X, lengths)
-        self.random_state = check_random_state(self.random_state)
+        # As in CategoricalHMM._init: random_state stays as passed.
+        random_state = check_random_state(self.random_state)
 
         mean_X = X.mean()
         var_X = X.var()
 
         if self._needs_init("l", "lambdas_"):
             # initialize with method of moments based on X
-            self.lambdas_ = self.random_state.gamma(
+            self.lambdas_ = random_state.gamma(
                 shape=mean_X**2 / var_X,
                 scale=var_X / mean_X,  # numpy uses theta = 1 / beta
                 size=(self.n_components, self.n_features),

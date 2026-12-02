@@ -1360,6 +1360,177 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
         assert _as_bytes(getattr(model, p)) == _as_bytes(getattr(fresh, p))
 
 
+# The models that draw their emission start from random_state themselves.
+SEEDED_EMISSIONS = ["CategoricalHMM", "MultinomialHMM", "PoissonHMM"]
+# Keywords that leave fit no parameter to set: the categorical models are
+# given n_features, and the MultinomialHMM is given no n_trials.
+_GIVEN_PARAMETERS = {
+    "CategoricalHMM": {"n_features": 3},
+    "VariationalCategoricalHMM": {"n_features": 3},
+    "MultinomialHMM": {"n_trials": None},
+}
+
+
+def _model_case(name):
+    """The ``MODEL_CASES`` entry of ``name``: (id, factory, X)."""
+    return MODEL_CASES[MODEL_IDS.index(name)]
+
+
+def _fit_and_score(model, X):
+    """The state ``_fit_state`` gives after ``fit``, and the score."""
+    model.fit(X)
+    return _fit_state(model), _as_bytes(model.score(X))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in MODEL_CASES if case[0] != "GMMHMM"],
+    ids=[name for name in MODEL_IDS if name != "GMMHMM"],
+)
+def test_fit_leaves_every_constructor_parameter_as_passed(case):
+    """
+    ``get_params()`` after ``fit`` holds, for every parameter, the object
+    passed, with its bytes: ``random_state`` stays the seed and a
+    ``MultinomialHMM`` built without ``n_trials`` keeps ``None``. The
+    categorical models are given ``n_features``, which ``fit`` sets when it
+    is not.
+    """
+    name, factory, X = case
+    model = factory(2).set_params(**_GIVEN_PARAMETERS.get(name, {}))
+    before = model.get_params()
+    pickled = {key: pickle.dumps(value) for key, value in before.items()}
+    model.fit(X)
+    after = model.get_params()
+    assert after.keys() == before.keys()
+    for key, value in before.items():
+        assert after[key] is value, key
+        assert pickle.dumps(after[key]) == pickled[key], key
+
+
+@pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
+def test_a_second_fit_equals_the_first(case):
+    """
+    A second ``fit`` of a model seeded with an int, on the same ``X``,
+    equals the first, byte for byte: every fitted array, the monitor's
+    history and the score.
+    """
+    _, factory, X = case
+    model = factory(2)
+    first = _fit_and_score(model, X)
+    assert _fit_and_score(model, X) == first
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_a_fit_after_a_refused_fit_is_a_first_fit(name):
+    """
+    A ``fit`` refused after its start drew (an unknown ``implementation``,
+    read by the first E-step) leaves no generator behind: the next ``fit``
+    equals a new model's, byte for byte.
+    """
+    _, factory, X = _model_case(name)
+    model = factory(2).set_params(implementation="foo")
+    with pytest.raises(ValueError, match="implementation"):
+        model.fit(X)
+    assert model.random_state == 0
+    model.implementation = "log"
+    assert _fit_and_score(model, X) == _fit_and_score(factory(2), X)
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_sample_without_random_state_draws_from_the_seed(name):
+    """
+    After ``fit``, ``sample()`` without ``random_state`` of a model seeded
+    with an int draws from a new generator of that seed at each call: the
+    sample of ``random_state=0``, every time.
+    """
+    _, factory, X = _model_case(name)
+    model = factory(2).fit(X)
+    seeded = _as_bytes(model.sample(20, random_state=0))
+    assert _as_bytes(model.sample(20)) == seeded
+    assert _as_bytes(model.sample(20)) == seeded
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_sample_without_random_state_advances_a_generator_passed(name):
+    """
+    A model given a ``RandomState`` instance draws its samples from it,
+    each call where the last one stopped: two calls differ, and each equals
+    the draw of a copy of the instance taken after ``fit``.
+    """
+    _, factory, X = _model_case(name)
+    generator = np.random.RandomState(0)
+    model = factory(2).set_params(random_state=generator).fit(X)
+    twin = copy.deepcopy(generator)
+    first, second = _as_bytes(model.sample(20)), _as_bytes(model.sample(20))
+    assert first != second
+    assert _as_bytes(model.sample(20, random_state=twin)) == first
+    assert _as_bytes(model.sample(20, random_state=twin)) == second
+
+
+@pytest.mark.parametrize("copier", ["clone", "deepcopy", "pickle"])
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_a_clone_or_pickle_of_a_fitted_model_fits_as_a_new_model(name, copier):
+    """
+    A ``clone``, a deep copy or an unpickled copy of a fitted model seeded
+    with an int carries the seed: its ``fit`` and its ``sample()`` equal a
+    new model's, byte for byte.
+    """
+    _, factory, X = _model_case(name)
+    model = factory(2).fit(X)
+    if copier == "clone":
+        copied = clone(model)
+    elif copier == "deepcopy":
+        copied = copy.deepcopy(model)
+    else:
+        copied = pickle.loads(pickle.dumps(model))
+    assert isinstance(copied, BaseHMM)
+    assert copied.random_state == 0
+    new = factory(2)
+    assert _fit_and_score(copied, X) == _fit_and_score(new, X)
+    assert _as_bytes(copied.sample(20)) == _as_bytes(new.sample(20))
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_fit_without_random_state_leaves_none_and_draws_from_numpy(name):
+    """
+    With ``random_state=None``, ``fit`` draws from numpy's global generator
+    and leaves ``None``: two fits after the same ``np.random.seed`` are
+    equal, and a ``clone`` or an unpickled copy of the fitted model holds
+    ``None``.
+    """
+    _, factory, X = _model_case(name)
+    state = np.random.get_state()
+    try:
+        model = factory(2).set_params(random_state=None)
+        np.random.seed(0)
+        first = _fit_and_score(model, X)
+        assert model.random_state is None
+        np.random.seed(0)
+        assert _fit_and_score(model, X) == first
+    finally:
+        np.random.set_state(state)
+    cloned = clone(model)
+    assert isinstance(cloned, BaseHMM)
+    assert cloned.random_state is None
+    assert pickle.loads(pickle.dumps(model)).random_state is None
+
+
+@pytest.mark.parametrize("name", SEEDED_EMISSIONS)
+def test_a_generator_passed_as_random_state_is_kept_and_advanced(name):
+    """
+    A ``RandomState`` instance given as ``random_state`` stays that object,
+    and ``fit`` draws from it where the last draw stopped: a second ``fit``
+    starts elsewhere and differs from the first.
+    """
+    _, factory, X = _model_case(name)
+    generator = np.random.RandomState(0)
+    model = factory(2).set_params(random_state=generator)
+    first = _fit_and_score(model, X)
+    assert model.random_state is generator
+    assert _fit_and_score(model, X) != first
+    assert model.random_state is generator
+
+
 EM_NAMES = [
     "GaussianHMM",
     "GMMHMM",

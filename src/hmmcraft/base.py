@@ -873,8 +873,15 @@ class _AbstractHMM(BaseEstimator):
         back as it was before the call, unless the emission parameter gives
         the number the call set; so are the priors of a ``GMMHMM``, a
         covariance prior that the call filled in keeping its number. The
-        parameters its start drew, and the ``n_trials`` of a
-        ``MultinomialHMM``, stay.
+        parameters its start drew stay. A ``MultinomialHMM`` built with
+        ``n_trials=None`` gets back the row totals its last ``fit`` took
+        from ``X``; one that held none keeps those of the refused ``X``.
+
+        ``random_state`` and ``n_trials`` stay as passed: the start builds
+        its generators from ``random_state`` at each ``fit``, so with an
+        int seed no ``fit`` continues the stream of another, and the row
+        totals a ``MultinomialHMM`` built with ``n_trials=None`` samples
+        with are kept apart from the parameter.
 
         Parameters
         ----------

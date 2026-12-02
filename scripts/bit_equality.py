@@ -18,8 +18,9 @@ prediction and in a fit with ``implementation="scaling"``. Then come the
 fits on many short sequences, then the added families (priors, a
 left-to-right chain, sequences of one sample at four features, models built
 by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor,
-variational models fitted with one letter left out of ``params``) and their
-pickled models. It refuses to run unless the
+variational models fitted with one letter left out of ``params``, and the
+models that drew their emission start from ``random_state`` fitted twice or
+sampled without it) and their pickled models. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -143,6 +144,10 @@ EXCEPTIONS = {
             "n_iter, tol and verbose set after construction reach the "
             "monitor the constructor built"
         ),
+    ),
+    "E12": (
+        "hmm-craft issue 36",
+        "fit leaves random_state and n_trials as passed",
     ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
@@ -516,6 +521,15 @@ _SET_PARAMS_MONITOR_TWINS = (
     ("VariationalGaussianHMM", "full", "log"),
     ("VariationalCategoricalHMM", None, "log"),
 )
+# The refit cases: the models that drew their emission start from a
+# generator they then kept in random_state, each fitted twice ("refit",
+# compared under E12 with its twin, the main seeded case) or once with two
+# more samples ("sample"; the MultinomialHMM built with n_trials=None).
+_REFIT_CLASSES = (
+    ("CategoricalHMM", "cat"),
+    ("MultinomialHMM", "multi"),
+    ("PoissonHMM", "pois"),
+)
 # The letters cases: each variational class with one letter left out of
 # params, the point estimate of that letter then set by no M-step.
 _LETTERS_CLASSES = (
@@ -541,6 +555,7 @@ def _added_case(
     tol="default",
     build=None,
     twin=None,
+    n_trials=N_TRIALS,
 ):
     stat_key = _CLASSES[cls][1]
     name = _case_name(cls, data, cov, start, impl, params, tol)
@@ -568,6 +583,8 @@ def _added_case(
         case["build"] = build
     if twin is not None:
         case["twin"] = twin
+    if n_trials != N_TRIALS:
+        case["n_trials"] = n_trials
     return case
 
 
@@ -668,6 +685,32 @@ def _added_cases():
         for impl in IMPLEMENTATIONS
         for params in variants
     ]
+    refit_cases = []
+    for cls, data in _REFIT_CLASSES:
+        for impl in IMPLEMENTATIONS:
+            twin = _case_name(cls, data, None, "seeded", impl, None, "default")
+            refit_cases += [
+                _added_case(
+                    cls,
+                    data,
+                    None,
+                    "seeded",
+                    impl,
+                    "refit",
+                    build="refit",
+                    twin=twin,
+                ),
+                _added_case(
+                    cls,
+                    data,
+                    None,
+                    "seeded",
+                    impl,
+                    "refit",
+                    build="sample",
+                    n_trials=None if cls == "MultinomialHMM" else N_TRIALS,
+                ),
+            ]
     return (
         prior_cases
         + lr_cases
@@ -675,6 +718,7 @@ def _added_cases():
         + set_params_cases
         + monitor_cases
         + letters_cases
+        + refit_cases
     )
 
 
@@ -828,7 +872,7 @@ def _model_keywords(case):
     if name == "GMMHMM":
         kw["n_mix"] = 2
     if name == "MultinomialHMM":
-        kw["n_trials"] = N_TRIALS
+        kw["n_trials"] = case.get("n_trials", N_TRIALS)
     if case.get("n_threads", 1) != 1:
         kw["n_threads"] = case["n_threads"]
     return kw
@@ -1115,7 +1159,7 @@ def _fit(modules, model, case, X, lengths):
     its total, each row over its own for the matrices), not with code 0.3.3
     ran; the posteriors, the monitor's history and the predictions are
     0.3.3's own. This package's model is fitted as it is: it must set the
-    same estimates itself.
+    same estimates itself. The model of a ``refit`` case is fitted twice.
     """
     assign = case.get("family") == "letters" and _is_reference(modules)
     letters = case["params"] or ""
@@ -1124,6 +1168,8 @@ def _fit(modules, model, case, X, lengths):
             (N_COMPONENTS, N_COMPONENTS), 1 / N_COMPONENTS
         )
     model.fit(X, lengths)
+    if case.get("build") == "refit":
+        model.fit(X, lengths)
     if not assign:
         return
     if "s" not in letters:
@@ -1181,7 +1227,26 @@ def _dump_fit(modules, case, data, pickle_dir):
         if pickle_dir is not None:
             blob = pickle.dumps(model)
             (pickle_dir / f"{case['index']:04d}.pkl").write_bytes(blob)
+        if case.get("build") == "sample":
+            _sample_from_the_model(model, arrays, errors)
     return {"meta": case, "arrays": arrays, "errors": errors, "params": params}
+
+
+def _sample_from_the_model(model, arrays, errors):
+    """
+    Record a sample drawn with ``random_state=MODEL_SEED``, then one drawn
+    from the model's own ``random_state``. Last, since the second may
+    advance a generator the model holds.
+    """
+    run, put = _recorders(arrays, errors, "")
+    for label, keywords in (
+        ("sample_model_seed", {"random_state": MODEL_SEED}),
+        ("sample_unseeded", {}),
+    ):
+        out = run(label, lambda k=keywords: model.sample(N_SAMPLES, **k))
+        if out is not None:
+            put(label + "_X", out[0])
+            put(label + "_states", out[1])
 
 
 def _underflow_model(modules, case, data):
@@ -1668,6 +1733,9 @@ class Result:
         self.differences = []
         self.fired = Counter()
         self.examples = {}
+        # Cases compared, equal, with their twin's reference, by the
+        # exception that swapped it (E11 counts its own in ``fired``).
+        self.swapped = Counter()
         self.n_cases = 0
         self.n_arrays = 0
         self.ref_environment = None
@@ -2269,34 +2337,155 @@ def _rule_e10(case, key):
     return True
 
 
+# E12: the classes whose fit stored the generator of its emission draw in
+# random_state, and the keys ``_model_arrays`` records from that generator.
+_E12_CLASSES = ("CategoricalHMM", "MultinomialHMM", "PoissonHMM")
+_E12_GENERATOR_KEYS = (
+    "random_state_key",
+    "random_state_pos",
+    "random_state_gauss",
+)
+# The sample drawn without random_state -> the one drawn with MODEL_SEED.
+_E12_SAMPLES = {
+    "sample_unseeded_X": "sample_model_seed_X",
+    "sample_unseeded_states": "sample_model_seed_states",
+}
+
+
+def _rule_e12(case, key):
+    """
+    What ``fit`` no longer writes into ``random_state`` and ``n_trials``,
+    for the three classes that wrote them, outside the pickled cases.
+
+    ``params:random_state``: 0.3.3's generator against ``MODEL_SEED`` here.
+    A generator key: in 0.3.3's dump only, this package's parameter being
+    ``MODEL_SEED`` or not recorded (a fit that raised). ``params:n_trials``
+    of a fit built with ``n_trials=None``: 0.3.3's row totals, ``N_TRIALS``
+    for every sample, against ``None`` here. The sample drawn without
+    ``random_state``: this package's equal, byte for byte, to 0.3.3's
+    sample with ``MODEL_SEED``, 0.3.3's own two samples differing.
+    """
+    meta = case.meta
+    if (
+        case.pickled
+        or meta["kind"] not in ("fit", "underflow")
+        or meta["cls"] not in _E12_CLASSES
+    ):
+        return False
+    ref, fork = case.ref, case.fork
+    fork_params = fork["params"] or {}
+    if key == "params:random_state":
+        ok = (ref["params"] or {}).get("random_state") == "<RandomState>" and (
+            fork_params.get("random_state") == MODEL_SEED
+        )
+    elif key in _E12_GENERATOR_KEYS:
+        ok = (
+            key in ref["arrays"]
+            and key not in fork["arrays"]
+            and fork_params.get("random_state", MODEL_SEED) == MODEL_SEED
+        )
+    elif key == "params:n_trials":
+        totals = (ref["params"] or {}).get("n_trials")
+        ok = (
+            meta["cls"] == "MultinomialHMM"
+            and "n_trials" in meta
+            and meta["n_trials"] is None
+            and "n_trials" in fork_params
+            and fork_params["n_trials"] is None
+            and isinstance(totals, list)
+            and len(totals) == sum(meta["lengths"])
+            and all(t == N_TRIALS for t in totals)
+        )
+    elif key in _E12_SAMPLES and meta.get("build") == "sample":
+        seeded = ref["arrays"].get(_E12_SAMPLES[key])
+        own = ref["arrays"].get(key)
+        value = fork["arrays"].get(key)
+        ok = (
+            seeded is not None
+            and own is not None
+            and value is not None
+            and _same(seeded, value)
+            and not _same(seeded, own)
+        )
+    else:
+        return False
+    if ok:
+        case.excuse("E12", key)
+    return ok
+
+
 _KEY_RULES = (
     ("E1", _rule_e1),
     ("E2", _rule_e2),
     ("E3", _rule_e3),
     ("E5", _rule_e5),
     ("E10", _rule_e10),
+    ("E12", _rule_e12),
 )
 
+# The builds whose fit is compared with its twin's reference, by exception.
+_TWIN_BUILDS = {"set_params-monitor": "E11", "refit": "E12"}
 
-def _e11_twin(fork_case, ref_cases, allow):
+
+def _twin(fork_case, ref_cases, allow):
     """
-    The reference case a fit is compared with under E11, or None.
+    ``(exception, reference case)`` a fit is compared with, or
+    ``(None, None)``.
 
-    A ``set_params-monitor`` fit whose twin is in the reference dump is
-    compared with the twin's reference: 0.3.3's fit of the same model given
-    ``n_iter`` and ``tol`` by its constructor. Nothing is excused; only the
-    reference changes. A pickled model is compared with its own reference.
-    E11 fires once per such fit that ends with no difference; ``compare``
-    prints that count as cases compared with their twin's reference.
+    Under E11 a ``set_params-monitor`` fit is compared with its twin's
+    reference, 0.3.3's fit of the same model given ``n_iter`` and ``tol``
+    by its constructor; under E12 a ``refit`` fit, the model fitted twice,
+    with 0.3.3's fit of the same model fitted once. A twin absent from the
+    reference dump means no swap. Nothing is excused by the swap; only the
+    reference changes, every exception applying as for any case. A
+    pickled model is compared with its own reference. E11 fires, and E12
+    counts a swap, once per such fit that ends with no difference;
+    ``compare`` prints that count as cases compared with their twin's
+    reference.
     """
     meta = fork_case["meta"]
-    if not (
-        "E11" in allow
-        and meta["kind"] == "fit"
-        and meta.get("build") == "set_params-monitor"
+    exception = _TWIN_BUILDS.get(meta.get("build"))
+    if exception not in allow or meta["kind"] != "fit":
+        return None, None
+    twin = ref_cases.get(meta.get("twin"))
+    return (None, None) if twin is None else (exception, twin)
+
+
+def _e12_sample_problems(ref_case, fork_case):
+    """
+    What a ``sample`` case must show under E12 and does not: 0.3.3's two
+    samples differ, this package's sample without ``random_state`` is
+    0.3.3's sample with ``MODEL_SEED``, and a fit built with
+    ``n_trials=None`` leaves it ``None``. An equal result is no evidence
+    of the change.
+    """
+    ref, fork = ref_case["arrays"], fork_case["arrays"]
+    problems = []
+    if all(
+        key in ref and seeded in ref and _same(ref[key], ref[seeded])
+        for key, seeded in _E12_SAMPLES.items()
     ):
-        return None
-    return ref_cases.get(meta.get("twin"))
+        problems.append(
+            "the reference's sample without random_state equals its "
+            "sample with the model's seed: the case shows no move"
+        )
+    if not all(
+        key in fork and seeded in ref and _same(ref[seeded], fork[key])
+        for key, seeded in _E12_SAMPLES.items()
+    ):
+        problems.append(
+            "the fork's sample without random_state is not the "
+            "reference's sample with the model's seed"
+        )
+    meta = fork_case["meta"]
+    params = fork_case["params"] or {}
+    if (
+        "n_trials" in meta
+        and meta["n_trials"] is None
+        and params.get("n_trials", "<absent>") is not None
+    ):
+        problems.append("the fork's n_trials is not None")
+    return problems
 
 
 def _same_arrays(a, b):
@@ -2321,19 +2510,29 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
     allow = set(allow)
     for name, fork_case in fork[1].items():
         ref_case = ref[1][name.removeprefix(_PICKLED)]
-        twin = _e11_twin(fork_case, ref[1], allow)
+        exception, twin = _twin(fork_case, ref[1], allow)
         before = len(result.differences)
         case = _Case(name, twin or ref_case, fork_case, allow, result)
         if twin is not None and _same_arrays(ref_case, twin):
             case.problem(
-                "E11",
+                exception,
                 "the reference's fit equals its twin's: the case shows no "
                 "move",
             )
+        if (
+            "E12" in allow
+            and not case.pickled
+            and fork_case["meta"].get("build") == "sample"
+        ):
+            for text in _e12_sample_problems(ref_case, fork_case):
+                case.problem("E12", text)
         case.collect()
         case.apply_exceptions()
         if twin is not None and len(result.differences) == before:
-            result.fire("E11", name)
+            if exception == "E11":
+                result.fire("E11", name)
+            else:
+                result.swapped[exception] += 1
         result.n_cases += 1
     if result.fork_environment.get("pickles_loaded"):
         eligible = {
@@ -2373,20 +2572,30 @@ def format_result(result):
             f"compared {result.n_cases} cases, {result.n_arrays} arrays "
             "byte for byte"
         )
-        for exception, count in sorted(result.fired.items()):
+        for exception in sorted(set(result.fired) | set(result.swapped)):
             item, what = EXCEPTIONS[exception]
+            count = result.fired[exception]
+            done = []
             if exception == "E11":
                 # E11 excuses nothing: it counts the cases compared, equal,
                 # with their twin's reference.
-                done = f"compared {count} case(s) with their twin's reference"
-            else:
-                done = (
+                done.append(
+                    f"compared {count} case(s) with their twin's reference"
+                )
+            elif count:
+                done.append(
                     f"excused {count} difference(s) in "
                     f"{len(result.examples[exception])} case(s)"
                 )
+            if result.swapped[exception]:
+                done.append(
+                    f"compared {result.swapped[exception]} case(s) with "
+                    "their twin's reference"
+                )
+            example = result.examples.get(exception, ["-"])[0]
             lines.append(
-                f"exception {exception} ({item}: {what}) {done}, "
-                f"e.g. {result.examples[exception][0]}"
+                f"exception {exception} ({item}: {what}) "
+                f"{'; '.join(done)}, e.g. {example}"
             )
     lines.extend(
         f"DIFFERENCE {diff.case} | {diff.key} | {diff.text}"
@@ -2394,7 +2603,7 @@ def format_result(result):
     )
     equal = (
         "equal apart from the named exceptions"
-        if result.fired
+        if result.fired or result.swapped
         else "bit-equal"
     )
     verdict = {

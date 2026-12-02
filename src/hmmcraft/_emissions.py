@@ -10,7 +10,7 @@ from scipy.stats import multinomial, poisson
 from sklearn.utils import check_random_state
 
 from . import _emissionsc, _utils
-from .base import BaseHMM, _AbstractHMM, _reports_as_errors
+from .base import _ABSENT, BaseHMM, _AbstractHMM, _reports_as_errors
 from .stats import (
     _log_multivariate_normal_density_full,
     _log_multivariate_normal_density_tied,
@@ -778,17 +778,54 @@ class BaseMultinomialHMM(BaseHMM):
         _check_X_n_features(X, self._n_features_from_emissions())
         _check_X_counts(X)
 
-    def _check_and_set_n_features(self, X):  # Also sets n_trials.
+    # With n_trials=None, fit keeps the row totals of its X here; n_trials
+    # itself stays as passed.
+    _derived_from_X = ("n_features", "_n_trials_from_X")
+
+    def _value_after_refused_fit(self, name, before, current):
+        # A refused fit puts back the totals the model held. One that held
+        # none keeps those the call read from X, as n_trials kept them in
+        # earlier versions: score and sample of a model completed by hand
+        # read them.
+        if name == "_n_trials_from_X" and before is _ABSENT:
+            return current
+        return super()._value_after_refused_fit(name, before, current)
+
+    def _get_n_trials(self):
+        """
+        Return ``n_trials``, or when it is ``None`` the row totals
+        :meth:`fit` kept from its ``X``.
+
+        Raises
+        ------
+        ValueError
+            If there is neither.
+        """
+        # getattr: the parameter belongs to the model class, whose
+        # constructor sets it.
+        n_trials = getattr(self, "n_trials", None)
+        if n_trials is None:
+            n_trials = vars(self).get("_n_trials_from_X")
+        if n_trials is None:
+            raise ValueError("n_trials must be set")
+        return n_trials
+
+    def _check_and_set_n_features(self, X):
         """
         Check if ``X`` is a sample from a multinomial distribution, i.e. an
-        array of non-negative integers, summing up to n_trials.
+        array of non-negative integers, summing up to n_trials; with
+        ``n_trials=None``, keep its row totals for :meth:`sample`.
         """
         super()._check_and_set_n_features(X)
         if not np.issubdtype(X.dtype, np.integer) or X.min() < 0:
             raise ValueError("Symbol counts should be nonnegative integers")
-        if self.n_trials is None:
-            self.n_trials = X.sum(axis=1)
-        elif not (X.sum(axis=1) == self.n_trials).all():
+        n_trials = getattr(self, "n_trials", None)
+        if n_trials is None:
+            self._n_trials_from_X = X.sum(axis=1)
+            return
+        # The totals an earlier fit kept are not this model's any more.
+        vars(self).pop("_n_trials_from_X", None)
+        if not (X.sum(axis=1) == n_trials).all():
             raise ValueError(
                 "Total count for each sample should add up to "
                 "the number of trials"
@@ -870,8 +907,9 @@ class BaseMultinomialHMM(BaseHMM):
             stats["obs"] += posteriors.T @ X
 
     def _generate_sample_from_state(self, state, random_state):
+        totals = self._get_n_trials()
         try:
-            (n_trials,) = np.unique(self.n_trials)
+            (n_trials,) = np.unique(totals)
         except ValueError as err:
             raise ValueError(
                 "For sampling, a single n_trials must be given"

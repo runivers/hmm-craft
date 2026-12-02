@@ -14,6 +14,7 @@ Run with ``python -m pytest scripts/test_bit_equality.py``.
 import copy
 import hashlib
 import json
+import pickle
 import sys
 import types
 from collections import Counter
@@ -46,6 +47,7 @@ ALL_BUT_E8 = tuple(e for e in be.EXCEPTIONS if e != "E8")
 ALL_BUT_E9 = tuple(e for e in be.EXCEPTIONS if e != "E9")
 ALL_BUT_E10 = tuple(e for e in be.EXCEPTIONS if e != "E10")
 ALL_BUT_E11 = tuple(e for e in be.EXCEPTIONS if e != "E11")
+ALL_BUT_E12 = tuple(e for e in be.EXCEPTIONS if e != "E12")
 
 
 def _posteriors():
@@ -699,6 +701,7 @@ ADDED_FAMILIES = {
     "wide": 16,
     "set_params": 42,
     "letters": 22,
+    "refit": 12,
 }
 N_ADDED_CASES = sum(ADDED_FAMILIES.values())
 # SHA-256 of the JSON of the first N_OLD_CASES recipes (keys sorted), and
@@ -2127,7 +2130,7 @@ def test_e11_compares_a_pickled_model_with_its_own_reference(tmp_path):
 
 def test_letters_cases_leave_one_letter_out():
     """
-    The ``letters`` family, appended after every other case, fits each
+    The ``letters`` family, appended before the ``refit`` family, fits each
     variational class from its seeded start with one letter left out of
     ``params`` (``"s"``, ``"t"`` and, for the categorical class, ``"e"``),
     every covariance type and both implementations, built by the
@@ -2135,9 +2138,8 @@ def test_letters_cases_leave_one_letter_out():
     """
     cases = be.build_cases()
     letters = _added_cases("letters")
-    assert [i for i, _ in letters] == list(
-        range(len(cases) - len(letters), len(cases))
-    )
+    end = len(cases) - ADDED_FAMILIES["refit"]
+    assert [i for i, _ in letters] == list(range(end - len(letters), end))
     got = sorted(
         (c["cls"], c["data"], c["cov"] or "-", c["impl"], c["params"])
         for _, c in letters
@@ -2222,3 +2224,599 @@ def test_the_reference_is_given_the_estimates(params):
         assert model.transmat_at_fit is None
         for name in ("startprob_", "transmat_", "emissionprob_"):
             assert not hasattr(model, name), name
+
+
+# E12: random_state and n_trials stay as passed -----------------------------
+
+GENERATOR_KEYS = ("random_state_key", "random_state_pos", "random_state_gauss")
+E12_CLASSES = ("CategoricalHMM", "MultinomialHMM", "PoissonHMM")
+SAMPLE_KEYS = ("sample_unseeded_X", "sample_unseeded_states")
+# The keys in which 0.3.3's second fit of a refit case differs from its fit
+# of the twin.
+E12_MOVED = {"transmat_", "monitor_history", "score"}
+
+
+def discrete_case(name="d", cls="CategoricalHMM", **meta):
+    """
+    A fitted case of a discrete model as 0.3.3 records it: ``random_state``
+    a generator, whose state the arrays hold.
+    """
+    case = fit_case(name, cls=cls)
+    arrays = case["arrays"]
+    arrays["emissionprob_"] = arrays.pop("means_")
+    del arrays["_covars_"], arrays["covars_"]
+    rs = np.random.RandomState(2)
+    arrays.update(
+        random_state_key=rs.randint(0, 2**31, 624).astype(np.uint32),
+        random_state_pos=np.asarray(17),
+        random_state_gauss=np.asarray([0.0, 0.0]),
+    )
+    case["meta"].update(cov=None, stat_key=None, stat_defined=False, **meta)
+    case["params"] = {"n_iter": 10, "random_state": "<RandomState>"}
+    return case
+
+
+def as_fork(ref):
+    """
+    This package's result for ``ref``: the seed as passed, no generator
+    state, and ``state_occupancy_``.
+    """
+    fork = with_occupancy(copy.deepcopy(ref))
+    for key in GENERATOR_KEYS:
+        fork["arrays"].pop(key, None)
+    if fork["params"] is not None:
+        fork["params"]["random_state"] = be.MODEL_SEED
+    return fork
+
+
+@pytest.mark.parametrize("cls", E12_CLASSES)
+def test_e12_excuses_the_seed_and_the_generator_only_when_allowed(
+    tmp_path, cls
+):
+    """
+    Without E12 the seed held as passed and the generator state 0.3.3 holds
+    are differences; with E12 they are excused and nothing else is.
+    """
+    ref = discrete_case(cls=cls)
+    fork = as_fork(ref)
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E12)
+    assert {d.key for d in result.differences} == {
+        "params:random_state",
+        *GENERATOR_KEYS,
+    }
+    assert not result.fired["E12"]
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E12"] == 4
+    assert result.examples["E12"] == ["d"]
+
+
+def _break_e12(ref, fork, change):
+    if change == "other-seed":
+        fork["params"]["random_state"] = 1
+    elif change == "generator-in-fork":
+        fork["arrays"]["random_state_pos"] = np.asarray(18)
+    elif change == "generator-as-parameter":
+        fork["params"]["random_state"] = "<RandomState>"
+    elif change == "other-class":
+        for side in (ref, fork):
+            side["meta"]["cls"] = "GaussianHMM"
+
+
+@pytest.mark.parametrize(
+    "change, keys",
+    [
+        pytest.param(
+            "other-seed",
+            {"params:random_state", *GENERATOR_KEYS},
+            id="other-seed",
+        ),
+        pytest.param(
+            "generator-in-fork", {"random_state_pos"}, id="generator-in-fork"
+        ),
+        pytest.param(
+            "generator-as-parameter",
+            set(GENERATOR_KEYS),
+            id="generator-as-parameter",
+        ),
+        pytest.param(
+            "other-class",
+            {"params:random_state", *GENERATOR_KEYS},
+            id="other-class",
+        ),
+    ],
+)
+def test_e12_fails_outside_its_shape(tmp_path, change, keys):
+    """
+    E12 excuses the seed only where this package holds ``MODEL_SEED``, a
+    generator key only where this package's model holds no generator and
+    its parameter is that seed, and neither for a class that never held a
+    generator in ``random_state``.
+    """
+    ref = discrete_case()
+    fork = as_fork(ref)
+    _break_e12(ref, fork, change)
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == keys
+
+
+def test_e12_does_not_apply_to_a_pickled_model(tmp_path):
+    """
+    The model 0.3.3 pickled is compared with 0.3.3's own result without
+    E12: a seed where 0.3.3's model held a generator stays a difference.
+    """
+    ref = discrete_case()
+    pickled = _pickled(ref)
+    pickled["params"]["random_state"] = be.MODEL_SEED
+    result = run(
+        tmp_path, [ref], [as_fork(ref), pickled], allow=tuple(be.EXCEPTIONS)
+    )
+    assert [(d.case, d.key) for d in result.differences] == [
+        ("pickled:d", "params:random_state")
+    ]
+
+
+def test_e12_excuses_the_generator_of_a_fit_that_raised_in_both(tmp_path):
+    """
+    A fit that raised in both packages, with no parameters recorded, may
+    lack the generator state 0.3.3's model kept; the error stays compared.
+    """
+    ref = discrete_case("u")
+    ref["meta"].update(kind="underflow", step="fit", expect="error")
+    ref["errors"] = {"fit": ["ValueError", "underflow"]}
+    ref["params"] = None
+    fork = as_fork(ref)
+    del fork["arrays"]["state_occupancy_"]
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E12"] == 3
+    fork["errors"] = {"fit": ["ValueError", "other"]}
+    result = run(tmp_path / "err", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert [d.key for d in result.differences] == ["errors:fit"]
+
+
+def multinomial_pair():
+    """
+    A ``MultinomialHMM`` fit built with ``n_trials=None``: 0.3.3 holds the
+    row totals, all ``N_TRIALS``, this package ``None``.
+    """
+    ref = discrete_case("m", cls="MultinomialHMM", n_trials=None)
+    ref["params"]["n_trials"] = [be.N_TRIALS] * sum(LENGTHS)
+    fork = as_fork(ref)
+    fork["params"]["n_trials"] = None
+    return ref, fork
+
+
+def test_e12_excuses_n_trials_left_none_only_when_allowed(tmp_path):
+    ref, fork = multinomial_pair()
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E12)
+    assert "params:n_trials" in {d.key for d in result.differences}
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E12"] == 5
+
+
+@pytest.mark.parametrize(
+    "change", ["one-total-off", "one-total-fewer", "built-with-5", "fork-5"]
+)
+def test_e12_n_trials_fails_outside_its_shape(tmp_path, change):
+    """
+    The row totals are excused only for a fit built with ``n_trials=None``
+    whose 0.3.3 totals are ``N_TRIALS`` for every sample and whose
+    ``n_trials`` here is ``None``.
+    """
+    ref, fork = multinomial_pair()
+    if change == "one-total-off":
+        ref["params"]["n_trials"][0] = be.N_TRIALS - 1
+    elif change == "one-total-fewer":
+        ref["params"]["n_trials"].pop()
+    elif change == "built-with-5":
+        for side in (ref, fork):
+            del side["meta"]["n_trials"]
+    else:
+        fork["params"]["n_trials"] = be.N_TRIALS
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert [d.key for d in result.differences] == ["params:n_trials"]
+
+
+def sample_pair():
+    """
+    A ``sample`` case: 0.3.3's sample without ``random_state`` continues
+    its generator and differs from its sample with ``MODEL_SEED``; this
+    package's equals that seeded sample.
+    """
+    ref = discrete_case("s", family="refit", build="sample")
+    rs = np.random.RandomState(7)
+    seeded_X, seeded_states = rs.rand(5, 1), rs.randint(0, NC, 5)
+    ref["arrays"].update(
+        sample_model_seed_X=seeded_X,
+        sample_model_seed_states=seeded_states,
+        sample_unseeded_X=seeded_X + 1,
+        sample_unseeded_states=(seeded_states + 1) % NC,
+    )
+    fork = as_fork(ref)
+    fork["arrays"]["sample_unseeded_X"] = seeded_X.copy()
+    fork["arrays"]["sample_unseeded_states"] = seeded_states.copy()
+    return ref, fork
+
+
+def test_e12_excuses_a_sample_drawn_from_the_seed_only_when_allowed(tmp_path):
+    ref, fork = sample_pair()
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E12)
+    assert set(SAMPLE_KEYS) <= {d.key for d in result.differences}
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E12"] == 6
+
+
+@pytest.mark.parametrize(
+    "change, keys",
+    [
+        pytest.param("one-ulp", {"sample_unseeded_X", "E12"}, id="one-ulp"),
+        pytest.param(
+            "one-state", {"sample_unseeded_states", "E12"}, id="one-state"
+        ),
+        pytest.param("reference-repeats", {"E12"}, id="reference-repeats"),
+        pytest.param(
+            "other-class",
+            {"params:random_state", *GENERATOR_KEYS, *SAMPLE_KEYS},
+            id="other-class",
+        ),
+        pytest.param("plain-case", set(SAMPLE_KEYS), id="plain-case"),
+    ],
+)
+def test_e12_sample_fails_outside_its_shape(tmp_path, change, keys):
+    """
+    The sample without ``random_state`` is excused only where it equals,
+    byte for byte, 0.3.3's sample with ``MODEL_SEED`` and 0.3.3's own two
+    samples differ: a reference that repeats its sample shows no move.
+    """
+    ref, fork = sample_pair()
+    if change == "one-ulp":
+        value = fork["arrays"]["sample_unseeded_X"]
+        value[2, 0] = np.nextafter(value[2, 0], np.inf)
+    elif change == "one-state":
+        value = fork["arrays"]["sample_unseeded_states"]
+        value[3] = (value[3] + 1) % NC
+    elif change == "reference-repeats":
+        for name in ("X", "states"):
+            ref["arrays"]["sample_unseeded_" + name] = ref["arrays"][
+                "sample_model_seed_" + name
+            ].copy()
+    elif change == "other-class":
+        for side in (ref, fork):
+            side["meta"]["cls"] = "GaussianHMM"
+    else:
+        for side in (ref, fork):
+            del side["meta"]["build"]
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == keys
+    if change == "reference-repeats":
+        (difference,) = result.differences
+        assert "shows no move" in difference.text
+
+
+@pytest.mark.parametrize("cls", ["CategoricalHMM", "MultinomialHMM"])
+def test_e12_requires_a_sample_case_to_show_the_move(tmp_path, cls):
+    """
+    Under E12 a ``sample`` case whose result equals 0.3.3's, a sample
+    without ``random_state`` that continues the model's generator and, for
+    a ``MultinomialHMM`` built with ``n_trials=None``, the row totals in
+    ``n_trials``, is a difference: the package keeps what it should not.
+    """
+    meta = {"family": "refit", "build": "sample"}
+    if cls == "MultinomialHMM":
+        meta["n_trials"] = None
+    ref = discrete_case("s", cls=cls, **meta)
+    if cls == "MultinomialHMM":
+        ref["params"]["n_trials"] = [be.N_TRIALS] * sum(LENGTHS)
+    rs = np.random.RandomState(7)
+    seeded_X = rs.rand(5, 1)
+    ref["arrays"].update(
+        sample_model_seed_X=seeded_X,
+        sample_model_seed_states=rs.randint(0, NC, 5),
+        sample_unseeded_X=seeded_X + 1,
+        sample_unseeded_states=rs.randint(0, NC, 5),
+    )
+    fork = with_occupancy(copy.deepcopy(ref))
+    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    texts = sorted(d.text for d in result.differences)
+    assert {d.key for d in result.differences} == {"E12"}
+    assert len(texts) == (2 if cls == "MultinomialHMM" else 1)
+    assert any("sample without random_state" in t for t in texts)
+    result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E12)
+    assert result.code == 0, result.differences
+
+
+def refit_cases():
+    """
+    The twin ``t`` and the ``refit`` case ``r``: their reference results,
+    ``r``'s a second fit that started elsewhere, and this package's, ``r``'s
+    equal to the twin's reference.
+    """
+    twin = discrete_case("t")
+    own = copy.deepcopy(twin)
+    own["meta"].update(
+        name="r", index=1, family="refit", build="refit", twin="t"
+    )
+    own["arrays"]["transmat_"] = own["arrays"]["transmat_"] + 0.25
+    own["arrays"]["monitor_history"] = own["arrays"]["monitor_history"] - 1
+    own["arrays"]["score"] = own["arrays"]["score"] - 1.0
+    own["arrays"]["random_state_pos"] = np.asarray(18)
+    fork = as_fork(twin)
+    fork["meta"] = copy.deepcopy(own["meta"])
+    return [twin, own], [as_fork(twin), fork]
+
+
+def test_e12_compares_a_refit_case_with_its_twin_only_when_allowed(tmp_path):
+    """
+    Without E12 a ``refit`` case is compared with its own reference and
+    shows every key that moved; with E12 it is compared with its twin's
+    reference, the seed and the generator excused as in any case, and
+    ``compare`` prints both counts.
+    """
+    ref, fork = refit_cases()
+    result = run(tmp_path / "off", ref, fork, allow=ALL_BUT_E12)
+    assert {d.key for d in result.differences if d.case == "r"} == {
+        *E12_MOVED,
+        "params:random_state",
+        *GENERATOR_KEYS,
+    }
+    result = run(tmp_path / "on", ref, fork, allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert result.fired["E12"] == 8
+    assert sorted(result.examples["E12"]) == ["r", "t"]
+    assert result.swapped["E12"] == 1
+    (line,) = [x for x in be.format_result(result).splitlines() if "E12" in x]
+    assert "excused 8 difference(s) in 2 case(s)" in line
+    assert "compared 1 case(s) with their twin's reference" in line
+
+
+def _break_e12_refit(ref, fork, change):
+    twin, own = ref
+    case = fork[1]
+    if change == "fork-ulp":
+        value = case["arrays"]["transmat_"]
+        value[0, 1] = np.nextafter(value[0, 1], np.inf)
+    elif change == "fork-equals-own-reference":
+        fork[1] = as_fork(own)
+    elif change == "reference-equals-twin":
+        own["arrays"] = copy.deepcopy(twin["arrays"])
+    elif change == "twin-absent":
+        for side in (own, case):
+            side["meta"]["twin"] = "absent"
+    elif change == "plain":
+        for side in (own, case):
+            del side["meta"]["build"]
+
+
+@pytest.mark.parametrize(
+    "change, keys",
+    [
+        pytest.param("fork-ulp", {"transmat_"}, id="fork-ulp"),
+        pytest.param(
+            "fork-equals-own-reference",
+            E12_MOVED,
+            id="fork-equals-own-reference",
+        ),
+        pytest.param("reference-equals-twin", {"E12"}, id="reference-equals"),
+        pytest.param("twin-absent", E12_MOVED, id="twin-absent"),
+        pytest.param("plain", E12_MOVED, id="plain-case"),
+    ],
+)
+def test_e12_refit_fails_outside_its_shape(tmp_path, change, keys):
+    """
+    E12 swaps the reference of a ``refit`` fit whose twin is in the
+    reference dump and excuses no fitted key: a difference from the twin
+    stays; a fork equal to its own reference fails; a reference equal to its
+    twin's is a problem; a case without its twin and a plain case are
+    compared with their own reference.
+    """
+    ref, fork = refit_cases()
+    _break_e12_refit(ref, fork, change)
+    result = run(tmp_path, ref, fork, allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.case for d in result.differences} == {"r"}
+    assert {d.key for d in result.differences} == keys
+    assert not result.swapped["E12"]
+
+
+def test_e12_compares_a_pickled_refit_model_with_its_own_reference(tmp_path):
+    """
+    The model 0.3.3 pickled from a ``refit`` fit is compared with 0.3.3's
+    own result for that fit: equal to it, it is equal though it differs
+    from the twin; one ulp from it is the one difference.
+    """
+    ref, fork = refit_cases()
+    pickled = _pickled(ref[1])
+    result = run(
+        tmp_path / "ok", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
+    )
+    assert result.code == 0, result.differences
+    value = pickled["arrays"]["score"]
+    pickled["arrays"]["score"] = np.nextafter(value, np.inf)
+    result = run(
+        tmp_path / "ulp", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
+    )
+    assert [(d.case, d.key) for d in result.differences] == [
+        ("pickled:r", "score")
+    ]
+
+
+def test_refit_cases_fit_three_classes_twice_or_sample_without_a_seed():
+    """
+    The ``refit`` family, appended after every other case, fits
+    ``CategoricalHMM``, ``MultinomialHMM`` and ``PoissonHMM`` from the
+    seeded start of their main case, with both implementations, twice
+    (``refit``, whose twin is that main case) or once with two more samples
+    (``sample``); only the ``MultinomialHMM`` ``sample`` cases are built
+    with ``n_trials=None``.
+    """
+    cases = be.build_cases()
+    by_name = {c["name"]: c for c in cases}
+    refit = _added_cases("refit")
+    assert [i for i, _ in refit] == list(
+        range(len(cases) - len(refit), len(cases))
+    )
+    got = sorted(
+        (c["cls"], c["data"], c["impl"], c["build"]) for _, c in refit
+    )
+    expected = sorted(
+        (cls, data, impl, build)
+        for cls, data in (
+            ("CategoricalHMM", "cat"),
+            ("MultinomialHMM", "multi"),
+            ("PoissonHMM", "pois"),
+        )
+        for impl in be.IMPLEMENTATIONS
+        for build in ("refit", "sample")
+    )
+    assert got == expected
+    for _, case in refit:
+        assert case["name"].endswith("|" + case["build"])
+        assert case["start"] == "seeded"
+        assert case["tol"] == "default"
+        assert case["prior"] is None
+        assert case["params"] is None
+        keywords = be._model_keywords(case)
+        assert keywords["random_state"] == be.MODEL_SEED
+        if case["build"] == "refit":
+            twin = by_name[case["twin"]]
+            assert "family" not in twin
+            assert case["name"] == twin["name"] + "|refit"
+            assert be._model_keywords(twin) == keywords
+        else:
+            assert "twin" not in case
+    without = [
+        c["name"]
+        for c in cases
+        if c["cls"] == "MultinomialHMM"
+        and be._model_keywords(c)["n_trials"] is None
+    ]
+    assert sorted(without) == sorted(
+        n
+        for n, c in by_name.items()
+        if c.get("build") == "sample" and c["cls"] == "MultinomialHMM"
+    )
+    assert len(without) == 2
+
+
+class _CountingModel:
+    """Counts the calls of ``fit``."""
+
+    def __init__(self):
+        self.fits = 0
+
+    def fit(self, X, lengths=None):
+        self.fits += 1
+        return self
+
+
+@pytest.mark.parametrize(
+    "build, fits", [("refit", 2), ("sample", 1), (None, 1)]
+)
+def test_a_refit_case_calls_fit_twice(build, fits):
+    case = {"family": "refit", "build": build, "params": None}
+    model = _CountingModel()
+    be._fit(_PACKAGE, model, case, np.zeros((sum(LENGTHS), 1)), LENGTHS)
+    assert model.fits == fits
+
+
+class _Monitor:
+    history = (-3.0, -2.0)
+    iter = 2
+    converged = True
+
+
+class _SampledModel:
+    """
+    The calls ``_dump_fit`` makes on a discrete model; each ``sample``
+    returns the number of the call and records its ``random_state``.
+    """
+
+    def __init__(self, **keywords):
+        self.keywords = keywords
+        self.n_components = keywords["n_components"]
+        self.monitor_ = _Monitor()
+        self.calls = []
+
+    def get_params(self, deep=True):
+        return dict(self.keywords)
+
+    def fit(self, X, lengths=None):
+        self.startprob_ = np.full(NC, 1 / NC)
+        posteriors = np.full((len(X), NC), 1 / NC)
+        self._accumulate_sufficient_statistics(
+            {}, X, None, posteriors, None, None
+        )
+        self._do_mstep({})
+        return self
+
+    def _accumulate_sufficient_statistics(self, *args):
+        pass
+
+    def _do_mstep(self, stats):
+        pass
+
+    def score(self, X, lengths=None):
+        return -1.5
+
+    def decode(self, X, lengths=None, algorithm="viterbi"):
+        return -2.5, np.zeros(len(X), dtype=int)
+
+    def predict_proba(self, X, lengths=None):
+        return np.full((len(X), NC), 1 / NC)
+
+    def sample(self, n_samples, random_state=None):
+        self.calls.append(random_state)
+        X = np.full((n_samples, 1), len(self.calls))
+        return X, np.zeros(n_samples, dtype=int)
+
+
+@pytest.mark.parametrize("build", ["sample", "refit"])
+def test_a_sample_case_records_the_two_samples_last(tmp_path, build):
+    """
+    ``_dump_fit`` of a ``sample`` case draws, after the probes, the
+    recorded refit and the pickle, a sample with ``MODEL_SEED`` and then
+    one without ``random_state``; a ``refit`` case draws neither.
+    """
+    index, recipe = next(
+        (i, c)
+        for i, c in _added_cases("refit")
+        if c["build"] == build and c["cls"] == "CategoricalHMM"
+    )
+    case = dict(recipe, index=index, lengths=LENGTHS, n_features=1)
+    modules = {
+        "hmm": types.SimpleNamespace(CategoricalHMM=_SampledModel),
+        "vhmm": _PACKAGE["vhmm"],
+    }
+    data = {
+        "X": np.zeros((sum(LENGTHS), 1), dtype=int),
+        "lengths": LENGTHS,
+        "truth": {},
+    }
+    out = be._dump_fit(modules, case, data, tmp_path)
+    arrays = out["arrays"]
+    assert arrays["sample_X"].tobytes() == np.full((50, 1), 1).tobytes()
+    pickled = pickle.loads((tmp_path / f"{index:04d}.pkl").read_bytes())
+    assert pickled.calls == [be.SAMPLE_SEED]
+    keys = {k for k in arrays if k.startswith(("sample_model", "sample_un"))}
+    if build == "refit":
+        assert keys == set()
+        return
+    assert keys == {
+        "sample_model_seed_X",
+        "sample_model_seed_states",
+        "sample_unseeded_X",
+        "sample_unseeded_states",
+    }
+    assert (arrays["sample_model_seed_X"] == 2).all()
+    assert (arrays["sample_unseeded_X"] == 3).all()
+    assert list(arrays)[-4:] == [
+        "sample_model_seed_X",
+        "sample_model_seed_states",
+        "sample_unseeded_X",
+        "sample_unseeded_states",
+    ]

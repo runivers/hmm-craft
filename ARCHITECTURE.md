@@ -67,7 +67,9 @@ and before the first E-step, `_check_X` checks `X` against the model. If one
 of these four raises, `fit` puts back what its start derived from `X`, as the
 class lists it in `_derived_from_X`: `n_features`, unless
 `_n_features_from_emissions` gives the number it set; for `GMMHMM` also its
-priors (a covariance prior filled from `None` keeps its number). The
+priors (a covariance prior filled from `None` keeps its number); for
+`MultinomialHMM` the row totals of `X` it holds when built with
+`n_trials=None` (a model that held none keeps those of the refused `X`). The
 categorical models list nothing. Then the error propagates.
 
 Once the start and `_check_X` have passed, `fit` gives the monitor the
@@ -274,7 +276,12 @@ A model class supplies these hooks; the loop never changes per class:
 | `_n_features_from_emissions` | the number of features the emission parameter implies (`means_`, `means_posterior_`, `emissionprob_`, `emissionprob_posterior_` or `lambdas_`) |
 
 `n_features` is set by `fit` alone, from `X` (`GaussianHMM` stores the width
-of `means_` in `_store_checked`); a prediction never sets it.
+of `means_` in `_store_checked`); a prediction never sets it. Of the other
+constructor parameters `fit` writes only the `GMMHMM` priors: each draw of the
+start builds its generator from `random_state` (`check_random_state`) and
+keeps none, and a `MultinomialHMM` built with `n_trials=None` holds the row
+totals of its last `X` in `_n_trials_from_X`, which `_check` and `sample`
+read through `_get_n_trials`.
 `_get_n_features` returns it, or when it is not set the count the emission
 parameter implies; `aic`, `bic` and a spherical `covars_` read it there.
 `GaussianHMM` reads the width of `means_` once a `means_` of a valid shape is

@@ -1,4 +1,6 @@
+import copy
 import logging
+import pickle
 
 import numpy as np
 import pytest
@@ -261,14 +263,24 @@ class TestMultinomialHMM:
     def test__check_and_set_multinomial_n_features_n_trials(
         self, implementation
     ):
+        """
+        Without ``n_trials`` the totals of ``X`` are not compared with
+        those of an earlier ``X``, and ``n_trials`` stays ``None``; with
+        ``n_trials`` set, a row whose counts do not add up to it raises.
+        Another width, fractional and negative counts raise either way.
+        """
         h = hmm.MultinomialHMM(
             n_components=2, n_trials=None, implementation=implementation
         )
         h._check_and_set_n_features(np.array([[0, 2, 3, 0], [1, 0, 2, 2]]))
-        assert (h.n_trials == 5).all()
+        assert h.n_trials is None
+        h._check_and_set_n_features(np.array([[0, 0, 1, 1], [3, 1, 1, 0]]))
+        assert h.n_trials is None
         with pytest.raises(ValueError):  # wrong dimensions
             h._check_and_set_n_features(np.array([[0, 0, 2, 1, 3, 1, 1]]))
-        with pytest.raises(ValueError):  # not added up to n_trials
+        h.n_trials = 5
+        h._check_and_set_n_features(np.array([[0, 2, 3, 0], [1, 0, 2, 2]]))
+        with pytest.raises(ValueError, match="add up to the number of trials"):
             h._check_and_set_n_features(np.array([[0, 0, 1, 1], [3, 1, 1, 0]]))
         with pytest.raises(ValueError):  # non-integral
             h._check_and_set_n_features(
@@ -377,7 +389,7 @@ def _refused_on_a_row(right):
     model = _without_n_trials([[0.1, 0.4, 0.6], [0.6, 0.3, 0.1]])
     with pytest.raises(ValueError, match="emissionprob_"):
         model.fit(right)
-    assert model.n_trials.tobytes() == right.sum(axis=1).tobytes()
+    assert model.n_trials is None
     assert model.n_features == 3
     model.emissionprob_ = np.array(EMISSIONPROB)
     return model
@@ -385,9 +397,10 @@ def _refused_on_a_row(right):
 
 def test_score_after_a_refused_fit_reads_its_n_trials():
     """
-    A ``fit`` refused on an ``emissionprob_`` row keeps the ``n_trials``
-    it read from ``X``; with the row repaired, ``score`` equals that of a
-    model built by hand with the same parameters.
+    A ``fit`` refused on an ``emissionprob_`` row, of a model that held no
+    row totals, keeps those it read from ``X``; with the row repaired,
+    ``score`` equals that of a model built by hand with the same
+    parameters.
     """
     _, right = _counts_four_then_three_symbols()
     model = _refused_on_a_row(right)
@@ -411,9 +424,9 @@ def test_score_after_a_width_refusal_and_a_wider_emissionprob():
 
 def test_sample_after_a_refused_fit_reads_its_n_trials():
     """
-    ``sample`` after a refused ``fit`` and a repair draws with the
-    ``n_trials`` the call read from ``X``: the draw equals that of a model
-    built by hand with that number.
+    ``sample`` after a refused ``fit`` and a repair draws with the row
+    totals the call read from ``X``: the draw equals that of a model built
+    by hand with that number as ``n_trials``.
     """
     _, right = _counts_four_then_three_symbols()
     model = _refused_on_a_row(right)
@@ -422,6 +435,169 @@ def test_sample_after_a_refused_fit_reads_its_n_trials():
     assert X.tobytes() == X_hand.tobytes()
     assert X.dtype == X_hand.dtype
     assert states.tobytes() == states_hand.tobytes()
+
+
+def _fitted_state(model):
+    """Every fitted array of *model* as bytes, and its monitor's history."""
+    arrays = {
+        k: (np.asarray(v).dtype.str, np.shape(v), np.asarray(v).tobytes())
+        for k, v in vars(model).items()
+        if k.endswith("_") and k != "monitor_"
+    }
+    return arrays, np.array(model.monitor_.history).tobytes()
+
+
+def _five_and_four_trials():
+    """
+    50 rows of counts over three symbols in 5 trials, 50 in 4, and 50 over
+    four symbols in 5.
+    """
+    rs = np.random.RandomState(0)
+    five = rs.multinomial(5, [0.2, 0.3, 0.5], size=50)
+    four = rs.multinomial(4, [0.2, 0.3, 0.5], size=50)
+    return five, four, rs.multinomial(5, [0.25] * 4, size=50)
+
+
+def _seeded(**kwargs):
+    """A two-state model without ``n_trials``, seed 0, five iterations."""
+    return hmm.MultinomialHMM(
+        n_components=2, n_iter=5, random_state=0, **kwargs
+    )
+
+
+def test_fit_without_n_trials_leaves_it_none():
+    """
+    ``fit`` of a model built without ``n_trials`` leaves it ``None``, in
+    ``get_params()`` too, and ``sample`` draws as many trials per row as
+    the rows of ``X`` hold.
+    """
+    counts = np.random.RandomState(10).multinomial(
+        5, [0.2, 0.3, 0.5], size=100
+    )
+    model = _seeded().fit(counts)
+    assert model.n_trials is None
+    assert model.get_params()["n_trials"] is None
+    X, _ = model.sample(10, random_state=0)
+    assert (X.sum(axis=1) == 5).all()
+
+
+def test_refit_on_other_totals_fits_as_a_new_model():
+    """
+    A model fitted on rows of 5 trials and then on rows of 4 holds, byte
+    for byte, a new model's fit on the rows of 4, and samples 4 trials.
+    """
+    five, four, _ = _five_and_four_trials()
+    model = _seeded().fit(five).fit(four)
+    new = _seeded().fit(four)
+    assert _fitted_state(model) == _fitted_state(new)
+    assert model.score(four) == new.score(four)
+    X, _ = model.sample(10, random_state=0)
+    assert (X.sum(axis=1) == 4).all()
+
+
+def test_a_clone_fits_another_number_of_rows():
+    """
+    A ``clone`` of a model fitted on 100 rows fits 50 of them as a new
+    model does, byte for byte.
+    """
+    counts = np.random.RandomState(10).multinomial(
+        5, [0.2, 0.3, 0.5], size=100
+    )
+    model = _seeded().fit(counts)
+    cloned = clone(model)
+    assert isinstance(cloned, hmm.MultinomialHMM)
+    cloned.fit(counts[:50])
+    assert _fitted_state(cloned) == _fitted_state(_seeded().fit(counts[:50]))
+
+
+def test_fit_after_a_refused_fit_reads_the_totals_of_its_own_X():
+    """
+    After a ``fit`` refused on rows of four symbols in 5 trials, a ``fit``
+    on rows of three symbols in 4 trials fits as a new model does, byte for
+    byte, and ``sample`` draws 4 trials.
+    """
+    _, four, wide = _five_and_four_trials()
+
+    def model():
+        h = hmm.MultinomialHMM(
+            n_components=2, init_params="st", random_state=0
+        )
+        h.emissionprob_ = np.array(EMISSIONPROB)
+        return h
+
+    h = model()
+    with pytest.raises(ValueError, match="emissionprob_ must have shape"):
+        h.fit(wide)
+    h.fit(four)
+    assert _fitted_state(h) == _fitted_state(model().fit(four))
+    X, _ = h.sample(10, random_state=0)
+    assert (X.sum(axis=1) == 4).all()
+
+
+def test_a_refused_fit_puts_back_the_totals_of_the_last_fit():
+    """
+    A ``fit`` on rows of 4 trials refused on an ``emissionprob_`` row
+    leaves the totals of the last ``fit``, on rows of 5: with the row
+    repaired, ``sample`` draws 5 trials.
+    """
+    five, four, _ = _five_and_four_trials()
+    model = _without_n_trials(EMISSIONPROB)
+    model.fit(five)
+    fitted = model.emissionprob_
+    model.emissionprob_ = np.array([[0.1, 0.4, 0.6], [0.6, 0.3, 0.1]])
+    with pytest.raises(ValueError, match="emissionprob_"):
+        model.fit(four)
+    model.emissionprob_ = fitted
+    X, _ = model.sample(10, random_state=0)
+    assert (X.sum(axis=1) == 5).all()
+
+
+def test_n_trials_given_drops_the_totals_an_earlier_fit_kept():
+    """
+    A ``fit`` with ``n_trials`` set drops the totals an earlier ``fit``
+    without it kept: set back to ``None``, ``score`` raises that
+    ``n_trials`` must be set, as for a model never fitted.
+    """
+    five, _, _ = _five_and_four_trials()
+    model = _seeded().fit(five)
+    model.n_trials = 5
+    model.fit(five)
+    model.n_trials = None
+    with pytest.raises(ValueError, match=r"^n_trials must be set$"):
+        model.score(five)
+
+
+def test_a_state_holding_the_totals_in_n_trials_loads_and_refits_as_before():
+    """
+    A fitted model pickled with the row totals in ``n_trials`` and a
+    generator in ``random_state``, as earlier versions stored them, loads
+    with both: it samples those totals, refits on rows with the same totals
+    as a model given that array and a copy of that generator does, and
+    refuses rows with other totals.
+    """
+    five, four, _ = _five_and_four_trials()
+    fitted = _seeded().fit(five)
+    state = pickle.loads(pickle.dumps(fitted)).__getstate__()
+    state.pop("_n_trials_from_X", None)
+    state["n_trials"] = five.sum(axis=1)
+    generator = np.random.RandomState(7)
+    generator.rand(3)
+    state["random_state"] = copy.deepcopy(generator)
+    loaded = hmm.MultinomialHMM.__new__(hmm.MultinomialHMM)
+    loaded.__setstate__(state)
+    assert loaded.n_trials.tobytes() == five.sum(axis=1).tobytes()
+    X, _ = loaded.sample(10, random_state=0)
+    assert (X.sum(axis=1) == 5).all()
+    loaded.fit(five)
+    given = hmm.MultinomialHMM(
+        n_components=2,
+        n_trials=five.sum(axis=1),
+        n_iter=5,
+        random_state=generator,
+    ).fit(five)
+    assert _fitted_state(loaded) == _fitted_state(given)
+    with pytest.raises(ValueError, match="add up to the number of trials"):
+        loaded.fit(four)
 
 
 def _off_1_by_1e_9(implementation, set_by_hand):
