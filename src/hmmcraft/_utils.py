@@ -152,7 +152,7 @@ def _validate_covars(covars, covariance_type, n_components):
 
 def _same_values(a, b):
     """Elementwise: ``a`` equals ``b``, or both are NaN. Comparisons only."""
-    return (a == b) | ((a != a) & (b != b))
+    return (a == b) | (np.not_equal(a, a) & np.not_equal(b, b))
 
 
 _FORMS = {

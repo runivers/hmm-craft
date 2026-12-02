@@ -1343,8 +1343,8 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
         assert model.n_features is None
     else:
         assert "n_features" not in vars(model)
-    for p in priors:
-        assert getattr(model, p) is priors[p]
+    for p, value in priors.items():
+        assert getattr(model, p) is value
     if name == "GMMHMM":
         assert model.covars_prior is None
         assert model.covars_weight is None
@@ -1353,8 +1353,8 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
     fresh.fit(fresh_right)
     assert _fit_state(model) == _fit_state(fresh)
     assert model.n_features == fresh.n_features
-    for p in priors:
-        assert getattr(model, p) is priors[p]
+    for p, value in priors.items():
+        assert getattr(model, p) is value
 
 
 # The models that draw their emission start from random_state themselves.
