@@ -13,6 +13,8 @@ Unreleased
   float64 ``MultinomialHMM`` row off 1 works; ``GMMHMM`` ``aic``/``bic`` change; see DIFFERENCES.md.
 - Fixed: variational models predict whatever ``params`` and ``n_iter`` say; ``covars_`` takes the
   matrices it returns; ``GMMHMM`` ``full``/``tied`` ``covars_`` in 8-byte long double work.
+- Fixed: ``VariationalGaussianHMM`` ``full`` fits without ``"m"`` in ``params`` replace a covariance
+  update that no prediction and no further iteration can use; such fits change; see DIFFERENCES.md.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an

@@ -1,10 +1,12 @@
 import numbers
+import warnings
 
 import numpy as np
 import pytest
 from sklearn.utils import check_random_state
 
 from hmmcraft import hmm, vhmm
+from hmmcraft import stats as hmm_stats
 
 from . import (
     assert_log_likelihood_increasing,
@@ -876,3 +878,401 @@ def test_fit_sets_covars_from_assigned_posteriors(
     assert covars is not None
     assert covars.shape == (2, 2, 2)
     assert model.predict(X).shape == (100,)
+
+
+def _seeded_normal(n_features):
+    return np.random.RandomState(12).normal(size=(40, n_features))
+
+
+class _FullMStepAsWritten(vhmm.VariationalGaussianHMM):
+    """
+    The ``full`` covariance update of hmmlearn 0.3.3 for a model that keeps
+    its means, as written: the reference for the fits in which every scale
+    matrix is usable, and for the matrix a state has before it is tested.
+    """
+
+    def _do_mstep(self, stats):
+        super(vhmm.VariationalGaussianHMM, self)._do_mstep(stats)
+        assert self.covariance_type == "full"
+        assert "c" in self.params and "m" not in self.params
+        means_prior = np.asarray(self.means_prior_)
+        means = np.asarray(self.means_posterior_)
+        dof = np.asarray(self.dof_prior_) + stats["post"]
+        scale = (
+            np.asarray(self.scale_prior_)
+            + stats["obs*obs.T"]
+            + np.einsum(
+                "c,ci,cj->cij",
+                np.asarray(self.beta_prior_),
+                means_prior,
+                means_prior,
+            )
+            - np.einsum(
+                "c,ci,cj->cij", np.asarray(self.beta_posterior_), means, means
+            )
+        )
+        self.dof_posterior_ = dof
+        self.scale_posterior_ = scale
+        self._covars_ = (
+            np.asarray(self.scale_posterior_)
+            / np.asarray(self.dof_posterior_)[:, None, None]
+        )
+
+
+FITTED = (
+    "startprob_posterior_",
+    "transmat_posterior_",
+    "means_posterior_",
+    "beta_posterior_",
+    "dof_posterior_",
+    "scale_posterior_",
+    "_covars_",
+)
+
+
+def _fitted_bytes(model):
+    values = [np.asarray(getattr(model, name)) for name in FITTED]
+    values.append(np.asarray(model.monitor_.history, dtype=float))
+    return [(v.dtype, v.shape, v.tobytes()) for v in values]
+
+
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize("n_iter", [1, 5])
+@pytest.mark.parametrize("params", ["stc", "c"])
+@pytest.mark.parametrize("n_components", [2, 3])
+def test_full_fit_that_keeps_its_means_has_positive_definite_covariances(
+    n_components, params, n_iter, implementation
+):
+    """
+    A ``full`` model fitted with ``"c"`` but not ``"m"`` in ``params``, on
+    data for which the covariance update of hmmlearn 0.3.3 gives a state a
+    matrix with a negative eigenvalue: ``fit`` returns, ``covars_`` is
+    symmetric and positive-definite, and the model scores and predicts.
+    """
+    X = _seeded_normal(3)
+    model = vhmm.VariationalGaussianHMM(
+        n_components,
+        "full",
+        params=params,
+        n_iter=n_iter,
+        random_state=2,
+        implementation=implementation,
+    )
+    assert model.fit(X) is model
+    covars = model.covars_
+    assert covars is not None
+    assert covars.shape == (n_components, 3, 3)
+    assert np.allclose(covars, covars.transpose(0, 2, 1), rtol=0, atol=1e-12)
+    assert (np.linalg.eigvalsh(covars) > 0).all()
+    assert np.isfinite(model.score(X))
+    assert model.predict(X).shape == (40,)
+
+
+def test_full_fit_that_keeps_its_means_on_two_sequences():
+    """The same fit on the samples split into two sequences."""
+    X = _seeded_normal(3)
+    model = vhmm.VariationalGaussianHMM(
+        2, "full", params="stc", n_iter=5, random_state=2
+    )
+    model.fit(X, [20, 20])
+    assert (np.linalg.eigvalsh(np.asarray(model.covars_)) > 0).all()
+    assert np.isfinite(model.score(X, [20, 20]))
+
+
+def test_unusable_full_scale_gives_the_scatter_about_the_kept_means():
+    """
+    One iteration on the seeded samples, two states. The update of
+    hmmlearn 0.3.3 gives state 1 a scale matrix with one negative
+    eigenvalue (state 0's is positive-definite), so every state of that
+    M-step gets ``scale_prior_`` plus the posterior-weighted scatter of the
+    samples about its kept mean plus ``beta_prior_`` times the outer
+    product of the kept mean minus ``means_prior_``. The scatter is
+    computed here from the samples and the posteriors of the E-step, not
+    from the statistics.
+    """
+    X = _seeded_normal(3)
+    recorded = {}
+
+    class Recorder(vhmm.VariationalGaussianHMM):
+        def _accumulate_sufficient_statistics(
+            self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
+        ):
+            recorded["posteriors"] = posteriors.copy()
+            super()._accumulate_sufficient_statistics(
+                stats, X, lattice, posteriors, fwdlattice, bwdlattice
+            )
+
+        def _do_mstep(self, stats):
+            recorded["stats"] = {k: np.copy(v) for k, v in stats.items()}
+            super()._do_mstep(stats)
+
+    model = Recorder(2, "full", params="stc", n_iter=1, random_state=2)
+    model.fit(X)
+    stats = recorded["stats"]
+    gamma = recorded["posteriors"]
+    means = np.asarray(model.means_posterior_)
+    means_prior = np.asarray(model.means_prior_)
+    beta_prior = np.asarray(model.beta_prior_)
+    scale_prior = np.asarray(model.scale_prior_)
+    beta = np.asarray(model.beta_posterior_)
+    as_written = (
+        scale_prior
+        + stats["obs*obs.T"]
+        + np.einsum("c,ci,cj->cij", beta_prior, means_prior, means_prior)
+        - np.einsum("c,ci,cj->cij", beta, means, means)
+    )
+    eigenvalues = np.linalg.eigvalsh(as_written)
+    assert (eigenvalues[0] > 0).all()
+    assert (eigenvalues[1] < 0).sum() == 1
+
+    centred = X[:, None, :] - means
+    shift = means - means_prior
+    expected = (
+        scale_prior
+        + np.einsum("tc,tci,tcj->cij", gamma, centred, centred)
+        + np.einsum("c,ci,cj->cij", beta_prior, shift, shift)
+    )
+    scale = np.asarray(model.scale_posterior_)
+    np.testing.assert_allclose(scale, expected, rtol=1e-10, atol=1e-12)
+    dof = np.asarray(model.dof_posterior_)
+    dof_prior = np.asarray(model.dof_prior_)
+    np.testing.assert_allclose(dof, dof_prior + gamma.sum(axis=0))
+    assert model._covars_.tobytes() == (scale / dof[:, None, None]).tobytes()
+
+
+@pytest.mark.parametrize("n_iter", [1, 5])
+@pytest.mark.parametrize("params", ["stc", "c"])
+@pytest.mark.parametrize(
+    "n_components, n_features",
+    [(1, 3), (2, 2)],
+    ids=["one-state", "two-states-two-features"],
+)
+def test_full_fit_whose_scale_matrices_are_usable_is_as_written(
+    n_components, n_features, params, n_iter
+):
+    """
+    Fits that keep their means in which the update of hmmlearn 0.3.3 gives
+    every state a positive-definite scale matrix at every iteration: every
+    fitted array and ``monitor_.history`` equal, byte for byte, those of
+    the update as written.
+    """
+    X = _seeded_normal(n_features)
+    keywords = {"params": params, "n_iter": n_iter, "random_state": 2}
+    model = vhmm.VariationalGaussianHMM(n_components, "full", **keywords)
+    reference = _FullMStepAsWritten(n_components, "full", **keywords)
+    model.fit(X)
+    reference.fit(X)
+    assert np.isfinite(reference.score(X))
+    assert _fitted_bytes(model) == _fitted_bytes(reference)
+
+
+@pytest.mark.parametrize(
+    "covariance_type, params",
+    [
+        ("full", "stmc"),
+        ("full", "mc"),
+        ("full", "st"),
+        ("tied", "stc"),
+        ("diag", "stc"),
+        ("spherical", "stc"),
+    ],
+)
+def test_scale_test_runs_only_for_full_models_that_keep_their_means(
+    covariance_type, params, monkeypatch
+):
+    """
+    A fit that updates its means, one that does not update its covariances
+    and a ``tied``, ``diag`` or ``spherical`` fit never test a scale
+    matrix: they run the lines they ran before.
+    """
+
+    def refuse(*args):
+        raise AssertionError("the scale matrices were tested")
+
+    monkeypatch.setattr(vhmm, "_unusable_full_scales", refuse)
+    X = _seeded_normal(3)
+    model = vhmm.VariationalGaussianHMM(
+        2, covariance_type, params=params, n_iter=5, random_state=2
+    )
+    model.fit(X)
+    assert np.isfinite(model.score(X))
+
+
+def _hand_model(cls, params, means, beta):
+    """
+    Two features, identity scale prior, ``beta_prior_`` 1, ``means_prior_``
+    at the origin, ``dof_prior_`` 2: one state per row of ``means``.
+    """
+    n = len(means)
+    model = cls(n, "full", params=params, init_params="")
+    model.n_features = 2
+    model.means_prior_ = np.zeros((n, 2))
+    model.beta_prior_ = np.ones(n)
+    model.dof_prior_ = np.full(n, 2.0)
+    model.scale_prior_ = np.broadcast_to(np.eye(2), (n, 2, 2)).copy()
+    model.means_posterior_ = np.array(means, dtype=float)
+    model.beta_posterior_ = np.array(beta, dtype=float)
+    model.dof_posterior_ = np.full(n, 2.0)
+    model.scale_posterior_ = np.broadcast_to(np.eye(2), (n, 2, 2)).copy()
+    return model
+
+
+def _hand_stats(mass):
+    """
+    Per state, the samples (1, 1) and (1, -1) with posterior ``mass / 2``
+    each: their sum is ``mass * (1, 0)`` and the sum of their outer
+    products ``mass`` times the identity.
+    """
+    mass = np.array(mass, dtype=float)
+    return {
+        "post": mass,
+        "obs": mass[:, None] * np.array([1.0, 0.0]),
+        "obs*obs.T": mass[:, None, None] * np.eye(2),
+    }
+
+
+def test_usable_full_mstep_with_a_kept_mean_by_hand():
+    """
+    One state, mass 1, kept mean (0.5, 0), kept beta 1. As written the
+    scale is identity + mass * identity - beta * outer(mean, mean),
+    [[1.75, 0], [0, 2]]: positive-definite, so it is the result. The
+    degrees of freedom are 2 + 1 and the covariance the scale over them.
+    """
+    model = _hand_model(vhmm.VariationalGaussianHMM, "c", [[0.5, 0.0]], [1.0])
+    model._do_mstep(_hand_stats([1.0]))
+    expected = np.array([[[1.75, 0.0], [0.0, 2.0]]])
+    assert np.asarray(model.scale_posterior_).tobytes() == expected.tobytes()
+    assert np.asarray(model.dof_posterior_).tolist() == [3.0]
+    assert model._covars_.tobytes() == (expected / 3.0).tobytes()
+
+
+def test_unusable_full_mstep_with_kept_means_by_hand():
+    """
+    Three states with the same prior, by hand. As written the scale is
+    identity + mass * identity - beta * outer(mean, mean); state 1's,
+    [[-2, 0], [0, 2]], has a negative eigenvalue, so every state gets
+    identity + the scatter about its mean + outer(mean, mean), the prior
+    mean being the origin and ``beta_prior_`` 1.
+
+    State 0, mass 1, mean (0.5, 0): the samples are at (0.5, 1) and
+    (0.5, -1) from it, scatter [[0.25, 0], [0, 1]]; scale
+    [[1.5, 0], [0, 2]], not the [[1.75, 0], [0, 2]] it has as written.
+    State 1, mass 1, mean (2, 0): scatter the identity; scale
+    [[6, 0], [0, 2]].
+    State 2, no mass, mean (2, 0): [[-3, 0], [0, 1]] as written; no
+    scatter; scale [[5, 0], [0, 1]].
+    The degrees of freedom are 2 + mass, and the covariances the scale
+    over them.
+    """
+    model = _hand_model(
+        vhmm.VariationalGaussianHMM,
+        "c",
+        [[0.5, 0.0], [2.0, 0.0], [2.0, 0.0]],
+        [1.0, 1.0, 1.0],
+    )
+    model._do_mstep(_hand_stats([1.0, 1.0, 0.0]))
+    expected = np.array(
+        [
+            [[1.5, 0.0], [0.0, 2.0]],
+            [[6.0, 0.0], [0.0, 2.0]],
+            [[5.0, 0.0], [0.0, 1.0]],
+        ]
+    )
+    dof = np.array([3.0, 3.0, 2.0])
+    assert np.asarray(model.scale_posterior_).tobytes() == expected.tobytes()
+    assert np.asarray(model.dof_posterior_).tobytes() == dof.tobytes()
+    assert (
+        model._covars_.tobytes() == (expected / dof[:, None, None]).tobytes()
+    )
+
+
+def test_full_mstep_that_updates_its_means_by_hand():
+    """
+    The same statistics with ``"m"`` in ``params``: beta is 2, the mean
+    (0.5, 0), and the scale identity + identity - 2 * outer(mean, mean),
+    [[1.5, 0], [0, 2]], the expression as written.
+    """
+    model = _hand_model(vhmm.VariationalGaussianHMM, "mc", [[2.0, 0.0]], [1.0])
+    model._do_mstep(_hand_stats([1.0]))
+    assert np.asarray(model.means_posterior_).tolist() == [[0.5, 0.0]]
+    assert np.asarray(model.scale_posterior_).tolist() == [
+        [[1.5, 0.0], [0.0, 2.0]]
+    ]
+
+
+SCALES = {
+    "identity": (np.eye(3), False),
+    "one-negative": (np.diag([1.0, 1.0, -1.0]), True),
+    "two-negative": (np.diag([1.0, -1.0, -1.0]), False),
+    "three-negative": (np.diag([-1.0, -1.0, -1.0]), True),
+    "inside-the-density-retry": (np.diag([1.0, 1.0, -1e-9]), False),
+    "zeros": (np.zeros((3, 3)), False),
+    "nan": (np.array([[1.0, np.nan], [np.nan, 1.0]]), False),
+    "inf": (np.array([[np.inf, 0.0], [0.0, 1.0]]), False),
+    "large": (1e300 * np.diag([1.0, -1.0]), True),
+    "subnormal": (5e-324 * np.diag([1.0, -1.0]), False),
+}
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize("name", list(SCALES))
+def test_unusable_full_scales_reports_nothing(name, state):
+    """
+    A scale matrix is unusable when the density cannot factor it over the
+    degrees of freedom and, as well, its inverse has a negative determinant
+    or does not exist. Two negative eigenvalues keep the determinant
+    positive; -1e-9 over 5 is inside the density's second attempt; a matrix
+    that is not finite is not tested. No warning and no error in numpy's
+    error states ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    """
+    scale, expected = SCALES[name]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with np.errstate(all=state):
+            unusable = vhmm._unusable_full_scales(scale[None], np.array([5.0]))
+    assert unusable.tolist() == [expected]
+    if expected:
+        with np.errstate(all="ignore"), pytest.raises(ValueError):
+            hmm_stats.log_multivariate_normal_density(
+                np.zeros((1, len(scale))),
+                np.zeros((1, len(scale))),
+                (scale / 5.0)[None],
+                "full",
+            )
+
+
+def _mstep_outcome(cls, mass, scale_prior, state):
+    model = _hand_model(cls, "c", [[0.5, 0.0]], [1.0])
+    model.scale_prior_ = scale_prior
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with np.errstate(all=state):
+            try:
+                model._do_mstep(_hand_stats(mass))
+            except FloatingPointError as exc:
+                result = ("FloatingPointError", str(exc))
+            else:
+                result = (
+                    model.scale_posterior_.tobytes(),
+                    model._covars_.tobytes(),
+                )
+    return result, [(w.category, str(w.message)) for w in caught]
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize(
+    "mass, scale",
+    [(1.0, 1.0), (1.0, 1e308), (1e308, 1e308), (1e-320, 1e-320)],
+    ids=["plain", "large", "overflow", "underflow"],
+)
+def test_usable_full_mstep_reports_as_written(mass, scale, state):
+    """
+    An M-step whose scale matrix is usable gives the values, the warnings
+    and the ``FloatingPointError`` of the update as written, also where
+    that update overflows or underflows, in numpy's error states
+    ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    """
+    prior = scale * np.eye(2)[None]
+    assert _mstep_outcome(
+        vhmm.VariationalGaussianHMM, [mass], prior, state
+    ) == _mstep_outcome(_FullMStepAsWritten, [mass], prior, state)
