@@ -19,6 +19,7 @@ from .base import (
     _over_row_totals,
 )
 from .hmm import COVARIANCE_TYPES
+from .stats import _log_multivariate_normal_density_full
 from .utils import fill_covars
 
 _log = logging.getLogger(__name__)
@@ -50,6 +51,70 @@ def _scale_over_dof(scale_posterior, dof_posterior, covariance_type):
     elif covariance_type == "diag":
         dof_posterior = dof_posterior[:, None]
     return scale_posterior / dof_posterior
+
+
+def _unusable_full_scales(scale_posterior, dof_posterior):
+    """
+    Return, for each state of a ``full`` model, whether neither a
+    prediction nor the next E-step can use its scale matrix.
+
+    A prediction refuses a covariance that its density cannot factor. The
+    E-step's likelihood is NaN for a scale matrix whose inverse has a
+    negative determinant and raises for a singular one, the two cases
+    ``_takes_blocks`` tests. A state is reported only when both hold; one
+    whose matrices are not all finite is left to ``fit``'s own test.
+    Reports nothing, whatever numpy's error state.
+    """
+    # The M-step's own division follows and reports as it always did.
+    with np.errstate(all="ignore"):
+        covars = _scale_over_dof(scale_posterior, dof_posterior, "full")
+    nf = scale_posterior.shape[-1]
+    origin = np.zeros((1, nf))
+    unusable = np.zeros(len(scale_posterior), dtype=bool)
+    for c, (scale, covar) in enumerate(
+        zip(scale_posterior, covars, strict=True)
+    ):
+        if not (np.isfinite(scale).all() and np.isfinite(covar).all()):
+            continue
+        with np.errstate(all="ignore"):
+            try:
+                # The density's own factorization, retry included.
+                _log_multivariate_normal_density_full(
+                    origin, origin, covar[None]
+                )
+            except ValueError:
+                pass
+            else:
+                continue
+            try:
+                sign, _ = np.linalg.slogdet(np.linalg.inv(scale))
+            except np.linalg.LinAlgError:
+                unusable[c] = True
+            else:
+                unusable[c] = sign < 0
+    return unusable
+
+
+def _full_scales_about_means(
+    scale_prior, beta_prior, means_prior, means, stats
+):
+    """
+    Return the ``full`` scale matrices for means the M-step keeps: the
+    prior scale, the scatter of the samples about each state's mean,
+    weighted by the posteriors, and ``beta_prior`` times the outer product
+    of the mean minus its prior. The last two are positive semi-definite.
+    """
+    cross = np.einsum("ci,cj->cij", stats["obs"], means)
+    shift = means - means_prior
+    return (
+        scale_prior
+        + (
+            stats["obs*obs.T"]
+            - (cross + cross.transpose(0, 2, 1))
+            + np.einsum("c,ci,cj->cij", stats["post"], means, means)
+        )
+        + np.einsum("c,ci,cj->cij", beta_prior, shift, shift)
+    )
 
 
 @_block_estep
@@ -1054,6 +1119,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                         self.means_posterior_,
                     )
                 )
+                if "m" not in self.params:
+                    self._replace_unusable_full_scales(stats)
                 self._covars_ = _scale_over_dof(
                     self.scale_posterior_,
                     self.dof_posterior_,
@@ -1135,6 +1202,31 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                     self.dof_posterior_,
                     self.covariance_type,
                 )
+
+    def _replace_unusable_full_scales(self, stats):
+        """
+        Replace the ``full`` scale matrices the M-step has just computed
+        with kept means, when a state has one that neither a prediction
+        nor the next E-step can use (``_unusable_full_scales``), by the
+        update for kept means (``_full_scales_about_means``), before the
+        covariances are stored.
+
+        The M-step's expression subtracts each kept mean's outer product,
+        weighted by the kept ``beta_posterior_``, from terms it no longer
+        matches, so its result can have a negative eigenvalue. An M-step
+        whose matrices are all usable keeps them, byte for byte.
+        """
+        unusable = _unusable_full_scales(
+            self.scale_posterior_, self.dof_posterior_
+        )
+        if unusable.any():
+            self.scale_posterior_ = _full_scales_about_means(
+                self.scale_prior_,
+                self.beta_prior_,
+                self.means_prior_,
+                self.means_posterior_,
+                stats,
+            )
 
     def _set_missing_estimates(self, mstep_runs):
         super()._set_missing_estimates(mstep_runs)

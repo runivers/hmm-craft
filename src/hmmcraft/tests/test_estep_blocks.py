@@ -26,7 +26,7 @@ from .test_base import (
     IMPOSSIBLE,
     UNDERFLOW_FIT_CASES,
     UNDERFLOW_FIT_IDS,
-    UNDERFLOW_TEXT,
+    ZERO_PROBABILITY_TEXT,
     _impossible,
 )
 
@@ -1411,15 +1411,16 @@ def test_underflow_fits_by_blocks_as_the_loop(kernel_calls, rows_16, case):
 @pytest.mark.parametrize(
     "path", [lambda m: m, per_sequence], ids=["blocks", "loop"]
 )
-def test_an_impossible_sequence_still_raises_the_underflow_error(
+def test_an_impossible_sequence_raises_the_probability_zero_error(
     kernel_calls, path
 ):
-    """An impossible sequence, second of three, raises the kernel's
-    underflow error on both paths."""
+    """An impossible sequence, second of three, raises the error that says
+    a sequence has probability zero on both paths, chained to the kernel's
+    underflow error (so it has a context)."""
     X = np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE, [[0], [1], [1]]])
     model = path(_impossible())
     result, *_ = _fitted(model, X, [2, 5, 3])
-    assert result == ("error", "ValueError", UNDERFLOW_TEXT, True)
+    assert result == ("error", "ValueError", ZERO_PROBABILITY_TEXT, False)
     assert "_accumulate_as_log" not in vars(model)
     assert "_estep_values" not in vars(model)
 

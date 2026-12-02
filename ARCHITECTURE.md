@@ -194,8 +194,11 @@ empty-input errors share, and computes that sequence with the log functions
 instead (`_fit_log`): its statistics are accumulated with the log accumulator,
 selected by the private class attribute `_accumulate_as_log`, which
 `_do_estep` sets on the instance for that one call and deletes after it. When
-the log forward pass gives no finite log-likelihood either, the original error
-is raised again before the backward pass. One warning is logged per E-step in
+the log forward pass gives the sequence a log-likelihood of minus infinity, a
+`ValueError` whose message starts with the same words and says the sequence
+has probability zero is raised before the backward pass, with the original
+error as its cause (`_raise_unless_finite`); a NaN raises the original error
+again. One warning is logged per E-step in
 which a sequence fell back. The other sequences are computed as before, in
 `lengths` order. In a block, `estep_scaling` flags such a sequence instead
 of raising; `_do_estep` then calls `forward_scaling` on that sequence's
@@ -268,7 +271,7 @@ A model class supplies these hooks; the loop never changes per class:
 | `_set_missing_estimates` | called by `fit` once, before the first iteration, in numpy's error state `all="ignore"`: sets each point estimate a prediction reads that is not set and that no M-step of the call will set (its letter not in `params`, or no iteration). The variational models set `startprob_`, `transmat_`, `emissionprob_` and `_covars_` there from the posteriors, by their M-step's expressions; the base class sets nothing |
 | `_initialize_sufficient_statistics` | the empty dictionary of statistics |
 | `_accumulate_sufficient_statistics` | adds one sequence's statistics |
-| `_do_mstep` | sets the parameters named in `params` from the statistics |
+| `_do_mstep` | sets the parameters named in `params` from the statistics. `VariationalGaussianHMM`, `full` with `"c"` and not `"m"`: tests each state's new scale matrix with no floating-point report and, when one can be used neither by a prediction nor by the next E-step, gives every state the scale update for its kept mean (`DIFFERENCES.md` has the expression) |
 | `_non_finite_mstep_value` | after each M-step: the name of the first value of `_mstep_values` whose letter is in `params` and that holds NaN or an infinity, or `None`; reads and compares only. A subclass that extends the private table has its own values read |
 | `_non_finite_hint` | a sentence for the error `fit` raises, given the name of the value that was first not finite: `BaseHMM`'s, for `startprob_` when `startprob_prior` has an entry below 1, states what the start update does with such a prior; empty elsewhere |
 | `_generate_sample_from_state` | draws one observation, for `sample` |
@@ -324,13 +327,23 @@ write `_covars_` directly.
 
 `score` runs the forward pass alone; `score_samples`, `predict_proba` and
 `decode(algorithm="map")` run the forward and backward passes; none of them
-fits. With `implementation="scaling"` they compute a sequence whose scaled
-forward pass underflows with the log functions (`_score_log`), as the E-step
-does, and log one warning per call; `decode` scores each sequence on its own,
-so it logs one per such sequence. Each, and `decode`, runs `_check` and then
-`_check_X` on `X` before it is split into sequences (`_check_for_prediction`
-between them); none writes to the model. `decode` with
-`algorithm="viterbi"` calls the kernel's `viterbi`. `sample` is a Python loop
+fits. `predict_proba(filtered=True)` runs the forward pass alone (`_score`
+with `filtered`) and normalises each row of the forward lattice: under
+`"log"` with `log_normalize`, under `"scaling"` the rows the kernel already
+divided by their sums, divided by their sums again; a sequence that falls
+back gets the `"log"` rows. With `implementation="scaling"` these calls
+compute a sequence whose scaled forward pass underflows with the log
+functions (`_score_log`), as the E-step does, and log one warning per call;
+`decode(algorithm="map")` takes the posteriors of one `score_samples` call
+over every sequence (`_decode_map`).
+A sequence whose log-probability is minus infinity is logged once per call,
+with the count and the index of the first such sequence: by `_score_log`
+when it computes posteriors (`score_samples`, `predict_proba` filtered or
+not, and MAP `decode`) under `"log"`, and by Viterbi `decode`
+under either implementation; `score` logs none. Each, and `decode`, runs
+`_check` and then `_check_X` on `X` before it is split into sequences
+(`_check_for_prediction` between them); none writes to the model. `decode`
+with `algorithm="viterbi"` calls the kernel's `viterbi`. `sample` is a Python loop
 over the transition matrix and `_generate_sample_from_state`; it refuses fewer
 than one sample.
 

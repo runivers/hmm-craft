@@ -13,6 +13,8 @@ Unreleased
   float64 ``MultinomialHMM`` row off 1 works; ``GMMHMM`` ``aic``/``bic`` change; see DIFFERENCES.md.
 - Fixed: variational models predict whatever ``params`` and ``n_iter`` say; ``covars_`` takes the
   matrices it returns; ``GMMHMM`` ``full``/``tied`` ``covars_`` in 8-byte long double work.
+- Fixed: ``VariationalGaussianHMM`` ``full`` fits without ``"m"`` in ``params`` replace a covariance
+  update that no prediction and no further iteration can use; such fits change; see DIFFERENCES.md.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an
@@ -24,8 +26,12 @@ Unreleased
   E-step, not at every sequence; same results in DIFFERENCES.md's check.
 - Changed: ``fit`` writes no parameter but ``n_features``; ``n_iter``/``tol``/``verbose`` set later
   replace its monitor's, not an assigned one: such fits change; unequal spherical ``covars_`` raise.
+- Changed: prediction logs a sequence of probability zero (results unchanged), ``"scaling"``'s error
+  says so; MAP ``decode`` logs a ``"scaling"`` fallback once per call, not per sequence.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
+- Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples
+  up to each sample only (filtering), not the whole sequence; the default, ``False``, is unchanged.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 
