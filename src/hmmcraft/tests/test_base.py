@@ -2817,10 +2817,14 @@ def _doubled_in_place(model):
 
 def _assert_same_state(copied, model):
     """``copied`` holds the keys of ``model`` in order, each value pickled
-    to the same bytes."""
+    at protocol 4 to the same bytes."""
     assert list(vars(copied)) == list(vars(model))
     for key, value in vars(model).items():
-        assert pickle.dumps(vars(copied)[key]) == pickle.dumps(value), key
+        # Protocol 5 (Python 3.14's default) also encodes an array's memory
+        # layout, which a copy of a broadcast view cannot keep.
+        assert pickle.dumps(vars(copied)[key], protocol=4) == pickle.dumps(
+            value, protocol=4
+        ), key
 
 
 @pytest.mark.parametrize("name", PICKLE_CASES)
