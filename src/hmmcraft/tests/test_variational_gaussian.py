@@ -1068,30 +1068,60 @@ def test_full_fit_whose_scale_matrices_are_usable_is_as_written(
     assert _fitted_bytes(model) == _fitted_bytes(reference)
 
 
+FULL_TESTS = ("_unusable_full_scales", "_determinant_sign")
+DIAGONAL_TESTS = ("_unusable_diagonal_scales",)
+
+
 @pytest.mark.parametrize(
-    "covariance_type, params",
+    "covariance_type, params, never_called",
     [
-        ("full", "stmc"),
-        ("full", "mc"),
-        ("full", "st"),
-        ("tied", "stc"),
-        ("diag", "stc"),
-        ("spherical", "stc"),
+        ("full", "stmc", FULL_TESTS + DIAGONAL_TESTS),
+        ("full", "mc", FULL_TESTS + DIAGONAL_TESTS),
+        ("full", "st", FULL_TESTS + DIAGONAL_TESTS),
+        ("tied", "stc", FULL_TESTS + DIAGONAL_TESTS),
+        ("diag", "stc", FULL_TESTS),
+        ("spherical", "stc", FULL_TESTS),
+        ("full", "stc", DIAGONAL_TESTS),
+        ("diag", "stmc", FULL_TESTS + DIAGONAL_TESTS),
+        ("diag", "mc", FULL_TESTS + DIAGONAL_TESTS),
+        ("diag", "st", FULL_TESTS + DIAGONAL_TESTS),
+        ("spherical", "stmc", FULL_TESTS + DIAGONAL_TESTS),
+        ("spherical", "mc", FULL_TESTS + DIAGONAL_TESTS),
+        ("spherical", "st", FULL_TESTS + DIAGONAL_TESTS),
+    ],
+    ids=[
+        "full-stmc",
+        "full-mc",
+        "full-st",
+        "tied-stc",
+        "diag-stc-not-the-full-test",
+        "spherical-stc-not-the-full-test",
+        "full-stc-not-the-diagonal-test",
+        "diag-stmc",
+        "diag-mc",
+        "diag-st",
+        "spherical-stmc",
+        "spherical-mc",
+        "spherical-st",
     ],
 )
-def test_scale_test_runs_only_for_full_models_that_keep_their_means(
-    covariance_type, params, monkeypatch
+def test_scale_tests_run_only_for_the_models_they_are_for(
+    covariance_type, params, never_called, monkeypatch
 ):
     """
-    A fit that updates its means, one that does not update its covariances
-    and a ``tied``, ``diag`` or ``spherical`` fit never test a scale
-    matrix: they run the lines they ran before.
+    A fit that updates its means, one that does not update its
+    covariances and a ``tied`` fit test no scale: they run the lines they
+    ran before. A ``diag`` or ``spherical`` fit that keeps its means
+    compares the entries of its scales and never calls the test of the
+    ``full`` matrices or its determinant sign; a ``full`` one never calls
+    the test of the diagonal scales.
     """
 
     def refuse(*args):
-        raise AssertionError("the scale matrices were tested")
+        raise AssertionError("the scales were tested")
 
-    monkeypatch.setattr(vhmm, "_unusable_full_scales", refuse)
+    for name in never_called:
+        monkeypatch.setattr(vhmm, name, refuse)
     X = _seeded_normal(3)
     model = vhmm.VariationalGaussianHMM(
         2, covariance_type, params=params, n_iter=5, random_state=2
@@ -1421,3 +1451,690 @@ def test_unusable_full_mstep_with_a_subnormal_entry_by_hand(state):
     covars = np.array([[[0.125, 0.0], [0.0, 1e-320]]])
     assert result == (scale.tobytes(), covars.tobytes())
     assert caught == []
+
+
+class _DiagonalMStepAsWritten(vhmm.VariationalGaussianHMM):
+    """
+    The ``diag`` and ``spherical`` covariance updates of hmmlearn 0.3.3
+    for a model that keeps its means, as written: the reference for the
+    fits in which no scale is replaced, and for the scales a state has
+    before they are tested.
+    """
+
+    def _do_mstep(self, stats):
+        super(vhmm.VariationalGaussianHMM, self)._do_mstep(stats)
+        assert self.covariance_type in ("diag", "spherical")
+        assert "c" in self.params and "m" not in self.params
+        means_prior = np.asarray(self.means_prior_)
+        means = np.asarray(self.means_posterior_)
+        dof = np.asarray(self.dof_prior_) + stats["post"]
+        added = np.einsum(
+            "c,ci,ci->ci",
+            np.asarray(self.beta_prior_),
+            means_prior,
+            means_prior,
+        )
+        taken = np.einsum(
+            "c,ci,ci->ci", np.asarray(self.beta_posterior_), means, means
+        )
+        if self.covariance_type == "diag":
+            scale = (
+                np.asarray(self.scale_prior_) + stats["obs**2"] + added - taken
+            )
+            covars = scale / dof[:, None]
+        else:
+            term2 = stats["obs**2"] + added - taken
+            scale = np.asarray(self.scale_prior_) + term2.mean(axis=1)
+            covars = scale / dof
+        self.dof_posterior_ = dof
+        self.scale_posterior_ = scale
+        self._covars_ = covars
+
+
+def _shifted_normal(seed, n_features=3):
+    return np.random.RandomState(seed).normal(size=(40, n_features)) + 3.0
+
+
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize("params", ["stc", "c"])
+@pytest.mark.parametrize(
+    "covariance_type, seed, n_iter",
+    [
+        ("diag", 0, 5),
+        ("diag", 23, 1),
+        ("diag", 53, 1),
+        ("spherical", 0, 5),
+        ("spherical", 53, 1),
+        ("spherical", 48, 2),
+    ],
+)
+def test_diagonal_fit_that_keeps_its_means_has_positive_variances(
+    covariance_type, seed, n_iter, params, implementation
+):
+    """
+    A ``diag`` or ``spherical`` model fitted with ``"c"`` but not ``"m"``
+    in ``params``, on three-feature data for which the covariance update
+    of hmmlearn 0.3.3 gives a state a scale the next E-step cannot use (a
+    ``diag`` state with one negative entry, a negative ``spherical``
+    scale): ``fit`` returns, every scale and every variance is positive,
+    and the model scores and predicts.
+    """
+    X = _shifted_normal(seed)
+    model = vhmm.VariationalGaussianHMM(
+        2,
+        covariance_type,
+        params=params,
+        n_iter=n_iter,
+        random_state=2,
+        implementation=implementation,
+    )
+    assert model.fit(X) is model
+    assert (np.asarray(model.scale_posterior_) > 0).all()
+    assert (np.asarray(model._covars_) > 0).all()
+    covars = model.covars_
+    assert covars is not None
+    assert covars.shape == (2, 3, 3)
+    assert np.isfinite(model.score(X))
+    assert model.predict(X).shape == (40,)
+
+
+@pytest.mark.parametrize("covariance_type", ["diag", "spherical"])
+def test_diagonal_fit_that_keeps_its_means_on_two_sequences(covariance_type):
+    """The same fit on the samples split into two sequences."""
+    X = _shifted_normal(0)
+    model = vhmm.VariationalGaussianHMM(
+        2, covariance_type, params="stc", n_iter=5, random_state=2
+    )
+    model.fit(X, [20, 20])
+    assert (np.asarray(model.scale_posterior_) > 0).all()
+    assert np.isfinite(model.score(X, [20, 20]))
+
+
+@pytest.mark.parametrize(
+    "covariance_type, seed", [("diag", 23), ("spherical", 53)]
+)
+def test_unusable_diagonal_scale_gives_the_squares_about_the_kept_means(
+    covariance_type, seed
+):
+    """
+    One iteration on three-feature samples, two states. The update of
+    hmmlearn 0.3.3 gives a ``diag`` state one negative entry, and a
+    ``spherical`` state a negative scale, so every state of that M-step
+    gets ``scale_prior_`` plus, per feature, the posterior-weighted
+    squared distances of the samples from its kept mean plus
+    ``beta_prior_`` times the square of the kept mean minus
+    ``means_prior_``; ``spherical`` adds their mean over the features.
+    The squared distances are computed here from the samples and the
+    posteriors of the E-step, not from the statistics.
+    """
+    X = _shifted_normal(seed)
+    recorded = {}
+
+    class Recorder(vhmm.VariationalGaussianHMM):
+        def _accumulate_sufficient_statistics(
+            self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
+        ):
+            recorded["posteriors"] = posteriors.copy()
+            super()._accumulate_sufficient_statistics(
+                stats, X, lattice, posteriors, fwdlattice, bwdlattice
+            )
+
+        def _do_mstep(self, stats):
+            recorded["stats"] = {k: np.copy(v) for k, v in stats.items()}
+            super()._do_mstep(stats)
+
+    model = Recorder(
+        2, covariance_type, params="stc", n_iter=1, random_state=2
+    )
+    model.fit(X)
+    stats = recorded["stats"]
+    gamma = recorded["posteriors"]
+    means = np.asarray(model.means_posterior_)
+    means_prior = np.asarray(model.means_prior_)
+    beta_prior = np.asarray(model.beta_prior_)
+    scale_prior = np.asarray(model.scale_prior_)
+    beta = np.asarray(model.beta_posterior_)
+    terms = (
+        stats["obs**2"]
+        + beta_prior[:, None] * means_prior**2
+        - beta[:, None] * means**2
+    )
+    about_means = (
+        np.einsum("tc,tci->ci", gamma, (X[:, None, :] - means) ** 2)
+        + beta_prior[:, None] * (means - means_prior) ** 2
+    )
+    dof = np.asarray(model.dof_posterior_)
+    if covariance_type == "diag":
+        as_written = scale_prior + terms
+        assert ((as_written < 0).sum(axis=1) % 2 == 1).any()
+        expected = scale_prior + about_means
+        over = dof[:, None]
+    else:
+        as_written = scale_prior + terms.mean(axis=1)
+        assert (as_written < 0).any()
+        expected = scale_prior + about_means.mean(axis=1)
+        over = dof
+    scale = np.asarray(model.scale_posterior_)
+    assert (scale > 0).all()
+    np.testing.assert_allclose(scale, expected, rtol=1e-10, atol=1e-12)
+    dof_prior = np.asarray(model.dof_prior_)
+    np.testing.assert_allclose(dof, dof_prior + gamma.sum(axis=0))
+    assert model._covars_.tobytes() == (scale / over).tobytes()
+
+
+def _kept_fits(covariance_type, n_features, seed, params, n_iter):
+    """A fit and its reference, the update as written, on the same data."""
+    if seed is None:
+        X = _seeded_normal(n_features)
+    else:
+        X = _shifted_normal(seed, n_features)
+    keywords = {"params": params, "n_iter": n_iter, "random_state": 2}
+    model = vhmm.VariationalGaussianHMM(2, covariance_type, **keywords)
+    reference = _DiagonalMStepAsWritten(2, covariance_type, **keywords)
+    with np.errstate(all="ignore"):
+        model.fit(X)
+        reference.fit(X)
+    return X, model, reference
+
+
+@pytest.mark.parametrize("n_iter", [1, 5])
+@pytest.mark.parametrize("params", ["stc", "c"])
+@pytest.mark.parametrize(
+    "covariance_type, n_features",
+    [("diag", 3), ("spherical", 3), ("spherical", 2)],
+)
+def test_diagonal_fit_whose_scales_are_positive_is_as_written(
+    covariance_type, n_features, params, n_iter
+):
+    """
+    Fits that keep their means in which the update of hmmlearn 0.3.3
+    gives every state positive scales at every iteration: every fitted
+    array and ``monitor_.history`` equal, byte for byte, those of the
+    update as written.
+    """
+    X, model, reference = _kept_fits(
+        covariance_type, n_features, None, params, n_iter
+    )
+    assert (np.asarray(reference.scale_posterior_) > 0).all()
+    assert np.isfinite(reference.score(X))
+    assert _fitted_bytes(model) == _fitted_bytes(reference)
+
+
+@pytest.mark.parametrize(
+    "covariance_type, n_features, seed, params, n_iter",
+    [
+        ("diag", 3, 48, "stc", 1),
+        ("diag", 3, 48, "stc", 2),
+        ("diag", 3, 48, "c", 1),
+        ("spherical", 2, 23, "stc", 1),
+        ("spherical", 2, 23, "stc", 5),
+        ("spherical", 2, 23, "c", 1),
+        ("spherical", 2, 23, "c", 5),
+    ],
+)
+def test_diagonal_fit_that_keeps_scales_that_are_not_positive_is_as_written(
+    covariance_type, n_features, seed, params, n_iter
+):
+    """
+    Fits that keep their means in which a state gets a scale that is not
+    positive and that is kept: a ``diag`` state with two negative
+    entries, a negative ``spherical`` scale with two features, an even
+    count in both. The first M-step, the one a fit of one iteration
+    returns, already has them. Every fitted array and
+    ``monitor_.history`` equal, byte for byte, those of the update of
+    hmmlearn 0.3.3 as written.
+    """
+    _, model, reference = _kept_fits(
+        covariance_type, n_features, seed, params, n_iter
+    )
+    assert _fitted_bytes(model) == _fitted_bytes(reference)
+    _, _, first = _kept_fits(covariance_type, n_features, seed, params, 1)
+    scale = np.asarray(first.scale_posterior_)
+    if covariance_type == "diag":
+        assert sorted((scale < 0).sum(axis=1).tolist()) == [0, 2]
+    else:
+        assert (scale < 0).any()
+
+
+def _hand_diagonal_model(cls, covariance_type, means, beta):
+    """
+    One state per row of ``means``, one feature per column: every scale
+    prior 1, ``beta_prior_`` 1, ``means_prior_`` at the origin,
+    ``dof_prior_`` 2.
+    """
+    means = np.array(means, dtype=float)
+    n, n_features = means.shape
+    shape = (n, n_features) if covariance_type == "diag" else (n,)
+    model = cls(n, covariance_type, params="c", init_params="")
+    model.n_features = n_features
+    model.means_prior_ = np.zeros((n, n_features))
+    model.beta_prior_ = np.ones(n)
+    model.dof_prior_ = np.full(n, 2.0)
+    model.scale_prior_ = np.ones(shape)
+    model.means_posterior_ = means
+    model.beta_posterior_ = np.array(beta, dtype=float)
+    model.dof_posterior_ = np.full(n, 2.0)
+    model.scale_posterior_ = np.ones(shape)
+    return model
+
+
+def _hand_diagonal_stats(mass, n_features=2):
+    """
+    Per state, the samples (1, 1) and (1, -1) with posterior ``mass / 2``
+    each, and 0 at every feature past the second: their sum is ``mass``
+    at the first feature and the sum of their squares ``mass`` at the
+    first two.
+    """
+    mass = np.array(mass, dtype=float)
+    first = np.zeros(n_features)
+    first[:1] = 1.0
+    two = np.zeros(n_features)
+    two[:2] = 1.0
+    return {
+        "post": mass,
+        "obs": mass[:, None] * first,
+        "obs**2": mass[:, None] * two,
+    }
+
+
+def test_unusable_diag_mstep_with_kept_means_by_hand():
+    """
+    Three states with the same prior, by hand. As written a scale entry
+    is 1 + the sum of squares - beta * mean ** 2; state 1's, [-2, 2], has
+    one negative entry, so every state gets 1 + the squared distances
+    from its mean + mean ** 2, the prior mean being the origin and
+    ``beta_prior_`` 1.
+
+    State 0, mass 1, mean (0.5, 0): the samples are at (0.5, 1) and
+    (0.5, -1) from it, squared distances [0.25, 1]; scale [1.5, 2], not
+    the [1.75, 2] it has as written.
+    State 1, mass 1, mean (2, 0): squared distances [1, 1]; scale [6, 2].
+    State 2, no mass, mean (2, 0): [-3, 1] as written; scale [5, 1].
+    The degrees of freedom are 2 + mass, and the variances the scale over
+    them.
+    """
+    model = _hand_diagonal_model(
+        vhmm.VariationalGaussianHMM,
+        "diag",
+        [[0.5, 0.0], [2.0, 0.0], [2.0, 0.0]],
+        [1.0, 1.0, 1.0],
+    )
+    model._do_mstep(_hand_diagonal_stats([1.0, 1.0, 0.0]))
+    expected = np.array([[1.5, 2.0], [6.0, 2.0], [5.0, 1.0]])
+    dof = np.array([3.0, 3.0, 2.0])
+    assert np.asarray(model.scale_posterior_).tobytes() == expected.tobytes()
+    assert np.asarray(model.dof_posterior_).tobytes() == dof.tobytes()
+    assert model._covars_.tobytes() == (expected / dof[:, None]).tobytes()
+
+
+def test_unusable_spherical_mstep_with_kept_means_by_hand():
+    """
+    The same three states as ``spherical``, two features. As written a
+    scale is 1 + the mean over the features of the sum of squares
+    - beta * mean ** 2: 1.875 for state 0, 1 + ([-3, 1] averaged), which
+    is 0, for state 1, and -1 for state 2. A zero scale has no inverse,
+    so every state gets 1 + the mean over the features of the squared
+    distances from its mean + mean ** 2: 1 + (0.5 + 1) / 2, 1 + (5 + 1) /
+    2 and 1 + (4 + 0) / 2. State 2's negative scale alone would be kept:
+    with two features the determinant is positive.
+    """
+    model = _hand_diagonal_model(
+        vhmm.VariationalGaussianHMM,
+        "spherical",
+        [[0.5, 0.0], [2.0, 0.0], [2.0, 0.0]],
+        [1.0, 1.0, 1.0],
+    )
+    model._do_mstep(_hand_diagonal_stats([1.0, 1.0, 0.0]))
+    expected = np.array([1.75, 4.0, 3.0])
+    dof = np.array([3.0, 3.0, 2.0])
+    assert np.asarray(model.scale_posterior_).tobytes() == expected.tobytes()
+    assert np.asarray(model.dof_posterior_).tobytes() == dof.tobytes()
+    assert model._covars_.tobytes() == (expected / dof).tobytes()
+
+
+@pytest.mark.parametrize(
+    "covariance_type, mean, expected",
+    [
+        ("diag", [0.5, 0.0], [0.75, 1.0]),
+        ("diag", [2.0, 0.0], [5.0, 1.0]),
+        ("diag", [2.0, 2.0], [-3.0, -3.0]),
+        ("diag", [1.0, 0.0], [2.0, 1.0]),
+        ("diag", [1.0, 2.0], [2.0, 5.0]),
+        ("diag", [2.0, 2.0, 2.0], [5.0, 5.0, 5.0]),
+        ("diag", [2.0], [5.0]),
+        ("spherical", [1.0, 0.0], [0.5]),
+        ("spherical", [3.0, 0.0, 0.0], [4.0]),
+        ("spherical", [2.0, 0.0], [-1.0]),
+        ("spherical", [4.0, 0.0, 0.0, 0.0], [-3.0]),
+        ("spherical", [2.0, 0.0, 0.0, 0.0], [2.0]),
+        ("spherical", [2.0], [5.0]),
+    ],
+    ids=[
+        "diag-positive",
+        "diag-one-negative",
+        "diag-two-negative-kept",
+        "diag-zero",
+        "diag-zero-and-negative",
+        "diag-three-negative",
+        "diag-one-feature-negative",
+        "spherical-positive",
+        "spherical-negative-three-features",
+        "spherical-negative-two-features-kept",
+        "spherical-negative-four-features-kept",
+        "spherical-zero-four-features",
+        "spherical-negative-one-feature",
+    ],
+)
+def test_diagonal_mstep_of_a_state_without_mass_by_hand(
+    covariance_type, mean, expected
+):
+    """
+    One state with no posterior mass, kept beta 1: as written a ``diag``
+    entry is 1 - mean ** 2 and a ``spherical`` scale 1 - the mean of
+    mean ** 2 over the features; the update for kept means gives
+    1 + mean ** 2 and 1 + that mean. A scale is replaced for a zero entry
+    or an odd count of negative entries, and a ``spherical`` scale stands
+    at every feature: -2 at three features is replaced, -1 at two and -3
+    at four are kept, 0 at four is replaced.
+    """
+    model = _hand_diagonal_model(
+        vhmm.VariationalGaussianHMM, covariance_type, [mean], [1.0]
+    )
+    model._do_mstep(_hand_diagonal_stats([0.0], len(mean)))
+    expected = np.array([expected] if covariance_type == "diag" else expected)
+    assert np.asarray(model.scale_posterior_).tobytes() == expected.tobytes()
+    assert model._covars_.tobytes() == (expected / 2.0).tobytes()
+
+
+DIAGONALS = {
+    "positive": ([1.0, 1.0, 1.0], False),
+    "one-negative": ([1.0, 1.0, -1.0], True),
+    "two-negative": ([1.0, -1.0, -1.0], False),
+    "three-negative": ([-1.0, -1.0, -1.0], True),
+    "four-negative": ([-1.0, -1.0, -1.0, -1.0], False),
+    "zero": ([1.0, 0.0, 1.0], True),
+    "negative-zero": ([1.0, -0.0], True),
+    "zero-and-two-negative": ([-1.0, 0.0, -1.0], True),
+    "nan": ([1.0, np.nan, -1.0], False),
+    "nan-and-zero": ([np.nan, 0.0], False),
+    "inf": ([np.inf, -1.0], False),
+    "minus-inf": ([-np.inf, 1.0], False),
+    "subnormal": ([5e-324, 1.0], False),
+    "negative-subnormal": ([-5e-324, 1.0], True),
+    "large": ([1.7e308, -1.7e308], True),
+    "one-feature-positive": ([1.0], False),
+    "one-feature-negative": ([-1.0], True),
+    "one-feature-zero": ([0.0], True),
+}
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize("name", list(DIAGONALS))
+def test_unusable_diagonal_scales_reports_nothing(name, state):
+    """
+    A state's scale is unusable when its diagonal has a zero entry, of
+    either sign, or an odd count of negative entries: the matrix then has
+    no inverse, or one whose determinant is negative. An even count of
+    negative entries keeps the determinant positive; a diagonal that is
+    not finite is not tested; 5e-324 is positive and -5e-324 negative.
+    Each state has its own verdict. No warning and no error in numpy's
+    error states ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    """
+    diagonal, expected = DIAGONALS[name]
+    beside = np.ones(len(diagonal))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with np.errstate(all=state):
+            unusable = vhmm._unusable_diagonal_scales(
+                np.array([beside, diagonal, beside])
+            )
+    assert unusable.tolist() == [False, expected, False]
+    if expected and 0.0 not in diagonal:
+        assert math.prod(math.copysign(1.0, v) for v in diagonal) == -1.0
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize(
+    "scale, n_features, expected",
+    [
+        (1.0, 3, False),
+        (-1.0, 1, True),
+        (-1.0, 2, False),
+        (-1.0, 3, True),
+        (-1.0, 4, False),
+        (0.0, 2, True),
+        (0.0, 3, True),
+        (np.nan, 3, False),
+        (-np.inf, 3, False),
+    ],
+)
+def test_unusable_diagonal_scales_of_a_scale_at_every_feature(
+    scale, n_features, expected, state
+):
+    """
+    A ``spherical`` scale is tested as the diagonal it stands for, the
+    same value at every feature, here a view that repeats one number: a
+    negative scale is unusable for an odd number of features only, a zero
+    one for any, and one that is not finite is not tested. No warning and
+    no error in numpy's error states ``all="raise"``, ``"warn"`` and
+    ``"ignore"``.
+    """
+    scales = np.array([1.0, scale])
+    diagonals = np.broadcast_to(scales[:, None], (2, n_features))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with np.errstate(all=state):
+            unusable = vhmm._unusable_diagonal_scales(diagonals)
+    assert unusable.tolist() == [False, expected]
+
+
+def test_diagonal_scales_about_means_are_the_diagonal_of_the_full_ones():
+    """
+    On seeded statistics of three states and four features, the ``diag``
+    scales for kept means are the diagonals of the ``full`` ones computed
+    from matrices that have the same diagonals, and the ``spherical``
+    scales are their prior plus the mean over the features of what
+    ``diag`` adds to its own.
+    """
+    rng = np.random.RandomState(0)
+    post = rng.uniform(1.0, 5.0, size=3)
+    obs = rng.normal(size=(3, 4))
+    squares = rng.uniform(1.0, 2.0, size=(3, 4))
+    stats = {
+        "post": post,
+        "obs": obs,
+        "obs**2": squares,
+        "obs*obs.T": squares[:, :, None] * np.eye(4),
+    }
+    means = rng.normal(size=(3, 4))
+    means_prior = rng.normal(size=(3, 4))
+    beta_prior = rng.uniform(0.5, 2.0, size=3)
+    prior = rng.uniform(0.5, 2.0, size=(3, 4))
+    full = vhmm._full_scales_about_means(
+        prior[:, :, None] * np.eye(4), beta_prior, means_prior, means, stats
+    )
+    diag = vhmm._diagonal_scales_about_means(
+        prior, beta_prior, means_prior, means, stats, "diag"
+    )
+    assert diag.shape == (3, 4)
+    np.testing.assert_allclose(
+        diag, np.diagonal(full, axis1=1, axis2=2), rtol=1e-12, atol=1e-12
+    )
+    spherical = vhmm._diagonal_scales_about_means(
+        prior[:, 0], beta_prior, means_prior, means, stats, "spherical"
+    )
+    assert spherical.shape == (3,)
+    np.testing.assert_allclose(
+        spherical, prior[:, 0] + (diag - prior).mean(axis=1), rtol=1e-12
+    )
+
+
+def _diagonal_mstep_outcome(cls, covariance_type, state, mass, mean, values):
+    """
+    The M-step of one state of ``_hand_diagonal_model`` with kept beta 1,
+    after ``values`` replace its attributes, in numpy's error state
+    ``all=state``: the scale and the variances as bytes, or the
+    ``FloatingPointError``, and the warnings.
+    """
+    model = _hand_diagonal_model(cls, covariance_type, [mean], [1.0])
+    for name, value in values.items():
+        setattr(model, name, np.array(value, dtype=float))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with np.errstate(all=state):
+            try:
+                model._do_mstep(_hand_diagonal_stats([mass], len(mean)))
+            except FloatingPointError as exc:
+                result = ("FloatingPointError", str(exc))
+            else:
+                result = (
+                    model.scale_posterior_.tobytes(),
+                    model._covars_.tobytes(),
+                )
+    return result, [(w.category, str(w.message)) for w in caught]
+
+
+KEPT_MSTEPS = {
+    "plain": ("diag", 1.0, [0.5, 0.0], {}, None),
+    "two-negative": ("diag", 0.0, [2.0, 2.0], {}, None),
+    "spherical-plain": ("spherical", 1.0, [0.5, 0.0], {}, None),
+    "spherical-negative-two-features": (
+        "spherical",
+        0.0,
+        [2.0, 0.0],
+        {},
+        None,
+    ),
+    "overflow": (
+        "diag",
+        1e308,
+        [0.5, 0.0],
+        {"scale_prior_": [[1e308, 1e308]]},
+        "overflow encountered in add",
+    ),
+    "underflow": (
+        "diag",
+        5e-324,
+        [0.5, 0.0],
+        {"scale_prior_": [[1.0, 1e-320]]},
+        "underflow encountered in divide",
+    ),
+    "spherical-underflow": (
+        "spherical",
+        0.0,
+        [0.0, 0.0],
+        {"scale_prior_": [1e-320], "dof_prior_": [3.0]},
+        "underflow encountered in divide",
+    ),
+    "nan": ("diag", 1.0, [2.0, 0.0], {"scale_prior_": [[1.0, np.nan]]}, None),
+    "minus-inf": (
+        "diag",
+        1.0,
+        [0.5, 0.0],
+        {"scale_prior_": [[-np.inf, 1.0]]},
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize("name", list(KEPT_MSTEPS))
+def test_kept_diagonal_mstep_reports_as_written(name, state):
+    """
+    An M-step whose scales are kept gives the values, the warnings and
+    the ``FloatingPointError`` of the update as written, in numpy's error
+    states ``all="raise"``, ``"warn"`` and ``"ignore"``: positive scales,
+    a ``diag`` state with two negative entries, a negative ``spherical``
+    scale with two features, the scales of an update that overflows or
+    whose division underflows, and those that are not finite (a NaN
+    beside a negative entry, an infinite entry). A case that names a
+    report has it, but for ``"ignore"``.
+    """
+    covariance_type, mass, mean, values, report = KEPT_MSTEPS[name]
+    arguments = (covariance_type, state, mass, mean, values)
+    written = _diagonal_mstep_outcome(_DiagonalMStepAsWritten, *arguments)
+    assert (
+        _diagonal_mstep_outcome(vhmm.VariationalGaussianHMM, *arguments)
+        == written
+    )
+    reported = report is not None and report in str(written)
+    assert reported == (report is not None and state != "ignore")
+
+
+REPLACED_MSTEPS = {
+    "plain": ("diag", 1.0, [2.0, 0.0], {}, None),
+    "division-would-underflow": (
+        "diag",
+        0.0,
+        [1.0, 0.0],
+        {
+            "means_prior_": [[1.0, 0.0]],
+            "dof_prior_": [3.0],
+            "scale_prior_": [[1e-320, 1.0]],
+        },
+        None,
+    ),
+    "product-would-underflow": (
+        "diag",
+        1e-320,
+        [1.0 / 3.0, 0.0],
+        {"scale_prior_": [[1e-320, 1.0]]},
+        None,
+    ),
+    "square-would-overflow": (
+        "diag",
+        1.0,
+        [1e154, 0.0],
+        {"means_prior_": [[-1e154, 0.0]], "beta_prior_": [1e-10]},
+        None,
+    ),
+    "division-underflows-as-written": (
+        "diag",
+        5e-324,
+        [2.0, 0.0],
+        {"scale_prior_": [[1.0, 1e-320]]},
+        "underflow encountered in divide",
+    ),
+    "spherical-zero": ("spherical", 0.0, [1.0, 1.0], {}, None),
+    "spherical-product-would-underflow": (
+        "spherical",
+        1e-320,
+        [1.0, 1.0 / 3.0, 0.0],
+        {"beta_posterior_": [4.0]},
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize("name", list(REPLACED_MSTEPS))
+def test_replaced_diagonal_mstep_reports_as_written(name, state):
+    """
+    An M-step whose scales are replaced gives the warnings and the
+    ``FloatingPointError`` of the update as written, no more and no
+    fewer, in numpy's error states ``all="raise"``, ``"warn"`` and
+    ``"ignore"``; where nothing is raised its values are the replaced
+    ones, the same in the three states. The lines as written run to the
+    end first, and the replacement reports nothing: not the division of
+    1e-320 by 3 degrees of freedom, not the product of a mass of 1e-320
+    and a mean of 1/3 squared, not the square of 2e154, which leaves an
+    infinite scale. A case that names a report has it, but for
+    ``"ignore"``.
+    """
+    covariance_type, mass, mean, values, report = REPLACED_MSTEPS[name]
+    package = vhmm.VariationalGaussianHMM
+    rest = (mass, mean, values)
+    written = _diagonal_mstep_outcome(
+        _DiagonalMStepAsWritten, covariance_type, state, *rest
+    )
+    outcome = _diagonal_mstep_outcome(package, covariance_type, state, *rest)
+    assert outcome[1] == written[1]
+    if written[0][0] == "FloatingPointError":
+        assert outcome[0] == written[0]
+    else:
+        quiet = _diagonal_mstep_outcome(
+            package, covariance_type, "ignore", *rest
+        )
+        assert outcome[0] == quiet[0] != written[0]
+    reported = report is not None and report in str(written)
+    assert reported == (report is not None and state != "ignore")

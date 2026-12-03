@@ -158,6 +158,50 @@ def _full_scales_about_means(
     )
 
 
+def _unusable_diagonal_scales(diagonals):
+    """
+    Return, for each state of a ``diag`` or ``spherical`` model, whether
+    the next E-step cannot use its scale. ``diagonals`` has one row per
+    state: the diagonal of the matrix the scale stands for, which for
+    ``spherical`` is the state's one scale at every feature.
+
+    The E-step's likelihood takes the log-determinant of the inverse of
+    that matrix. A zero entry leaves it without an inverse, and an odd
+    count of negative entries gives the inverse a negative determinant:
+    such a state is reported. One with an even count of negative entries
+    and no zero is not (its determinant is positive), and one whose
+    entries are not all finite is left to ``fit``'s own test.
+    Comparisons only: reports nothing, whatever numpy's error state.
+    """
+    finite = np.isfinite(diagonals).all(axis=1)
+    zero = (diagonals == 0.0).any(axis=1)
+    negative = (diagonals < 0.0).sum(axis=1)
+    return finite & (zero | (negative % 2 == 1))
+
+
+def _diagonal_scales_about_means(
+    scale_prior, beta_prior, means_prior, means, stats, covariance_type
+):
+    """
+    Return the ``diag`` or ``spherical`` scales for means the M-step
+    keeps, the diagonal of ``_full_scales_about_means``: the prior scale
+    plus, for each feature, the squared distances of the samples from the
+    state's mean, weighted by the posteriors, and ``beta_prior`` times the
+    square of the mean minus its prior. ``spherical`` adds to its prior
+    the mean of those over the features, as the M-step's own expression
+    does. Neither added term is negative, but for the rounding of the
+    first.
+    """
+    cross = stats["obs"] * means
+    shift = means - means_prior
+    about_means = (
+        stats["obs**2"] - (cross + cross) + stats["post"][:, None] * means**2
+    ) + beta_prior[:, None] * shift**2
+    if covariance_type == "spherical":
+        about_means = about_means.mean(axis=1)
+    return scale_prior + about_means
+
+
 @_block_estep
 class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
     """
@@ -1229,6 +1273,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                     self.dof_posterior_,
                     self.covariance_type,
                 )
+                if "m" not in self.params:
+                    self._replace_unusable_diagonal_scales(stats)
             elif self.covariance_type == "spherical":
                 # Update DOF
                 self.dof_posterior_ = self.dof_prior_ + stats["post"]
@@ -1255,6 +1301,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                     self.dof_posterior_,
                     self.covariance_type,
                 )
+                if "m" not in self.params:
+                    self._replace_unusable_diagonal_scales(stats)
 
     def _replace_unusable_full_scales(self, stats):
         """
@@ -1279,6 +1327,42 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                 self.means_prior_,
                 self.means_posterior_,
                 stats,
+            )
+
+    def _replace_unusable_diagonal_scales(self, stats):
+        """
+        Replace the ``diag`` or ``spherical`` scales the M-step has just
+        computed with kept means, and the covariances it stored from
+        them, when the next E-step cannot use a state's scale
+        (``_unusable_diagonal_scales``), by the update for kept means
+        (``_diagonal_scales_about_means``), for every state.
+
+        The M-step's expression subtracts ``beta_posterior_`` times the
+        square of each kept mean from terms it no longer matches, so an
+        entry can be zero or negative. The M-step's own lines have run to
+        the end and reported what they always did; nothing here reports,
+        whatever numpy's error state. An M-step with no such state keeps
+        its scales and covariances, byte for byte.
+        """
+        diagonals = np.asarray(self.scale_posterior_)
+        if self.covariance_type == "spherical":
+            # One scale per state, at every feature.
+            diagonals = np.broadcast_to(diagonals[:, None], stats["obs"].shape)
+        if not _unusable_diagonal_scales(diagonals).any():
+            return
+        with np.errstate(all="ignore"):
+            self.scale_posterior_ = _diagonal_scales_about_means(
+                self.scale_prior_,
+                self.beta_prior_,
+                self.means_prior_,
+                self.means_posterior_,
+                stats,
+                self.covariance_type,
+            )
+            self._covars_ = _scale_over_dof(
+                self.scale_posterior_,
+                self.dof_posterior_,
+                self.covariance_type,
             )
 
     def _set_missing_estimates(self, mstep_runs):
