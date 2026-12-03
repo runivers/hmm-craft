@@ -1,0 +1,73 @@
+name: codeql
+
+# GitHub's CodeQL analysis, with its security-extended query suite, of the C++
+# kernel (ext/) and of the Python code (the package, its tests, scripts/,
+# examples/ and doc/). The c-cpp cell builds both modules of the kernel, after
+# the build requirements from ci/build_requirements.txt, and CodeQL reads each
+# file the compiler is given; the python cell reads the source and builds
+# nothing. The results become the repository's code scanning alerts. A job
+# fails when the build or the analysis fails, not when an alert is found
+# (CONTRIBUTING.md says how an alert is handled). The CodeQL version and its
+# queries are the ones the pinned action brings, so they change only when
+# that pin moves. The weekly run builds and analyses main again on the
+# runner image of the day.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "57 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: codeql (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write  # uploads the results; nothing else is written
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {language: c-cpp, build-mode: manual}
+        - {language: python, build-mode: none}
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      if: matrix.build-mode == 'manual'
+      with:
+        python-version: "3.12"
+    - name: Build requirements from the hashed lock
+      if: matrix.build-mode == 'manual'
+      run: |
+        python -m pip install --only-binary :all: --require-hashes \
+          -r ci/build_requirements.txt
+    - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        languages: ${{ matrix.language }}
+        build-mode: ${{ matrix.build-mode }}
+        queries: security-extended
+    - name: Both modules of the kernel, built under CodeQL
+      # A fresh build directory, so every file is compiled, and read, here.
+      if: matrix.build-mode == 'manual'
+      run: |
+        python setup.py build_ext --build-temp "$RUNNER_TEMP/kernel/temp" \
+          --build-lib "$RUNNER_TEMP/kernel/lib"
+    - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      with:
+        category: /language:${{ matrix.language }}

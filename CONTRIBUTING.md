@@ -121,6 +121,15 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    is ignored in the tool's own configuration (`.github/zizmor.yml`,
    `.github/actionlint.yaml`), with its reason in a comment.
 
+   CI also runs GitHub's CodeQL on the C++ kernel and the Python code with
+   its `security-extended` queries (`.github/workflows/codeql.yml`). Its
+   results are the repository's code scanning alerts; the job fails only when
+   the build or the analysis fails. An alert is fixed in the code. One kept on
+   purpose, where a query does not fit the code by design, is excluded by a
+   query filter in a CodeQL configuration file, with its reason in a comment;
+   the first such filter adds the file and passes it to `init` as
+   `config-file`.
+
    CI also runs pyright, a type checker, in its basic mode over
    `src/hmmcraft` (`[tool.pyright]` in `pyproject.toml`) and fails when a
    file has more errors of a rule than `ci/pyright_baseline.json` records, or
