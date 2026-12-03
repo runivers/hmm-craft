@@ -206,6 +206,22 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    wrote the change or have the right to submit it under the project's licence.
    A check on every pull request fails if a commit other than a merge has no
    sign-off with its author's or its committer's address.
+
+   The first line of a commit message, its subject, has the form
+   `<type>: <description>`, for example
+   `fix: run the k-means start on one thread`. The type is one of `feat`,
+   `fix`, `docs`, `test`, `refactor`, `chore` and `style`, in lower case,
+   followed by a colon and one space; the description starts with a
+   character other than a space. The subject is at most 71 characters long.
+   The `sign-off` check of a pull request also fails on a commit whose subject
+   has another form, merges and Dependabot's commits excepted. A commit taken
+   from hmmlearn with `git cherry-pick -x` keeps its message and is exempt:
+   `-x` adds the line `(cherry picked from commit <sha>)`, with the full
+   40-character hash, to the message. Git's documentation says it does so
+   only for a pick without conflicts, so after resolving a conflicted pick,
+   check that the message has the line and add it by hand if it does not. To
+   reword the last commit, run `git commit --amend`; for an earlier one,
+   `git rebase -i` and its `reword` command; then push the branch again.
 5. Whoever opens a pull request answers for every line of it: can explain it,
    has run the tests it names, and certifies the right to submit it by the
    sign-off. If an AI tool helped, say so as described in "Use of AI tools".

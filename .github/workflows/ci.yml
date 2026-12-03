@@ -16,8 +16,9 @@ name: ci
 # kernel with warnings as errors with GCC, clang, Apple clang and MSVC. The
 # docs job builds the documentation with Sphinx, running the gallery's
 # examples, and fails on any warning. On a pull request, every commit must be
-# signed off. A manual run also measures, on ARM, what the compiler option
-# -ffp-contract=off changes (contraction-arm, which gates nothing).
+# signed off and have its subject in the form CONTRIBUTING.md describes. A
+# manual run also measures, on ARM, what the compiler option -ffp-contract=off
+# changes (contraction-arm, which gates nothing).
 
 on:
   pull_request:
@@ -263,6 +264,21 @@ jobs:
       run: |
         git show "$BASE:scripts/check_signoff.py" > "$RUNNER_TEMP/check_signoff.py"
         python3 -I "$RUNNER_TEMP/check_signoff.py" "$BASE" "$HEAD"
+    - name: Every commit subject as CONTRIBUTING.md describes
+      if: ${{ !cancelled() }}
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      # Runs when the sign-off step fails too, so that both rules report. The
+      # base branch's copy of the script, as above; the checkout's copy runs
+      # only while the base has none.
+      run: |
+        script=scripts/check_subjects.py
+        if git cat-file -e "$BASE:$script" 2>/dev/null; then
+          git show "$BASE:$script" > "$RUNNER_TEMP/check_subjects.py"
+          script="$RUNNER_TEMP/check_subjects.py"
+        fi
+        python3 -I "$script" "$BASE" "$HEAD"
 
   bit-equality:
     name: bit equality (${{ matrix.cell }})

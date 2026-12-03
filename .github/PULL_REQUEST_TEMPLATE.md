@@ -19,3 +19,5 @@
       the change needs none (see `CONTRIBUTING.md`).
 - [ ] No Python line is 80 characters or longer.
 - [ ] Every commit is signed off (`git commit -s`).
+- [ ] Every commit subject reads `<type>: <description>` (see
+      `CONTRIBUTING.md`).
