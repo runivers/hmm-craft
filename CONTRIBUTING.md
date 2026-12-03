@@ -25,6 +25,17 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    listed in `DIFFERENCES.md`. A change to a fit outside that list is accepted
    only behind an option whose default is hmmlearn 0.3.3's behaviour. Add a
    test that fails without the change.
+
+   A pull request that changes `src/hmmcraft/` (its tests excepted) or `ext/`
+   adds a line under "Unreleased" in `CHANGES.rst`; a CI check fails without
+   it. Write it as the entries there are: `Fixed:`, `Changed:`, `Added:` or
+   `Documented:`, then what changed for a user of the package, in at most two
+   lines of at most 100 characters. An entry for a change to the result of a
+   fit says so. A change no user of the package sees needs no line: commit
+   6132f5b, which fixed compiler warnings in `ext/_hmmc.cpp`, has none. Say so
+   in the pull request; the maintainer then sets the `no-changelog` label,
+   which passes the check.
+
 2. Build and run the tests from a checkout:
 
        pip install ".[tests]"

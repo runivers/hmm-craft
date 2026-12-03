@@ -15,5 +15,7 @@
 
 - [ ] A test that fails without the change.
 - [ ] `python -m pytest --pyargs hmmcraft.tests doc` passes.
+- [ ] A line under "Unreleased" in `CHANGES.rst`, or a sentence above on why
+      the change needs none (see `CONTRIBUTING.md`).
 - [ ] No Python line is 80 characters or longer.
 - [ ] Every commit is signed off (`git commit -s`).

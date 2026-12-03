@@ -1,0 +1,46 @@
+name: changelog
+
+# On a pull request, a change to the package (src/hmmcraft/ outside its
+# tests, or the C++ kernel in ext/) needs a change to CHANGES.rst, unless the
+# pull request carries the no-changelog label, which the maintainer applies
+# (scripts/check_changelog.py; CONTRIBUTING.md). The files are those the pull
+# request changes since it left its base branch: the diff from the merge base
+# to its head. A workflow of its own, so that adding or removing a label
+# starts this check and nothing else; the run of the newest event cancels an
+# older one still running.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: A line in CHANGES.rst for a change to the package
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      # The base branch's copy of the script, so a pull request that edits
+      # the script is checked by the copy it does not change; the checkout's
+      # copy runs only while the base has none. The labels are read from the
+      # event's payload by the script.
+      run: |
+        script=scripts/check_changelog.py
+        if git cat-file -e "$BASE:$script" 2>/dev/null; then
+          git show "$BASE:$script" > "$RUNNER_TEMP/check_changelog.py"
+          script="$RUNNER_TEMP/check_changelog.py"
+        fi
+        python3 -I "$script" "$BASE" "$HEAD" --event "$GITHUB_EVENT_PATH"
