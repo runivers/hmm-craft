@@ -143,7 +143,7 @@ pythonPlatform = "Linux"
 filter = ["ext/"]
 exclude-throw-branches = true
 exclude-unreachable-branches = true
-# A string: gcovr 8.8 reads a percentage as text.
+# A string: gcovr 8.9 reads a percentage as text.
 fail-under-line = "96"
 
 [tool.pytest.ini_options]
