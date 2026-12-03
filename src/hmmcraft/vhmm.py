@@ -109,7 +109,8 @@ def _unusable_full_scales(scale_posterior, dof_posterior):
     ``fit``'s own test, and one whose sign overflows is kept. Reports
     nothing, whatever numpy's error state.
     """
-    # The M-step's own division follows and reports as it always did.
+    # The M-step's own division has run and reported as it always did;
+    # this one reports nothing.
     with np.errstate(all="ignore"):
         covars = _scale_over_dof(scale_posterior, dof_posterior, "full")
     nf = scale_posterior.shape[-1]
@@ -1216,13 +1217,13 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                         self.means_posterior_,
                     )
                 )
-                if "m" not in self.params:
-                    self._replace_unusable_full_scales(stats)
                 self._covars_ = _scale_over_dof(
                     self.scale_posterior_,
                     self.dof_posterior_,
                     self.covariance_type,
                 )
+                if "m" not in self.params:
+                    self._replace_unusable_scales(stats)
             elif self.covariance_type == "tied":
                 # Update DOF
                 self.dof_posterior_ = self.dof_prior_ + stats["post"].sum()
@@ -1274,7 +1275,7 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                     self.covariance_type,
                 )
                 if "m" not in self.params:
-                    self._replace_unusable_diagonal_scales(stats)
+                    self._replace_unusable_scales(stats)
             elif self.covariance_type == "spherical":
                 # Update DOF
                 self.dof_posterior_ = self.dof_prior_ + stats["post"]
@@ -1302,63 +1303,61 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                     self.covariance_type,
                 )
                 if "m" not in self.params:
-                    self._replace_unusable_diagonal_scales(stats)
+                    self._replace_unusable_scales(stats)
 
-    def _replace_unusable_full_scales(self, stats):
+    def _replace_unusable_scales(self, stats):
         """
-        Replace the ``full`` scale matrices the M-step has just computed
-        with kept means, when a state has one that neither a prediction
-        nor the next E-step can use (``_unusable_full_scales``), by the
-        update for kept means (``_full_scales_about_means``), before the
-        covariances are stored.
+        Replace the scales the M-step has just computed with kept means,
+        and the covariances it stored from them, when a state has one that
+        cannot be used, by the update for kept means, for every state.
 
-        The M-step's expression subtracts each kept mean's outer product,
-        weighted by the kept ``beta_posterior_``, from terms it no longer
-        matches, so its result can have a negative eigenvalue. An M-step
-        whose matrices are all usable keeps them, byte for byte.
-        """
-        unusable = _unusable_full_scales(
-            self.scale_posterior_, self.dof_posterior_
-        )
-        if unusable.any():
-            self.scale_posterior_ = _full_scales_about_means(
-                self.scale_prior_,
-                self.beta_prior_,
-                self.means_prior_,
-                self.means_posterior_,
-                stats,
-            )
+        ``full``: a scale matrix that neither a prediction nor the next
+        E-step can use (``_unusable_full_scales``) is replaced by
+        ``_full_scales_about_means``. ``diag`` and ``spherical``: a scale
+        the next E-step cannot use (``_unusable_diagonal_scales``) is
+        replaced by ``_diagonal_scales_about_means``.
 
-    def _replace_unusable_diagonal_scales(self, stats):
+        The M-step's expression subtracts ``beta_posterior_`` times each
+        kept mean's outer product, or square, from terms it no longer
+        matches, so a ``full`` matrix can have a negative eigenvalue and a
+        ``diag`` or ``spherical`` entry can be zero or negative. The
+        M-step's own lines, the division that stores the covariances
+        included, have run to the end and reported what they always did;
+        nothing here reports, whatever numpy's error state. An M-step with
+        no such state keeps its scales and covariances, byte for byte.
         """
-        Replace the ``diag`` or ``spherical`` scales the M-step has just
-        computed with kept means, and the covariances it stored from
-        them, when the next E-step cannot use a state's scale
-        (``_unusable_diagonal_scales``), by the update for kept means
-        (``_diagonal_scales_about_means``), for every state.
-
-        The M-step's expression subtracts ``beta_posterior_`` times the
-        square of each kept mean from terms it no longer matches, so an
-        entry can be zero or negative. The M-step's own lines have run to
-        the end and reported what they always did; nothing here reports,
-        whatever numpy's error state. An M-step with no such state keeps
-        its scales and covariances, byte for byte.
-        """
-        diagonals = np.asarray(self.scale_posterior_)
-        if self.covariance_type == "spherical":
-            # One scale per state, at every feature.
-            diagonals = np.broadcast_to(diagonals[:, None], stats["obs"].shape)
-        if not _unusable_diagonal_scales(diagonals).any():
-            return
         with np.errstate(all="ignore"):
-            self.scale_posterior_ = _diagonal_scales_about_means(
-                self.scale_prior_,
-                self.beta_prior_,
-                self.means_prior_,
-                self.means_posterior_,
-                stats,
-                self.covariance_type,
-            )
+            if self.covariance_type == "full":
+                unusable = _unusable_full_scales(
+                    self.scale_posterior_, self.dof_posterior_
+                )
+            else:
+                diagonals = np.asarray(self.scale_posterior_)
+                if self.covariance_type == "spherical":
+                    # One scale per state, at every feature.
+                    diagonals = np.broadcast_to(
+                        diagonals[:, None], stats["obs"].shape
+                    )
+                unusable = _unusable_diagonal_scales(diagonals)
+            if not unusable.any():
+                return
+            if self.covariance_type == "full":
+                self.scale_posterior_ = _full_scales_about_means(
+                    self.scale_prior_,
+                    self.beta_prior_,
+                    self.means_prior_,
+                    self.means_posterior_,
+                    stats,
+                )
+            else:
+                self.scale_posterior_ = _diagonal_scales_about_means(
+                    self.scale_prior_,
+                    self.beta_prior_,
+                    self.means_prior_,
+                    self.means_posterior_,
+                    stats,
+                    self.covariance_type,
+                )
             self._covars_ = _scale_over_dof(
                 self.scale_posterior_,
                 self.dof_posterior_,

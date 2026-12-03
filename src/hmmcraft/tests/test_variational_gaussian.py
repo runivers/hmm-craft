@@ -1334,9 +1334,19 @@ def test_determinant_sign_at_the_ends_of_the_range(matrix, expected, state):
     assert sign == expected or (math.isnan(sign) and math.isnan(expected))
 
 
-def _mstep_outcome(cls, mass, scale_prior, state):
-    model = _hand_model(cls, "c", [[0.5, 0.0]], [1.0])
+def _mstep_outcome(
+    cls, mass, scale_prior, state, *, mean=(0.5, 0.0), values=None
+):
+    """
+    The M-step of one state of ``_hand_model`` with kept mean ``mean``
+    and kept beta 1, after ``values`` replace its attributes, in numpy's
+    error state ``all=state``: the scale and the covariances as bytes, or
+    the ``FloatingPointError``, and the warnings.
+    """
+    model = _hand_model(cls, "c", [list(mean)], [1.0])
     model.scale_prior_ = scale_prior
+    for name, value in (values or {}).items():
+        setattr(model, name, np.array(value, dtype=float))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with np.errstate(all=state):
@@ -1451,6 +1461,147 @@ def test_unusable_full_mstep_with_a_subnormal_entry_by_hand(state):
     covars = np.array([[[0.125, 0.0], [0.0, 1e-320]]])
     assert result == (scale.tobytes(), covars.tobytes())
     assert caught == []
+
+
+REPLACED_FULL_MSTEPS = {
+    "plain": (1.0, [2.0, 0.0], [1.0, 1.0], {}, None),
+    "division-would-underflow": (
+        30.0,
+        [1.0, 0.0],
+        [1e-320, 1.0],
+        {
+            "means_prior_": [[1.0, 0.0]],
+            "beta_posterior_": [32.0],
+            "dof_prior_": [3.0],
+        },
+        None,
+    ),
+    "product-would-underflow": (
+        1e-320,
+        [1.0 / 3.0, 0.0],
+        [1e-320, 1.0],
+        {},
+        None,
+    ),
+    "square-would-overflow": (
+        1.0,
+        [1e154, 0.0],
+        [1.0, 1.0],
+        {"means_prior_": [[-1e154, 0.0]], "beta_posterior_": [1.5]},
+        None,
+    ),
+    "sum-would-overflow": (
+        1.0,
+        [1e154, 0.0],
+        [1.0, 1.0],
+        {"means_prior_": [[-3e153, 0.0]], "beta_posterior_": [1.5]},
+        None,
+    ),
+    "division-underflows-as-written": (
+        5e-324,
+        [2.0, 0.0],
+        [1.0, 1e-320],
+        {},
+        "underflow encountered in divide",
+    ),
+}
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize("name", list(REPLACED_FULL_MSTEPS))
+def test_replaced_full_mstep_reports_as_written(name, state):
+    """
+    An M-step whose ``full`` scale matrix is replaced gives the warnings
+    and the ``FloatingPointError`` of the update as written, no more and
+    no fewer, in numpy's error states ``all="raise"``, ``"warn"`` and
+    ``"ignore"``; where nothing is raised its values are the replaced
+    ones, the same in the three states. The lines as written run to the
+    end first, and the replacement reports nothing: not the division of
+    the replaced 1e-320 by 33 degrees of freedom (the matrix as written
+    has -1 there), not the products of a mass of 1e-320 and a mean of
+    1/3, not the square of 2e154, which leaves an infinite scale, and
+    not the sum of 1e308 and 1.3e154 squared. A case that names a report
+    has it, but for ``"ignore"``.
+    """
+    mass, mean, diagonal, values, report = REPLACED_FULL_MSTEPS[name]
+    package = vhmm.VariationalGaussianHMM
+    prior = np.diag(diagonal)[None]
+    rest = {"mean": mean, "values": values}
+    written = _mstep_outcome(_FullMStepAsWritten, [mass], prior, state, **rest)
+    outcome = _mstep_outcome(package, [mass], prior, state, **rest)
+    assert outcome[1] == written[1]
+    if written[0][0] == "FloatingPointError":
+        assert outcome[0] == written[0]
+    else:
+        quiet = _mstep_outcome(package, [mass], prior, "ignore", **rest)
+        assert outcome[0] == quiet[0] != written[0]
+    reported = report is not None and report in str(written)
+    assert reported == (report is not None and state != "ignore")
+
+
+def _replaced_full_fit_model():
+    """
+    One ``full`` state whose parameters are set by hand: ``scale_prior_``
+    holds the subnormal 1e-320 at feature 0, the kept mean equals
+    ``means_prior_``, and ``beta_posterior_`` is 32.
+    """
+    model = vhmm.VariationalGaussianHMM(
+        n_components=1,
+        covariance_type="full",
+        params="c",
+        init_params="",
+        n_iter=1,
+    )
+    model.n_features = 2
+    model.startprob_prior_ = model.startprob_posterior_ = np.ones(1)
+    model.transmat_prior_ = model.transmat_posterior_ = np.ones((1, 1))
+    model.means_prior_ = model.means_posterior_ = np.array([[1.0, 0.0]])
+    model.beta_prior_ = np.ones(1)
+    model.beta_posterior_ = np.array([32.0])
+    model.dof_prior_ = model.dof_posterior_ = np.array([3.0])
+    model.scale_prior_ = np.array([[[1e-320, 0.0], [0.0, 1.0]]])
+    model.scale_posterior_ = np.eye(2)[None].copy()
+    return model
+
+
+NUMPY_DEFAULT_STATE = {
+    "divide": "warn",
+    "over": "warn",
+    "under": "ignore",
+    "invalid": "warn",
+}
+
+
+def test_replaced_full_fit_reports_as_written():
+    """
+    Thirty samples whose feature 0 equals the kept mean. The update as
+    written gives -1 at ``[0, 0]`` (1e-320 + 30 + 1 - 32), a negative
+    determinant, so the matrix is replaced; the update for kept means
+    leaves ``scale_prior_``'s 1e-320 there, and 1e-320 over 33 degrees of
+    freedom underflows. The update as written reports nothing, so the fit
+    reports nothing in numpy's default error state, with
+    ``under="warn"`` and with ``all="raise"``, and its fitted arrays are
+    the same in the three.
+    """
+    X = np.random.RandomState(0).normal(size=(30, 2))
+    X[:, 0] = 1.0
+    states = [
+        NUMPY_DEFAULT_STATE,
+        {**NUMPY_DEFAULT_STATE, "under": "warn"},
+        {"all": "raise"},
+    ]
+    fitted = []
+    for state in states:
+        model = _replaced_full_fit_model()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with np.errstate(**state):
+                model.fit(X)
+        assert [(w.category, str(w.message)) for w in caught] == []
+        assert model.scale_posterior_[0, 0, 0] == 1e-320
+        fitted.append(_fitted_bytes(model))
+    assert fitted[1] == fitted[0]
+    assert fitted[2] == fitted[0]
 
 
 class _DiagonalMStepAsWritten(vhmm.VariationalGaussianHMM):
