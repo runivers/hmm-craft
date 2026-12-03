@@ -7,6 +7,9 @@ name: wheels
 # that cannot run the tests ships no wheel. Build requirements are pinned with
 # hashes in ci/build_requirements.txt and installed before each build; nothing
 # fetches them at whatever version is current.
+# The sdist job checks that the sdist holds every file git tracks and, beyond
+# them, only the files the build writes (scripts/check_sdist.py), then
+# installs it and runs the suite.
 # A last job, twine, checks the metadata of the sdist and every wheel built,
 # the long description included, with twine check --strict (twine pinned with
 # hashes in ci/twine_requirements.txt). It uploads nothing; on a release its
@@ -111,11 +114,8 @@ jobs:
           -r ci/build_requirements.txt
         python -m build --sdist --no-isolation
         ls -l dist
-        tar tzf dist/*.tar.gz > sdist_files.txt
-        for f in ext/_hmmc.cpp ext/_emissionsc.cpp pyproject.toml LICENSE.txt \
-            AUTHORS.rst; do
-          grep -q "/$f\$" sdist_files.txt || { echo "missing $f" >&2; exit 1; }
-        done
+    - name: Check the sdist's files against the files git tracks
+      run: python -I scripts/check_sdist.py dist/*.tar.gz
     - name: Install the sdist and run the suite
       run: |
         python -m venv "$RUNNER_TEMP/sdist-env"
