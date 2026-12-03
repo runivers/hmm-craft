@@ -13,9 +13,9 @@ repository, through [trusted publishing](https://docs.pypi.org/trusted-publisher
 | `instrumented.yml` | pull request, push to `main`, manual, weekly | Three jobs, each with the newest NumPy, SciPy and scikit-learn wheels; nothing they build is published. `coverage` builds the C++ kernel with `--coverage`, counters updated atomically (`-fprofile-update=atomic`, for the kernel's threads), and without optimisation, runs the suite under coverage.py, and reports line and branch coverage of the Python package (tests left out) and of `ext/` (gcovr). It fails when the Python total or the kernel's line coverage is below its floor in `pyproject.toml` (`[tool.coverage.report]`, `[tool.gcovr]`); the kernel's branch coverage has no floor. On a pull request it also fails when fewer than 90% of the lines the pull request adds or changes run, or fewer than 85% of their branches are taken, the Python package and the kernel each on its own (`scripts/check_diff_coverage.py`, the base branch's copy). A floor is raised by hand and lowered only in a commit that says why. Reports: the log and the run's `coverage-reports` artifact. `sanitizers` builds the kernel with AddressSanitizer and UndefinedBehaviorSanitizer and runs the suite; an invalid memory access or undefined behaviour in the kernel that the sanitizers detect stops the suite and fails the job, with the report in the log. Floating-point checks are off: the kernel takes the logarithm of zero on purpose. `thread-sanitizer` builds the kernel with ThreadSanitizer, which cannot be combined with AddressSanitizer in one build, and runs the tests of the kernel's threads (`src/hmmcraft/tests/test_kernel_threads.py`); a data race between the threads that ThreadSanitizer detects stops the run and fails the job, with the report in the log. |
 | `codeql.yml` | pull request, push to `main`, manual, weekly | GitHub's CodeQL with its `security-extended` queries, in two jobs: `codeql (c-cpp)` builds both modules of the C++ kernel, with the build requirements from `ci/build_requirements.txt`, while CodeQL reads each compiled file; `codeql (python)` reads the Python code without a build. The results are uploaded as the repository's code scanning alerts. A job fails on a build or analysis error, not on an alert. |
 | `changelog.yml` | pull request: opened, pushed to, reopened, a label added or removed | `changelog` fails when the pull request changes a file under `src/hmmcraft/` outside its tests, or under `ext/`, and does not change `CHANGES.rst`; the files are those it changes since it left its base branch, a renamed file under both names. The `no-changelog` label, which the maintainer applies, lets it pass (`scripts/check_changelog.py`, the base branch's copy; its unit tests run in `ci.yml`). A workflow of its own, so that a label change starts nothing else. |
-| `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, installs it and runs the suite. A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 20. |
+| `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, installs it and runs the suite. `twine` then checks the metadata of the sdist and each wheel with `twine check --strict`; it uploads nothing. A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 20. |
 | `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything, then publishes after the maintainer approves the `pypi` environment. |
-| `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt` and `ci/workflow_lint_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
+| `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt`, `ci/workflow_lint_requirements.txt` and `ci/twine_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
 
 The wheels are CPython 3.12 to 3.15 (GIL builds) for Linux x86_64 and aarch64
 (`manylinux_2_28`, built on native runners), macOS arm64 and x86_64, and Windows
@@ -46,9 +46,11 @@ on a machine with Python 3.12 and a network connection.
   Python together (the docs job's Python is a tool environment, not the
   package's floor). `ci/workflow_lint_requirements.txt` pins zizmor and
   shellcheck for the `style` job's workflow checks; it is kept apart from the
-  lint lock because shellcheck's wheels do not cover Linux aarch64. All seven
-  are regenerated from their `.in` files with the command in their first
-  lines. The command's `--no-header` drops those
+  lint lock because shellcheck's wheels do not cover Linux aarch64.
+  `ci/twine_requirements.txt` pins twine for `wheels.yml`'s `twine` job; it is
+  kept out of `ci/tool_requirements.txt`, so no job that builds a release file
+  installs it. All eight are regenerated from their `.in` files with the
+  command in their first lines. The command's `--no-header` drops those
   lines, so they are put back by hand.
   It keeps the versions already in the file, so a pin that is not in the `.in`
   file moves only when `--upgrade-package <name>` is added. `pins.yml` fails
@@ -151,7 +153,7 @@ it.
 1. Move the entries under "Unreleased" in `CHANGES.rst` to a heading for the
    version, in a commit on `main`, and wait for its checks to pass.
 2. Run `wheels.yml` by hand on `main` while that commit is its head, and wait
-   until every cell has passed. Only then is the commit tagged.
+   until every job has passed, `twine` included. Only then is the commit tagged.
 3. Tag that commit `v<version>` (for example `v0.4.0`) and push the tag. The
    version of every file comes from the tag, and the publish job refuses files
    that carry another one, or a count other than 20 wheels and one sdist.
