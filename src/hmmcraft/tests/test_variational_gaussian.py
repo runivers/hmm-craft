@@ -1,3 +1,5 @@
+import itertools
+import math
 import numbers
 import warnings
 
@@ -1211,6 +1213,16 @@ SCALES = {
     "inf": (np.array([[np.inf, 0.0], [0.0, 1.0]]), False),
     "large": (1e300 * np.diag([1.0, -1.0]), True),
     "subnormal": (5e-324 * np.diag([1.0, -1.0]), False),
+    "negative-then-subnormal": (np.diag([-0.25, 2e-320]), True),
+    "subnormal-then-negative": (np.diag([2e-320, -0.25]), True),
+    "negative-and-zero": (np.diag([-1.0, 0.0]), True),
+    "rank-one": (-np.ones((2, 2)), True),
+    "row-exchange": (np.array([[0.0, 2.0], [2.0, 0.0]]), True),
+    "row-exchange-and-negative": (
+        np.array([[0.0, 2.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),
+        False,
+    ),
+    "overflowing": (1.7e308 * np.array([[1.0, 1.0], [1.0, -1.0]]), False),
 }
 
 
@@ -1219,11 +1231,15 @@ SCALES = {
 def test_unusable_full_scales_reports_nothing(name, state):
     """
     A scale matrix is unusable when the density cannot factor it over the
-    degrees of freedom and, as well, its inverse has a negative determinant
-    or does not exist. Two negative eigenvalues keep the determinant
-    positive; -1e-9 over 5 is inside the density's second attempt; a matrix
-    that is not finite is not tested. No warning and no error in numpy's
-    error states ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    degrees of freedom and, as well, its determinant is zero or negative.
+    Two negative eigenvalues keep the determinant positive, as [[0, 2],
+    [2, 0]] beside a -1 does; -1e-9 over 5 is inside the density's second
+    attempt, and so is 5e-324 over 5, which is zero; a matrix that is not
+    finite is not tested. The sign is the matrix's own: 2e-320 beside
+    -0.25, in either order, is unusable, though 1 / 2e-320 is not finite.
+    The elimination of the 1.7e308 matrix overflows, and it is kept. No
+    warning and no error in numpy's error states ``all="raise"``,
+    ``"warn"`` and ``"ignore"``.
     """
     scale, expected = SCALES[name]
     with warnings.catch_warnings():
@@ -1239,6 +1255,53 @@ def test_unusable_full_scales_reports_nothing(name, state):
                 (scale / 5.0)[None],
                 "full",
             )
+
+
+def test_determinant_sign_of_every_matrix_of_minus_one_zero_and_one():
+    """
+    Every 3 x 3 matrix of -1, 0 and 1 has the sign of its determinant as
+    the rule of Sarrus gives it in integers. The elimination is exact on
+    them: its factors are 0, 1/2 or 1 in size.
+    """
+    for entries in itertools.product((-1.0, 0.0, 1.0), repeat=9):
+        a, b, c, d, e, f, g, h, i = entries
+        det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        matrix = np.array(entries).reshape(3, 3)
+        assert vhmm._determinant_sign(matrix) == (det > 0) - (det < 0)
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize(
+    "matrix, expected",
+    [
+        ([[5e-324, 0.0], [0.0, -5e-324]], -1.0),
+        ([[2e-320, 1e-320], [1e-320, -0.25]], -1.0),
+        ([[1e-320, 2e-320], [2e-320, 1e-320]], -1.0),
+        ([[1e300, 0.0], [0.0, 1e300]], 1.0),
+        ([[1.7e308, 1.7e308], [1.7e308, -1.7e308]], math.nan),
+    ],
+    ids=[
+        "product-underflows",
+        "subnormal-pivot",
+        "subnormal-exchange",
+        "product-overflows",
+        "overflow",
+    ],
+)
+def test_determinant_sign_at_the_ends_of_the_range(matrix, expected, state):
+    """
+    The sign is counted over the pivots, so it holds where their product
+    underflows to zero (5e-324 times -5e-324) or overflows. A subnormal
+    pivot divides: 1e-320 / 2e-320 is 0.5, where 1 / 2e-320 is infinite.
+    -1.7e308 minus 1.7e308 overflows and the sign is NaN. No warning and
+    no error in numpy's error states ``all="raise"``, ``"warn"`` and
+    ``"ignore"``.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with np.errstate(all=state):
+            sign = vhmm._determinant_sign(np.array(matrix))
+    assert sign == expected or (math.isnan(sign) and math.isnan(expected))
 
 
 def _mstep_outcome(cls, mass, scale_prior, state):
@@ -1259,20 +1322,102 @@ def _mstep_outcome(cls, mass, scale_prior, state):
     return result, [(w.category, str(w.message)) for w in caught]
 
 
+def _matrix(stored):
+    """The 2 x 2 matrix ``_mstep_outcome`` returned as bytes."""
+    assert isinstance(stored, bytes)
+    return np.frombuffer(stored).reshape(2, 2)
+
+
 @pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
 @pytest.mark.parametrize(
-    "mass, scale",
-    [(1.0, 1.0), (1.0, 1e308), (1e308, 1e308), (1e-320, 1e-320)],
+    "mass, diagonal, report",
+    [
+        (1.0, [1.0, 1.0], None),
+        (1.0, [1e308, 1e308], None),
+        (1e308, [1e308, 1e308], "overflow encountered in add"),
+        (5e-324, [1.0, 1e-320], "underflow encountered in divide"),
+    ],
     ids=["plain", "large", "overflow", "underflow"],
 )
-def test_usable_full_mstep_reports_as_written(mass, scale, state):
+def test_usable_full_mstep_reports_as_written(mass, diagonal, report, state):
     """
     An M-step whose scale matrix is usable gives the values, the warnings
     and the ``FloatingPointError`` of the update as written, also where
     that update overflows or underflows, in numpy's error states
-    ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    ``all="raise"``, ``"warn"`` and ``"ignore"``. The matrices are
+    diagonal and every entry they keep is positive. The underflow is the
+    division of 1e-320 + 5e-324, an odd multiple of 5e-324, by the 2
+    degrees of freedom; a case that names a report has it, but for
+    ``"ignore"``.
     """
-    prior = scale * np.eye(2)[None]
-    assert _mstep_outcome(
-        vhmm.VariationalGaussianHMM, [mass], prior, state
-    ) == _mstep_outcome(_FullMStepAsWritten, [mass], prior, state)
+    prior = np.diag(diagonal)[None]
+    written = _mstep_outcome(_FullMStepAsWritten, [mass], prior, state)
+    assert (
+        _mstep_outcome(vhmm.VariationalGaussianHMM, [mass], prior, state)
+        == written
+    )
+    if written[0][0] != "FloatingPointError":
+        for kept in written[0]:
+            assert (_matrix(kept).diagonal() > 0).all()
+    reported = report is not None and report in str(written)
+    assert reported == (report is not None and state != "ignore")
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize(
+    "prior",
+    [
+        [[-2.0, 0.0], [0.0, -2.0]],
+        [[1.7e308, 1.7e308], [1.7e308, -1.7e308]],
+    ],
+    ids=["two-negative", "elimination-overflows"],
+)
+def test_full_mstep_that_keeps_a_refused_matrix_reports_as_written(
+    prior, state
+):
+    """
+    A matrix the density refuses is kept when its determinant is positive
+    ([[-1.25, 0], [0, -1]]) and when the elimination overflows (-1.7e308
+    minus 1.7e308): the M-step gives the values, the warnings and the
+    ``FloatingPointError`` of the update as written, none here, in
+    numpy's error states ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    The overflow of the elimination is not reported by a later line.
+    """
+    prior = np.array([prior])
+    written = _mstep_outcome(_FullMStepAsWritten, [1.0], prior, state)
+    assert (
+        _mstep_outcome(vhmm.VariationalGaussianHMM, [1.0], prior, state)
+        == written
+    )
+    assert written[1] == []
+    with np.errstate(all="ignore"), pytest.raises(ValueError):
+        hmm_stats.log_multivariate_normal_density(
+            np.zeros((1, 2)),
+            np.zeros((1, 2)),
+            _matrix(written[0][1])[None],
+            "full",
+        )
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+def test_unusable_full_mstep_with_a_subnormal_entry_by_hand(state):
+    """
+    One state, mass 1e-320, scale prior 1e-320 times the identity, kept
+    mean (0.5, 0), kept beta 1. As written the scale is
+    [[2e-320 - 0.25, 0], [0, 2e-320]], which is [[-0.25, 0], [0, 2e-320]]:
+    one negative eigenvalue, beside an entry whose reciprocal is not
+    finite. The state gets the prior + the scatter about its mean +
+    outer(mean, mean): 1e-320 + (1e-320 - 2 * 5e-321 + 2.5e-321) + 0.25,
+    which is 0.25, and 1e-320 + 1e-320. The degrees of freedom are
+    2 + 1e-320, which is 2, and the covariance the scale over them. No
+    warning and no error in numpy's error states ``all="raise"``,
+    ``"warn"`` and ``"ignore"``.
+    """
+    prior = 1e-320 * np.eye(2)[None]
+    result, caught = _mstep_outcome(
+        vhmm.VariationalGaussianHMM, [1e-320], prior, state
+    )
+    scale = np.array([[[0.25, 0.0], [0.0, 2e-320]]])
+    covars = np.array([[[0.125, 0.0], [0.0, 1e-320]]])
+    assert result == (scale.tobytes(), covars.tobytes())
+    assert caught == []

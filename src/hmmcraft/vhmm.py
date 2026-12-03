@@ -1,6 +1,7 @@
 """Hidden Markov Models trained with variational inference."""
 
 import logging
+import math
 import numbers
 
 import numpy as np
@@ -53,17 +54,60 @@ def _scale_over_dof(scale_posterior, dof_posterior, covariance_type):
     return scale_posterior / dof_posterior
 
 
+def _determinant_sign(matrix):
+    """
+    Return the sign of the determinant of a square matrix of finite
+    floats: 1.0 or -1.0, 0.0 when the elimination meets a column of
+    zeros, NaN when it overflows.
+
+    Gaussian elimination with row exchanges on Python floats. Each
+    quotient, product and difference is one IEEE double operation and no
+    library routine is called, so a matrix has one sign on every platform
+    and nothing is reported in any numpy error state. An inverse computed
+    by LAPACK need not be finite for a matrix with subnormal entries. The
+    sign is counted over the pivots: their product can underflow to zero.
+    """
+    rows = matrix.tolist()
+    n = len(rows)
+    sign = 1.0
+    for k in range(n):
+        sizes = [abs(row[k]) for row in rows[k:]]
+        # An earlier step overflowed in a row left: that row's entry in
+        # this column is an infinity or a NaN, and the sign is not read.
+        if not all(map(math.isfinite, sizes)):
+            return math.nan
+        largest = max(sizes)
+        if largest == 0.0:
+            return 0.0
+        exchanged = k + sizes.index(largest)
+        if exchanged != k:
+            rows[k], rows[exchanged] = rows[exchanged], rows[k]
+            sign = -sign
+        pivot_row = rows[k]
+        pivot = pivot_row[k]
+        if pivot < 0.0:
+            sign = -sign
+        for row in rows[k + 1 :]:
+            # At most 1 in size: the pivot is the largest of its column.
+            factor = row[k] / pivot
+            for j in range(k + 1, n):
+                row[j] -= factor * pivot_row[j]
+    return sign
+
+
 def _unusable_full_scales(scale_posterior, dof_posterior):
     """
     Return, for each state of a ``full`` model, whether neither a
     prediction nor the next E-step can use its scale matrix.
 
     A prediction refuses a covariance that its density cannot factor. The
-    E-step's likelihood is NaN for a scale matrix whose inverse has a
-    negative determinant and raises for a singular one, the two cases
-    ``_takes_blocks`` tests. A state is reported only when both hold; one
-    whose matrices are not all finite is left to ``fit``'s own test.
-    Reports nothing, whatever numpy's error state.
+    E-step's likelihood takes the log-determinant of the inverse of the
+    scale matrix: a singular matrix has no inverse, and the inverse of a
+    matrix whose determinant is negative has a negative one. The sign is
+    the scale matrix's own (``_determinant_sign``). A state is reported
+    only when both hold; one whose matrices are not all finite is left to
+    ``fit``'s own test, and one whose sign overflows is kept. Reports
+    nothing, whatever numpy's error state.
     """
     # The M-step's own division follows and reports as it always did.
     with np.errstate(all="ignore"):
@@ -86,12 +130,9 @@ def _unusable_full_scales(scale_posterior, dof_posterior):
                 pass
             else:
                 continue
-            try:
-                sign, _ = np.linalg.slogdet(np.linalg.inv(scale))
-            except np.linalg.LinAlgError:
-                unusable[c] = True
-            else:
-                unusable[c] = sign < 0
+            # NaN, the sign of an elimination that overflows, compares
+            # false: such a matrix is kept.
+            unusable[c] = _determinant_sign(scale) <= 0.0
     return unusable
 
 
