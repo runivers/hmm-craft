@@ -136,29 +136,30 @@ Sequence by sequence (`_estep_sequence`): the three steps for the first
 sequence, then for the second, with the per-sequence kernel functions. This
 is hmmlearn 0.3.3's loop.
 
-By blocks. Consecutive sequences form a block of at most
-`_ESTEP_BLOCK_ROWS` rows (4096) and at most
-`max(1, _ESTEP_BLOCK_ROWS // n_components)` sequences; a longer sequence is
-a block alone. The E-step's thread count is `n_threads`, and above 1 no more
-than the processors the process may use, as `_usable_processors` reads them
-at each E-step (`os.process_cpu_count()`, else the size of
-`os.sched_getaffinity(0)`, else `os.cpu_count()`; none reported, no bound);
-the parameter keeps its value. Above one thread, a block first takes that
-many sequences whatever their rows, then goes on within the same bounds, so
-that sequences longer than the bound are computed together. For a
-block, `_do_estep` first computes steps 1 and 2 for all
-its sequences: the emission matrix of the stacked rows, one call of the
-kernel's `estep_log` or `estep_scaling`, and the posteriors of all rows by
-one call of `_compute_posteriors_log` or `_compute_posteriors_scaling`.
-Then, sequence after sequence in `lengths` order, it adds that sequence's
-posteriors to `state_occupancy_` and calls `_accumulate_sufficient_statistics`
-with that sequence's rows of each matrix. Every statistic is therefore
-summed per sequence, in the loop's order. The transition counts are
-computed per sequence too: by the per-sequence kernel functions at one
-thread, and above one thread by the block call, one matrix per sequence,
-which the statistics hook reads from the private attribute `_estep_xi_sum`
-that `_do_estep` sets for that sequence's call and removes after it. A
-sequence that falls back to the log functions computes its own.
+By blocks. Consecutive sequences form a block of at most `_ESTEP_BLOCK_ROWS`
+rows (4096) and at most `max(1, _ESTEP_BLOCK_ROWS // n_components)` sequences;
+a longer sequence is a block alone. The E-step's thread count is `n_threads`,
+and above 1 no more than the processors the process may use, as
+`_usable_processors` reads them at each E-step (`os.process_cpu_count()`, else
+the size of `os.sched_getaffinity(0)`, else `os.cpu_count()`; none reported, no
+bound; on Python 3.13 and later, `-X cpu_count` and `PYTHON_CPU_COUNT` set the
+count `os.process_cpu_count()` reports, which can be above or below those
+processors); the parameter keeps its value. Above one thread, a block first
+takes that many sequences whatever their rows, then goes on within the same
+bounds, so that sequences longer than the bound are computed together. For a
+block, `_do_estep` first computes steps 1 and 2 for all its sequences: the
+emission matrix of the stacked rows, one call of the kernel's `estep_log` or
+`estep_scaling`, and the posteriors of all rows by one call of
+`_compute_posteriors_log` or `_compute_posteriors_scaling`. Then, sequence
+after sequence in `lengths` order, it adds that sequence's posteriors to
+`state_occupancy_` and calls `_accumulate_sufficient_statistics` with that
+sequence's rows of each matrix. Every statistic is therefore summed per
+sequence, in the loop's order. The transition counts are computed per sequence
+too: by the per-sequence kernel functions at one thread, and above one thread
+by the block call, one matrix per sequence, which the statistics hook reads
+from the private attribute `_estep_xi_sum` that `_do_estep` sets for that
+sequence's call and removes after it. A sequence that falls back to the log
+functions computes its own.
 
 The emission matrix of a block comes from one call of the emission hook
 where a row's values do not depend on the other rows of the call
@@ -349,15 +350,14 @@ functions (`_score_log`), as the E-step does, and log one warning per call;
 `decode(algorithm="map")` takes the posteriors of one `score_samples` call
 over every sequence (`_decode_map`).
 A sequence whose log-probability is minus infinity is logged once per call,
-with the count and the index of the first such sequence: by `_score_log`
-when it computes posteriors (`score_samples`, `predict_proba` filtered or
-not, and MAP `decode`) under `"log"`, and by Viterbi `decode`
-under either implementation; `score` logs none. Each, and `decode`, runs
-`_check` and then `_check_X` on `X` before it is split into sequences
-(`_check_for_prediction` between them); none writes to the model. `decode`
-with `algorithm="viterbi"` calls the kernel's `viterbi`. `sample` is a Python loop
-over the transition matrix and `_generate_sample_from_state`; it refuses fewer
-than one sample.
+with the count and the index of the first such sequence: by `_score_log` when
+it computes posteriors (`score_samples`, `predict_proba` filtered or not, and
+MAP `decode`) under `"log"`, and by Viterbi `decode` under either
+implementation; `score` logs none. Each, and `decode`, runs `_check` and then
+`_check_X` on `X` before it is split into sequences (`_check_for_prediction`
+between them); none writes to the model. `decode` with `algorithm="viterbi"`
+calls the kernel's `viterbi`. `sample` is a Python loop over the transition
+matrix and `_generate_sample_from_state`; it refuses fewer than one sample.
 
 ## The C++ kernel
 
@@ -539,8 +539,8 @@ where hmmlearn 0.3.3 returned the model: no fitted value changes, and the check
 has no such fit. In the check above, every other fit equals 0.3.3's.
 
 **Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
-correctly and repeatably. Each one comes behind an option whose default keeps 0.3.3's result,
-is listed in `DIFFERENCES.md` with an exception of its own in the check, is
-named in `CHANGES.rst`, and ships in a minor release (`RELEASING.md`).
-Equality is always checked against hmmlearn 0.3.3, with every option at its
-default.
+correctly and repeatably. Each one comes behind an option whose default keeps
+0.3.3's result, is listed in `DIFFERENCES.md` with an exception of its own in
+the check, is named in `CHANGES.rst`, and ships in a minor release
+(`RELEASING.md`). Equality is always checked against hmmlearn 0.3.3, with every
+option at its default.
