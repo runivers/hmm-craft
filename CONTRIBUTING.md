@@ -102,6 +102,25 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    blame.ignoreRevsFile .git-blame-ignore-revs` makes local `git blame` skip
    it.
 
+   CI also checks the workflows under `.github/workflows/` with actionlint
+   (syntax, expressions, and each `run:` script through shellcheck) and
+   zizmor (security findings; offline, so the audits that ask GitHub's API
+   do not run). zizmor and shellcheck are pinned in
+   `ci/workflow_lint_requirements.txt` (`pip install --require-hashes
+   --only-binary :all: -r ci/workflow_lint_requirements.txt`; shellcheck has
+   no Linux aarch64 wheel there), and actionlint is the release whose archive
+   `ci/actionlint.sha256` names:
+
+       shellcheck --version
+       actionlint -shellcheck "$(command -v shellcheck)" -pyflakes=
+       zizmor --offline --strict-collection .github/workflows/
+
+   actionlint skips shellcheck without a word when the path it is given is
+   empty or wrong; the first line fails when shellcheck is not on `PATH`.
+   Both must pass. A finding is fixed in the workflow; one kept on purpose
+   is ignored in the tool's own configuration (`.github/zizmor.yml`,
+   `.github/actionlint.yaml`), with its reason in a comment.
+
    CI also runs pyright, a type checker, in its basic mode over
    `src/hmmcraft` (`[tool.pyright]` in `pyproject.toml`) and fails when a
    file has more errors of a rule than `ci/pyright_baseline.json` records, or
