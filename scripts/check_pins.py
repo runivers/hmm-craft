@@ -1,14 +1,18 @@
 """
-Check that each hashed pin under ``ci/`` is the newest release on PyPI.
+Check that each hashed pin under ``ci/`` is the newest release.
 
 usage: python3 -I scripts/check_pins.py [--root DIR]
 
 Reads ``ci/build_requirements.txt``, ``ci/tool_requirements.txt``,
 ``ci/coverage_requirements.txt``, ``ci/lint_requirements.txt``,
-``ci/type_requirements.txt`` and ``ci/docs_requirements.txt`` under DIR
-(default: the repository) and compares each pin with the newest final,
-unyanked release that PyPI lists.
-A pin that is older is named with the command that updates it.
+``ci/type_requirements.txt``, ``ci/docs_requirements.txt`` and
+``ci/workflow_lint_requirements.txt`` under DIR (default: the repository) and
+compares each pin with the newest final, unyanked release that PyPI lists.
+It also reads ``ci/actionlint.sha256``, the SHA-256 line of the actionlint
+archive CI downloads, and compares the version in the archive's name with the
+latest release on GitHub, asked without a token.
+A pin that is older is named with the command, or the checksum line, that
+updates it.
 ``ci/floor_constraints.txt`` pins the declared minimums on purpose and is
 never read.
 
@@ -37,10 +41,35 @@ FILES = (
     "ci/lint_requirements.txt",
     "ci/type_requirements.txt",
     "ci/docs_requirements.txt",
+    "ci/workflow_lint_requirements.txt",
 )
 PYPI = "https://pypi.org/pypi/{}/json"
 TIMEOUT = 30
 USER_AGENT = "hmm-craft check_pins.py"
+
+
+class Release(typing.NamedTuple):
+    """A tool CI downloads from its GitHub releases, checked by SHA-256."""
+
+    label: str
+    name: str
+    repo: str
+    archive: str
+    checksums: str
+
+
+RELEASES = (
+    Release(
+        "ci/actionlint.sha256",
+        "actionlint",
+        "rhysd/actionlint",
+        "actionlint_{version}_linux_amd64.tar.gz",
+        "actionlint_{version}_checksums.txt",
+    ),
+)
+# This endpoint skips drafts and pre-releases.
+GITHUB = "https://api.github.com/repos/{}/releases/latest"
+DOWNLOAD = "https://github.com/{}/releases/download/v{}/{}"
 
 
 class Hold(typing.NamedTuple):
@@ -218,6 +247,50 @@ def fetch_pypi(name, urlopen=urllib.request.urlopen):
     return releases
 
 
+def parse_checksum(text, archive):
+    """Return the version in a one-line ``sha256sum`` file of ``archive``.
+
+    ``archive`` holds ``{version}``. The text must be exactly one
+    ``<sha256>  <name>`` line, as ``sha256sum --strict --check`` reads it;
+    anything else raises ``PinFileError``.
+    """
+    lines = text.splitlines()
+    if len(lines) != 1:
+        raise PinFileError("expected one line '<sha256>  <archive>'")
+    (line,) = lines
+    prefix, suffix = archive.split("{version}")
+    name = re.escape(prefix) + r"(\d+\.\d+\.\d+)" + re.escape(suffix)
+    match = re.fullmatch(r"[0-9a-f]{64}  " + name, line)
+    if match is None:
+        raise PinFileError(f"line 1 is not '<sha256>  {archive}': {line!r}")
+    return match.group(1)
+
+
+def fetch_github_latest(repo, urlopen=urllib.request.urlopen):
+    """Return the tag of the latest release of ``repo``.
+
+    Raises ``LookupFailure`` when GitHub cannot be asked (a refused request
+    included) or answers with something else than the expected object. No
+    token, no retry.
+    """
+    request = urllib.request.Request(
+        GITHUB.format(repo),
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urlopen(request, timeout=TIMEOUT) as response:
+            body = json.load(response)
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        raise LookupFailure(str(error)) from error
+    tag = body.get("tag_name") if isinstance(body, dict) else None
+    if not isinstance(tag, str):
+        raise LookupFailure("the answer has no tag name")
+    return tag
+
+
 def _read(root):
     """Return ``([(label, stem, pins, direct, command)], errors)``."""
     files = []
@@ -242,6 +315,24 @@ def _read(root):
                 (label, path.stem, pins, direct, regeneration_command(text))
             )
     return files, errors
+
+
+def _read_releases(root, releases=RELEASES):
+    """Return ``([(release, version)], errors)`` for the checksum files."""
+    found = []
+    errors = []
+    for release in releases:
+        try:
+            text = (root / release.label).read_text(encoding="utf-8")
+            version = parse_checksum(text, release.archive)
+        except OSError as error:
+            reason = error.strerror or "cannot be read"
+            errors.append(f"{release.label}: {reason}")
+        except (UnicodeDecodeError, PinFileError) as error:
+            errors.append(f"{release.label}: {error}")
+        else:
+            found.append((release, version))
+    return found, errors
 
 
 def _hold_findings(files, holds):
@@ -315,13 +406,18 @@ def _rank(pin):
     return (0, ()) if key is None else (1, key)
 
 
-def check(root, fetch=fetch_pypi, holds=HOLDS):
+def check(
+    root, fetch=fetch_pypi, holds=HOLDS, fetch_release=fetch_github_latest
+):
     """Print the verdict on every pin under ``root``; return the status.
 
     Every file is read before any lookup. The status is 2 on an error, else
     1 when a pin is stale or a hold is out of date, else 0.
     """
-    files, errors = _read(pathlib.Path(root))
+    root = pathlib.Path(root)
+    files, errors = _read(root)
+    sums, sum_errors = _read_releases(root)
+    errors += sum_errors
     for message in errors:
         print(f"error   {message}")
     if errors:
@@ -394,6 +490,40 @@ def check(root, fetch=fetch_pypi, holds=HOLDS):
                 )
             else:
                 print(f"ok      {label}  {spec}")
+    for release, version in sums:
+        counts["checked"] += 1
+        label = release.label
+        spec = f"{release.name}=={version}"
+        try:
+            tag = fetch_release(release.repo)
+        except LookupFailure as error:
+            counts["failed"] += 1
+            print(f"error   {label}  {spec}: GitHub lookup failed: {error}")
+            continue
+        latest = tag.removeprefix("v")
+        latest_key = final_key(latest)
+        if latest_key is None:
+            counts["failed"] += 1
+            print(
+                f"error   {label}  {spec}: latest release tag {tag!r} "
+                "is not a final version"
+            )
+        elif latest_key == final_key(version):
+            print(f"ok      {label}  {spec}")
+        else:
+            counts["stale"] += 1
+            print(f"stale   {label}  {spec}: latest release is {latest}")
+            pad = " " * 8
+            print(f"{pad}replace the line of {label} with the line for")
+            print(f"{pad}{release.archive.format(version=latest)} in")
+            print(
+                pad
+                + DOWNLOAD.format(
+                    release.repo,
+                    latest,
+                    release.checksums.format(version=latest),
+                )
+            )
     print(
         f"{counts['checked']} pin(s) checked: {counts['stale']} stale, "
         f"{counts['held']} held, {counts['failed']} lookup failure(s)."

@@ -25,6 +25,17 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    listed in `DIFFERENCES.md`. A change to a fit outside that list is accepted
    only behind an option whose default is hmmlearn 0.3.3's behaviour. Add a
    test that fails without the change.
+
+   A pull request that changes `src/hmmcraft/` (its tests excepted) or `ext/`
+   adds a line under "Unreleased" in `CHANGES.rst`; a CI check fails without
+   it. Write it as the entries there are: `Fixed:`, `Changed:`, `Added:` or
+   `Documented:`, then what changed for a user of the package, in at most two
+   lines of at most 100 characters. An entry for a change to the result of a
+   fit says so. A change no user of the package sees needs no line: commit
+   6132f5b, which fixed compiler warnings in `ext/_hmmc.cpp`, has none. Say so
+   in the pull request; the maintainer then sets the `no-changelog` label,
+   which passes the check.
+
 2. Build and run the tests from a checkout:
 
        pip install ".[tests]"
@@ -102,6 +113,34 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    blame.ignoreRevsFile .git-blame-ignore-revs` makes local `git blame` skip
    it.
 
+   CI also checks the workflows under `.github/workflows/` with actionlint
+   (syntax, expressions, and each `run:` script through shellcheck) and
+   zizmor (security findings; offline, so the audits that ask GitHub's API
+   do not run). zizmor and shellcheck are pinned in
+   `ci/workflow_lint_requirements.txt` (`pip install --require-hashes
+   --only-binary :all: -r ci/workflow_lint_requirements.txt`; shellcheck has
+   no Linux aarch64 wheel there), and actionlint is the release whose archive
+   `ci/actionlint.sha256` names:
+
+       shellcheck --version
+       actionlint -shellcheck "$(command -v shellcheck)" -pyflakes=
+       zizmor --offline --strict-collection .github/workflows/
+
+   actionlint skips shellcheck without a word when the path it is given is
+   empty or wrong; the first line fails when shellcheck is not on `PATH`.
+   Both must pass. A finding is fixed in the workflow; one kept on purpose
+   is ignored in the tool's own configuration (`.github/zizmor.yml`,
+   `.github/actionlint.yaml`), with its reason in a comment.
+
+   CI also runs GitHub's CodeQL on the C++ kernel and the Python code with
+   its `security-extended` queries (`.github/workflows/codeql.yml`). Its
+   results are the repository's code scanning alerts; the job fails only when
+   the build or the analysis fails. An alert is fixed in the code. One kept on
+   purpose, where a query does not fit the code by design, is excluded by a
+   query filter in a CodeQL configuration file, with its reason in a comment;
+   the first such filter adds the file and passes it to `init` as
+   `config-file`.
+
    CI also runs pyright, a type checker, in its basic mode over
    `src/hmmcraft` (`[tool.pyright]` in `pyproject.toml`) and fails when a
    file has more errors of a rule than `ci/pyright_baseline.json` records, or
@@ -167,6 +206,22 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    wrote the change or have the right to submit it under the project's licence.
    A check on every pull request fails if a commit other than a merge has no
    sign-off with its author's or its committer's address.
+
+   The first line of a commit message, its subject, has the form
+   `<type>: <description>`, for example
+   `fix: run the k-means start on one thread`. The type is one of `feat`,
+   `fix`, `docs`, `test`, `refactor`, `chore` and `style`, in lower case,
+   followed by a colon and one space; the description starts with a
+   character other than a space. The subject is at most 71 characters long.
+   The `sign-off` check of a pull request also fails on a commit whose subject
+   has another form, merges and Dependabot's commits excepted. A commit taken
+   from hmmlearn with `git cherry-pick -x` keeps its message and is exempt:
+   `-x` adds the line `(cherry picked from commit <sha>)`, with the full
+   40-character hash, to the message. Git's documentation says it does so
+   only for a pick without conflicts, so after resolving a conflicted pick,
+   check that the message has the line and add it by hand if it does not. To
+   reword the last commit, run `git commit --amend`; for an earlier one,
+   `git rebase -i` and its `reword` command; then push the branch again.
 5. Whoever opens a pull request answers for every line of it: can explain it,
    has run the tests it names, and certifies the right to submit it by the
    sign-off. If an AI tool helped, say so as described in "Use of AI tools".

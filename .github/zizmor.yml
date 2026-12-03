@@ -1,0 +1,12 @@
+# zizmor's configuration, found at the repository root when zizmor runs on
+# .github/workflows/ (CONTRIBUTING.md).
+rules:
+  self-repository:
+    ignore:
+      # A reusable workflow called with ./ is read from the caller's commit
+      # (GitHub's "Reusing workflows" documentation), not from the runner's
+      # disk, so the risk this audit names does not apply to a job-level
+      # call. The $/ form it asks for is rejected by actionlint 1.7.12. Move
+      # release.yml to $/ in a change of its own once actionlint accepts it,
+      # and drop this entry.
+      - release.yml:20

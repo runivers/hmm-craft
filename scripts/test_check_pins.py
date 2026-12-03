@@ -35,6 +35,9 @@ TYPE_COMMAND = BUILD_COMMAND.replace("build_requirements", "type_requirements")
 DOCS_COMMAND = BUILD_COMMAND.replace(
     "build_requirements", "docs_requirements"
 ).replace("3.12", "3.13")
+WORKFLOW_COMMAND = BUILD_COMMAND.replace(
+    "build_requirements", "workflow_lint_requirements"
+)
 HASH = "    --hash=sha256:" + "0" * 64
 BUILD_TXT = ("alpha-pkg==1.0", "packaging==26.3")
 BUILD_IN = ("alpha-pkg==1.0",)
@@ -48,6 +51,8 @@ TYPE_TXT = ("type-pkg==4.0",)
 TYPE_IN = ("type-pkg[x]==4.0",)
 DOCS_TXT = ("docs-pkg==5.0",)
 DOCS_IN = ("docs-pkg==5.0",)
+WORKFLOW_TXT = WORKFLOW_IN = ("wf-pkg==6.0",)
+ACTIONLINT_LINE = "0" * 64 + "  actionlint_1.0.0_linux_amd64.tar.gz\n"
 CURRENT = {
     "alpha-pkg": ["1.0"],
     "build": ["1.6.1"],
@@ -56,6 +61,7 @@ CURRENT = {
     "lint-pkg": ["3.0"],
     "packaging": ["26.3"],
     "type-pkg": ["4.0"],
+    "wf-pkg": ["6.0"],
 }
 
 
@@ -91,6 +97,9 @@ def _tree(
     types_in=TYPE_IN,
     docs=DOCS_TXT,
     docs_in=DOCS_IN,
+    workflow=WORKFLOW_TXT,
+    workflow_in=WORKFLOW_IN,
+    actionlint=ACTIONLINT_LINE,
     header=True,
 ):
     """Write ``ci/`` under ``root`` and return ``root``."""
@@ -114,6 +123,15 @@ def _tree(
     (ci / "docs_requirements.txt").write_text(
         _txt("docs_requirements", docs, header, python="3.13")
     )
+    (ci / "workflow_lint_requirements.txt").write_text(
+        _txt("workflow_lint_requirements", workflow, header)
+    )
+    if workflow_in is not None:
+        (ci / "workflow_lint_requirements.in").write_text(
+            "\n".join(workflow_in) + "\n"
+        )
+    if actionlint is not None:
+        (ci / "actionlint.sha256").write_text(actionlint)
     if docs_in is not None:
         (ci / "docs_requirements.in").write_text("\n".join(docs_in) + "\n")
     if types_in is not None:
@@ -157,11 +175,32 @@ class FakeFetch:
         return value
 
 
-def _run(tmp_path, capsys, world=None, holds=None, **tree):
-    """Check a tree; return ``(status, output, fake fetch)``."""
+class FakeRelease:
+    """A ``fetch_release`` that serves hand-written tags, recording asks."""
+
+    def __init__(self, world):
+        self.world = world
+        self.asked = []
+
+    def __call__(self, repo):
+        self.asked.append(repo)
+        value = self.world[repo]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def _run(tmp_path, capsys, world=None, holds=None, releases=None, **tree):
+    """Check a tree; return ``(status, output, fake fetch)``.
+
+    The fake ``fetch_release`` is ``fake.release``.
+    """
     _tree(tmp_path, **tree)
     fake = FakeFetch({**CURRENT, **(world or {})})
-    status = check_pins.check(tmp_path, fetch=fake, holds=holds or {})
+    fake.release = FakeRelease(releases or {"rhysd/actionlint": "v1.0.0"})
+    status = check_pins.check(
+        tmp_path, fetch=fake, holds=holds or {}, fetch_release=fake.release
+    )
     return status, capsys.readouterr().out, fake
 
 
@@ -174,9 +213,9 @@ def test_current_pins_pass(tmp_path, capsys):
     """Pins equal to the newest final release pass, one line each."""
     status, out, _ = _run(tmp_path, capsys)
     assert status == 0, out
-    assert len(_lines(out, "ok")) == 9
+    assert len(_lines(out, "ok")) == 11
     assert not _lines(out, "stale")
-    assert "9 pin(s) checked: 0 stale, 0 held, 0 lookup failure(s)." in out
+    assert "11 pin(s) checked: 0 stale, 0 held, 0 lookup failure(s)." in out
 
 
 def test_stale_pin_names_file_package_pin_and_newest(tmp_path, capsys):
@@ -259,6 +298,19 @@ def test_stale_pin_in_the_docs_lock_names_its_remedy(tmp_path, capsys):
         assert text in line
     assert "set docs-pkg==5.1 in ci/docs_requirements.in" in out
     assert DOCS_COMMAND in out
+
+
+def test_stale_pin_in_the_workflow_lint_lock_names_its_remedy(
+    tmp_path, capsys
+):
+    """A stale pin of the workflow-lint lock is named with its remedy."""
+    status, out, _ = _run(tmp_path, capsys, world={"wf-pkg": ["6.0", "6.1"]})
+    assert status == 1
+    (line,) = _lines(out, "stale")
+    for text in ("ci/workflow_lint_requirements.txt", "wf-pkg==6.0", "6.1"):
+        assert text in line
+    assert "set wf-pkg==6.1 in ci/workflow_lint_requirements.in" in out
+    assert WORKFLOW_COMMAND in out
 
 
 def test_stale_transitive_pin_remedy_adds_upgrade_package(tmp_path, capsys):
@@ -511,7 +563,12 @@ def test_floor_file_is_not_read(tmp_path, capsys):
         "numpy==1.26.0\nthis is not a pin\n"
     )
     fake = FakeFetch(CURRENT)
-    status = check_pins.check(tmp_path, fetch=fake, holds={})
+    status = check_pins.check(
+        tmp_path,
+        fetch=fake,
+        holds={},
+        fetch_release=FakeRelease({"rhysd/actionlint": "v1.0.0"}),
+    )
     capsys.readouterr()
     assert status == 0
     assert "numpy" not in fake.asked
@@ -526,6 +583,7 @@ def test_files_exclude_the_floor_file():
         "ci/lint_requirements.txt",
         "ci/type_requirements.txt",
         "ci/docs_requirements.txt",
+        "ci/workflow_lint_requirements.txt",
     )
 
 
@@ -538,7 +596,7 @@ def test_lookup_failure_has_its_own_message_and_status(tmp_path, capsys):
     assert "PyPI lookup failed: boom" in line
     assert "alpha-pkg==1.0" in line
     assert not _lines(out, "stale")
-    assert len(_lines(out, "ok")) == 8
+    assert len(_lines(out, "ok")) == 10
     assert "1 lookup failure(s)" in out
 
 
@@ -571,7 +629,118 @@ def test_package_in_several_files_is_asked_once(tmp_path, capsys):
         "lint-pkg",
         "packaging",
         "type-pkg",
+        "wf-pkg",
     ]
+    assert fake.release.asked == ["rhysd/actionlint"]
+
+
+LABEL = "ci/actionlint.sha256"
+
+
+def test_release_pin_at_the_latest_release_passes(tmp_path, capsys):
+    """A checksum line naming the latest release is one ok line."""
+    status, out, fake = _run(tmp_path, capsys)
+    assert status == 0, out
+    assert f"ok      {LABEL}  actionlint==1.0.0" in out
+    assert fake.release.asked == ["rhysd/actionlint"]
+
+
+def test_stale_release_pin_names_the_checksum_line_to_take(tmp_path, capsys):
+    """An older archive is stale, with the archive and checksums URL."""
+    status, out, _ = _run(
+        tmp_path, capsys, releases={"rhysd/actionlint": "v1.1.0"}
+    )
+    assert status == 1
+    (line,) = _lines(out, "stale")
+    for text in (LABEL, "actionlint==1.0.0", "latest release is 1.1.0"):
+        assert text in line
+    assert "actionlint_1.1.0_linux_amd64.tar.gz" in out
+    assert (
+        "https://github.com/rhysd/actionlint/releases/download/v1.1.0/"
+        "actionlint_1.1.0_checksums.txt"
+    ) in out
+
+
+def test_release_pin_newer_than_the_latest_is_stale(tmp_path, capsys):
+    """A pin ahead of the latest release is reported, not passed."""
+    status, out, _ = _run(
+        tmp_path,
+        capsys,
+        releases={"rhysd/actionlint": "v1.0.0"},
+        actionlint="0" * 64 + "  actionlint_1.1.0_linux_amd64.tar.gz\n",
+    )
+    assert status == 1
+    (line,) = _lines(out, "stale")
+    assert "latest release is 1.0.0" in line
+
+
+def test_release_lookup_failure_has_its_own_message_and_status(
+    tmp_path, capsys
+):
+    """A refused GitHub request is status 2 on its own line."""
+    status, out, _ = _run(
+        tmp_path, capsys, releases={"rhysd/actionlint": LookupFailure("boom")}
+    )
+    assert status == 2
+    (line,) = _lines(out, "error")
+    assert "GitHub lookup failed: boom" in line
+    assert "actionlint==1.0.0" in line
+    assert len(_lines(out, "ok")) == 10
+    assert "1 lookup failure(s)" in out
+
+
+def test_release_tag_that_is_not_a_version_is_a_lookup_error(tmp_path, capsys):
+    """A latest tag that is not a final version cannot be compared."""
+    status, out, _ = _run(
+        tmp_path, capsys, releases={"rhysd/actionlint": "nightly"}
+    )
+    assert status == 2
+    (line,) = _lines(out, "error")
+    assert "'nightly' is not a final version" in line
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "",
+        ACTIONLINT_LINE + ACTIONLINT_LINE,
+        ACTIONLINT_LINE + "\n",
+        "0" * 63 + "  actionlint_1.0.0_linux_amd64.tar.gz\n",
+        "0" * 64 + " actionlint_1.0.0_linux_amd64.tar.gz\n",
+        "0" * 64 + "  actionlint_1.0.0_darwin_amd64.tar.gz\n",
+        "0" * 64 + "  actionlint_linux_amd64.tar.gz\n",
+        "A" * 64 + "  actionlint_1.0.0_linux_amd64.tar.gz\n",
+    ],
+    ids=[
+        "missing",
+        "empty",
+        "two-lines",
+        "blank-line-after",
+        "short-hash",
+        "one-space",
+        "other-platform",
+        "no-version",
+        "uppercase-hex",
+    ],
+)
+def test_bad_checksum_file_is_an_error_before_any_lookup(
+    text, tmp_path, capsys
+):
+    """A checksum file that is not one exact line fails before a lookup."""
+    status, out, fake = _run(tmp_path, capsys, actionlint=text)
+    assert status == 2
+    assert out.startswith(f"error   {LABEL}:")
+    assert fake.asked == []
+    assert fake.release.asked == []
+
+
+@pytest.mark.parametrize("newline", ["\n", ""], ids=["newline", "none"])
+def test_parse_checksum_reads_the_version(newline):
+    """The version is the one in the archive's name."""
+    line = "f" * 64 + "  actionlint_1.7.12_linux_amd64.tar.gz" + newline
+    archive = "actionlint_{version}_linux_amd64.tar.gz"
+    assert check_pins.parse_checksum(line, archive) == "1.7.12"
 
 
 HOLD = Hold(
@@ -755,6 +924,72 @@ def test_fetch_failure_is_a_lookup_failure(body, error):
     urlopen, _ = _urlopen(body, error)
     with pytest.raises(LookupFailure):
         check_pins.fetch_pypi("alpha-pkg", urlopen=urlopen)
+
+
+def test_fetch_release_asks_the_latest_release_url():
+    """The URL is the repository's latest release, with the headers."""
+    urlopen, calls = _urlopen(json.dumps({"tag_name": "v1.7.12"}).encode())
+    tag = check_pins.fetch_github_latest("rhysd/actionlint", urlopen=urlopen)
+    assert tag == "v1.7.12"
+    ((request, timeout),) = calls
+    assert request.full_url == (
+        "https://api.github.com/repos/rhysd/actionlint/releases/latest"
+    )
+    assert timeout == check_pins.TIMEOUT
+    assert request.get_header("User-agent") == check_pins.USER_AGENT
+    assert request.get_header("Accept") == "application/vnd.github+json"
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (None, urllib.error.URLError("no route")),
+        (
+            None,
+            urllib.error.HTTPError(
+                "https://api.github.com/x", 403, "rate limit", {}, io.BytesIO()
+            ),
+        ),
+        (
+            None,
+            urllib.error.HTTPError(
+                "https://api.github.com/x", 404, "Not Found", {}, io.BytesIO()
+            ),
+        ),
+        (None, TimeoutError("timed out")),
+        (None, http.client.IncompleteRead(b"")),
+        (b"not json", None),
+        (b"\xff\xfe", None),
+        (b"[]", None),
+        (b'{"name": "x"}', None),
+        (b'{"tag_name": 1}', None),
+    ],
+    ids=[
+        "urlerror",
+        "http-403",
+        "http-404",
+        "timeout",
+        "incomplete-read",
+        "bad-json",
+        "bad-utf8",
+        "not-an-object",
+        "no-tag-name",
+        "tag-name-not-a-string",
+    ],
+)
+def test_fetch_release_failure_is_a_lookup_failure(body, error):
+    """Every failure of the GitHub lookup is a LookupFailure."""
+    urlopen, _ = _urlopen(body, error)
+    with pytest.raises(LookupFailure):
+        check_pins.fetch_github_latest("rhysd/actionlint", urlopen=urlopen)
+
+
+@pytest.mark.parametrize("release", check_pins.RELEASES)
+def test_each_release_file_names_one_archive(release):
+    """The committed checksum file is one line with a final version."""
+    text = (check_pins.ROOT / release.label).read_text(encoding="utf-8")
+    version = check_pins.parse_checksum(text, release.archive)
+    assert check_pins.final_key(version) is not None
 
 
 def test_every_hold_matches_the_pinned_files():

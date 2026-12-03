@@ -5,14 +5,20 @@ name: ci
 # the sdist are built and tested by wheels.yml. The weekly run shows within a
 # week a new numpy, scipy or scikit-learn release that breaks the suite, or
 # under which this package's fits differ from hmmlearn 0.3.3's (both are
-# installed at the same versions). The types job runs pyright's basic mode
-# over the package and counts its errors per file and rule against
-# ci/pyright_baseline.json. The kernel-warnings job compiles the C++ kernel
-# with warnings as errors with GCC, clang, Apple clang and MSVC. The docs job
-# builds the documentation with Sphinx, running the gallery's examples, and
-# fails on any warning. On a pull request, every commit must be signed off. A
-# manual run also measures, on ARM, what the compiler option
-# -ffp-contract=off changes (contraction-arm, which gates nothing).
+# installed at the same versions). The style job runs ruff and checks the
+# workflows with actionlint (syntax, expressions, and each run: script through
+# shellcheck) and zizmor (security findings, offline: the audits that ask
+# GitHub's API do not run). zizmor and shellcheck are pinned with hashes in
+# ci/workflow_lint_requirements.txt; actionlint is its release archive, checked
+# against the SHA-256 line in ci/actionlint.sha256. The types job runs
+# pyright's basic mode over the package and counts its errors per file and rule
+# against ci/pyright_baseline.json. The kernel-warnings job compiles the C++
+# kernel with warnings as errors with GCC, clang, Apple clang and MSVC. The
+# docs job builds the documentation with Sphinx, running the gallery's
+# examples, and fails on any warning. On a pull request, every commit must be
+# signed off and have its subject in the form CONTRIBUTING.md describes. A
+# manual run also measures, on ARM, what the compiler option -ffp-contract=off
+# changes (contraction-arm, which gates nothing).
 
 on:
   pull_request:
@@ -54,6 +60,48 @@ jobs:
       run: ruff format --check .
     - name: No style finding added (ruff, per-file counts)
       run: python3 -I scripts/check_ruff_baseline.py
+    - name: Install zizmor and shellcheck from the hashed lock
+      run: |
+        python3 -m pip install --require-hashes --only-binary :all: \
+          -r ci/workflow_lint_requirements.txt
+    - name: Install actionlint from its release, checked against ci/
+      run: |
+        line=$(cat ci/actionlint.sha256)
+        pattern='^[0-9a-f]{64}  (actionlint_([0-9]+\.[0-9]+\.[0-9]+)_linux_amd64\.tar\.gz)$'
+        if ! [[ $line =~ $pattern ]]; then
+          echo "ci/actionlint.sha256 is not one '<sha256>  <archive>' line" >&2
+          exit 1
+        fi
+        archive=${BASH_REMATCH[1]}
+        version=${BASH_REMATCH[2]}
+        dir="$RUNNER_TEMP/actionlint"
+        mkdir "$dir"
+        curl --fail --location --silent --show-error --retry 5 \
+          --retry-all-errors -o "$dir/$archive" \
+          "https://github.com/rhysd/actionlint/releases/download/v$version/$archive"
+        (cd "$dir" && sha256sum --strict --check) < ci/actionlint.sha256
+        tar -xzf "$dir/$archive" -C "$dir" actionlint
+    - name: actionlint (syntax, expressions, run scripts through shellcheck)
+      # The pinned shellcheck is named, so the runner image's copy does not
+      # decide the result. actionlint skips shellcheck silently when the path
+      # is wrong, so the version is printed first: a missing file fails the
+      # step. No step runs Python as its shell; pyflakes is off so that a
+      # copy on the image's PATH cannot change the result.
+      run: |
+        scripts=$(python3 -I -c \
+          'import sysconfig; print(sysconfig.get_path("scripts"))')
+        "$scripts/shellcheck" --version
+        "$RUNNER_TEMP/actionlint/actionlint" -version
+        "$RUNNER_TEMP/actionlint/actionlint" \
+          -shellcheck "$scripts/shellcheck" -pyflakes=
+    - name: zizmor (security findings, offline)
+      # --offline: the audits that ask GitHub's API stay off whatever the
+      # environment holds. --strict-collection: a workflow zizmor cannot
+      # parse fails the step (by default it only warns). A finding exits
+      # 11 to 14, nothing collected exits 3.
+      run: |
+        zizmor --version
+        zizmor --offline --strict-collection .github/workflows/
 
   types:
     name: types (pyright)
@@ -216,6 +264,21 @@ jobs:
       run: |
         git show "$BASE:scripts/check_signoff.py" > "$RUNNER_TEMP/check_signoff.py"
         python3 -I "$RUNNER_TEMP/check_signoff.py" "$BASE" "$HEAD"
+    - name: Every commit subject as CONTRIBUTING.md describes
+      if: ${{ !cancelled() }}
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      # Runs when the sign-off step fails too, so that both rules report. The
+      # base branch's copy of the script, as above; the checkout's copy runs
+      # only while the base has none.
+      run: |
+        script=scripts/check_subjects.py
+        if git cat-file -e "$BASE:$script" 2>/dev/null; then
+          git show "$BASE:$script" > "$RUNNER_TEMP/check_subjects.py"
+          script="$RUNNER_TEMP/check_subjects.py"
+        fi
+        python3 -I "$script" "$BASE" "$HEAD"
 
   bit-equality:
     name: bit equality (${{ matrix.cell }})
