@@ -13,8 +13,8 @@ Unreleased
   float64 ``MultinomialHMM`` row off 1 works; ``GMMHMM`` ``aic``/``bic`` change; see DIFFERENCES.md.
 - Fixed: variational models predict whatever ``params`` and ``n_iter`` say; ``covars_`` takes the
   matrices it returns; ``GMMHMM`` ``full``/``tied`` ``covars_`` in 8-byte long double work.
-- Fixed: ``VariationalGaussianHMM`` ``full`` fits without ``"m"`` in ``params`` replace a covariance
-  update that no prediction and no further iteration can use; such fits change; see DIFFERENCES.md.
+- Fixed: ``VariationalGaussianHMM`` ``full``, ``diag`` and ``spherical`` fits without ``"m"`` in
+  ``params`` replace a covariance update no iteration can use; such fits change; see DIFFERENCES.md.
 - Fixed: a model pickled or copied during ``fit`` no longer carries a training sequence or other
   values of the running E-step, nor does one loaded from such a pickle; its fits and scores change.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
