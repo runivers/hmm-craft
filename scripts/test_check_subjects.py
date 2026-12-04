@@ -80,13 +80,13 @@ def _commit(repo, name, message, author=ME, committer=ME, cleanup="default"):
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _check(repo, base, head="HEAD"):
+def _check(repo, base, head="HEAD", env=None, text=True):
     return subprocess.run(
         [sys.executable, "-I", str(SCRIPT), base, head],
         cwd=repo,
-        env=_env(),
+        env=_env() if env is None else env,
         capture_output=True,
-        text=True,
+        text=text,
         check=False,
     )
 
@@ -347,10 +347,12 @@ def test_empty_range_passes(repo):
     assert "0 commit" in result.stdout
 
 
-def test_unknown_revision_is_an_error(repo):
-    """An unknown revision exits 2."""
-    result = _check(repo, "0" * 40)
+def test_unknown_revision_prints_git_error_as_text(repo):
+    """On an unknown revision, git's error is printed as text, not as the
+    representation of bytes."""
+    result = _check(repo, "0" * 40, "HEAD", env={**_env(), "LC_ALL": "C"})
     assert result.returncode == 2
+    assert result.stderr.startswith("fatal: "), result.stderr
 
 
 def test_wrong_arguments_are_an_error(repo):

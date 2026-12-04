@@ -106,7 +106,7 @@ def main(argv):
     try:
         found = commits(base, head)
     except subprocess.CalledProcessError as error:
-        print(error.stderr.strip(), file=sys.stderr)
+        print(error.stderr.decode("utf-8", "replace").strip(), file=sys.stderr)
         return 2
     failed = 0
     for sha, name, author, committer_name, committer, message in found:

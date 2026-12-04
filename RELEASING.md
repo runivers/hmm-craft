@@ -22,6 +22,17 @@ The wheels are CPython 3.12 to 3.15 (GIL builds) for Linux x86_64 and aarch64
 AMD64: 20 wheels and the sdist. There are no musllinux, free-threaded or 32-bit
 wheels. No cell skips its tests: a cell that cannot run them ships no wheel.
 
+Each Windows wheel holds `hmm_craft.libs/msvcp140-<hash>.dll`, the C++ runtime
+the kernel's modules import. cibuildwheel runs delvewheel on every Windows
+wheel, its default repair command since cibuildwheel 4.0; `wheels.yml` sets no
+other, and delvewheel is not pinned here. delvewheel copies the first
+`msvcp140.dll` of the wheel's architecture on the runner's `PATH`, renames it
+with a hash based on its contents and points the modules at that name, so they
+load this copy even when the process has already loaded another
+`msvcp140.dll`. The build neither chooses the copy nor checks it against
+Microsoft's rule that the runtime be at least as new as the newest build tools
+used for any component.
+
 GitHub stops the weekly runs of a public repository after 60 days without
 activity; the maintainer turns them back on.
 

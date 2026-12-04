@@ -9,10 +9,11 @@ the address of the commit's author or of its committer. The committer's
 sign-off covers a commit taken over from hmmlearn, whose author did not sign
 off. Commits made by Dependabot are exempt; the exemption needs its author
 name and address and GitHub as committer, since anyone can set an author.
-Lines are split at "\n" only, as git splits them.
+Lines are split at newline characters only, as git splits them.
 
 Exit status: 0 when every commit passes, 1 when one does not (each one is
-printed), 2 on a usage or git error. Standard library only.
+printed, with its subject: the first line of its message, without a final
+carriage return), 2 on a usage or git error. Standard library only.
 """
 
 import re
@@ -35,13 +36,10 @@ FORMAT = "%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B"
 
 
 def _git(*args):
-    return subprocess.run(
-        ["git", *args],
-        check=True,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-    ).stdout
+    # Decoded here rather than by subprocess.run, whose text mode would turn a
+    # carriage return into a newline and so end a line early.
+    result = subprocess.run(["git", *args], check=True, capture_output=True)
+    return result.stdout.decode("utf-8", "replace")
 
 
 def commits(base, head):
@@ -73,11 +71,11 @@ def main(argv):
     try:
         found = commits(base, head)
     except subprocess.CalledProcessError as error:
-        print(error.stderr.strip(), file=sys.stderr)
+        print(error.stderr.decode("utf-8", "replace").strip(), file=sys.stderr)
         return 2
     failed = 0
     for sha, name, author, committer_name, committer, message in found:
-        subject = message.split("\n", 1)[0]
+        subject = message.split("\n", 1)[0].removesuffix("\r")
         if (name, author, committer_name, committer) in EXEMPT_IDENTITIES:
             print(f"exempt   {sha[:12]} {subject} ({name})")
         elif signed_off(message, {author.lower(), committer.lower()}):

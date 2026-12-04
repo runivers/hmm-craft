@@ -129,8 +129,9 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    actionlint skips shellcheck without a word when the path it is given is
    empty or wrong; the first line fails when shellcheck is not on `PATH`.
    Both must pass. A finding is fixed in the workflow; one kept on purpose
-   is ignored in the tool's own configuration (`.github/zizmor.yml`,
-   `.github/actionlint.yaml`), with its reason in a comment.
+   is ignored in the tool's own configuration (`.github/zizmor.yml`; for
+   actionlint, `.github/actionlint.yaml`, which the first such finding
+   creates), with its reason in a comment.
 
    CI also runs GitHub's CodeQL on the C++ kernel and the Python code with
    its `security-extended` queries (`.github/workflows/codeql.yml`). Its
@@ -212,7 +213,7 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    `fix: run the k-means start on one thread`. The type is one of `feat`,
    `fix`, `docs`, `test`, `refactor`, `chore` and `style`, in lower case,
    followed by a colon and one space; the description starts with a
-   character other than a space. The subject is at most 71 characters long.
+   character other than whitespace. The subject is at most 71 characters long.
    The `sign-off` check of a pull request also fails on a commit whose subject
    has another form, merges and Dependabot's commits excepted. A commit taken
    from hmmlearn with `git cherry-pick -x` keeps its message and is exempt:
