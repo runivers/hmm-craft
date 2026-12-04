@@ -5,8 +5,9 @@ A floor is never declared on a cell that has not run: the floor cell installs
 exactly the pins of ``ci/floor_constraints.txt``, so each minimum in
 ``pyproject.toml`` must equal its pin there. The pinned build requirements of
 ``ci/build_requirements.txt`` must satisfy what ``[build-system]`` asks for.
-The documentation lock names the docs extra and the runtime dependencies, each
-pinned at a version the declaration allows.
+The documentation lock names the docs extra and the runtime dependencies, and
+the test lock the tests extra and the runtime dependencies, each pinned at a
+version the declaration allows.
 
 Run with ``python -m pytest scripts/test_floor_constraints.py``.
 """
@@ -118,3 +119,35 @@ def test_docs_lock_pins_each_docs_and_runtime_requirement(requirement):
 def test_docs_lock_names_only_the_docs_extra_and_the_dependencies():
     expected = {canonicalize_name(r.name) for r in _docs_requirements()}
     assert set(_docs_in()) == expected
+
+
+TEST_IN = ROOT / "ci" / "test_requirements.in"
+TEST_TXT = ROOT / "ci" / "test_requirements.txt"
+
+
+def _test_requirements():
+    """Return the tests extra and the runtime dependencies, as requirements."""
+    project = _pyproject()["project"]
+    texts = project["optional-dependencies"]["tests"] + project["dependencies"]
+    return [Requirement(text) for text in texts]
+
+
+def _test_in():
+    """Return ``{name: version}`` for the test lock's ``.in`` exact pins."""
+    assert TEST_IN.exists(), "ci/test_requirements.in is missing"
+    return _pins(TEST_IN)
+
+
+@pytest.mark.parametrize("requirement", _test_requirements(), ids=str)
+def test_test_lock_pins_each_tests_and_runtime_requirement(requirement):
+    name = canonicalize_name(requirement.name)
+    direct = _test_in()
+    assert name in direct, f"{name} is declared but not in the test lock"
+    assert requirement.specifier.contains(direct[name]), (name, direct[name])
+    assert TEST_TXT.exists(), "ci/test_requirements.txt is missing"
+    assert _pins(TEST_TXT).get(name) == direct[name]
+
+
+def test_test_lock_names_only_the_tests_extra_and_the_dependencies():
+    expected = {canonicalize_name(r.name) for r in _test_requirements()}
+    assert set(_test_in()) == expected

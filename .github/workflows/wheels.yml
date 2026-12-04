@@ -6,7 +6,17 @@ name: wheels
 # Every wheel is tested after it is built, from the installed wheel, so a cell
 # that cannot run the tests ships no wheel. Build requirements are pinned with
 # hashes in ci/build_requirements.txt and installed before each build; nothing
-# fetches them at whatever version is current.
+# fetches them at whatever version is current. The test environments, of each
+# wheel cell and of the sdist job, are installed the same way from
+# ci/test_requirements.txt before the package, so installing it finds every
+# dependency present.
+# On Windows, delvewheel copies the C++ runtime the modules import
+# (msvcp140.dll) into each wheel. A step first finds, asking vswhere what
+# setuptools asks it, the Visual Studio that compiles the modules and the
+# runtime Microsoft ships with its build tools; delvewheel searches that
+# directory before PATH and stops on any warning of its own.
+# scripts/check_windows_runtime.py then fails a wheel whose runtime is older
+# than the newest toolset its modules were built with, and prints both.
 # The sdist job checks that the sdist holds every file git tracks and, beyond
 # them, only the files the build writes (scripts/check_sdist.py), then
 # installs it and runs the suite.
@@ -67,6 +77,32 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
+    # Windows only: the directory of the C++ runtime that Microsoft ships with
+    # the build tools that compile the modules. vswhere is asked what
+    # setuptools asks it, so both name the same Visual Studio; the directory
+    # is that installation's default redistributable.
+    - name: Find the C++ runtime of the build tools
+      id: msvc
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vs = @(& $vswhere -latest -prerelease -products '*' `
+          -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+          -property installationPath)
+        if ($LASTEXITCODE -ne 0 -or $vs.Count -ne 1) { throw "vswhere named $($vs.Count) installations: $vs" }
+        $build = Join-Path $vs[0] 'VC\Auxiliary\Build'
+        $tools = (Get-Content -Raw (Join-Path $build 'Microsoft.VCToolsVersion.default.txt')).Trim()
+        $redist = (Get-Content -Raw (Join-Path $build 'Microsoft.VCRedistVersion.default.txt')).Trim()
+        $crt = @(Get-ChildItem -Directory (Join-Path $vs[0] "VC\Redist\MSVC\$redist\x64") |
+          Where-Object Name -like 'Microsoft.VC*.CRT')
+        if ($crt.Count -ne 1) { throw "expected one Microsoft.VC*.CRT directory, found: $crt" }
+        $dll = Get-Item (Join-Path $crt[0].FullName 'msvcp140.dll')
+        "Visual Studio: $($vs[0])"
+        "default toolset: $tools"
+        "default redistributable: $redist"
+        "msvcp140.dll $($dll.VersionInfo.FileVersion): $($dll.FullName)"
+        "crt=$($crt[0].FullName)" >> $env:GITHUB_OUTPUT
     - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
       env:
         # CPython 3.12 to 3.15 with the GIL; no free-threaded, musllinux or
@@ -76,10 +112,21 @@ jobs:
         CIBW_SKIP: "*-musllinux_*"
         CIBW_ARCHS: ${{ matrix.archs }}
         CIBW_BUILD_FRONTEND: "pip; args: --no-build-isolation"
+        # Windows: delvewheel takes the runtime from the directory found above
+        # before PATH, and any warning of its, its check of that runtime
+        # against the modules' toolset included, fails the wheel; the script
+        # then checks the repaired wheel and prints the versions.
+        HMMCRAFT_VC_CRT: ${{ steps.msvc.outputs.crt }}
+        CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >-
+          python -I -W error::UserWarning -m delvewheel repair -w {dest_dir} -v
+          --add-path "%HMMCRAFT_VC_CRT%" {wheel}
+          && python -I {project}/scripts/check_windows_runtime.py {dest_dir}
         CIBW_BEFORE_BUILD: >-
           python -m pip install --only-binary :all: --require-hashes
           -r {project}/ci/build_requirements.txt
-        CIBW_TEST_REQUIRES: pytest
+        CIBW_BEFORE_TEST: >-
+          python -m pip install --only-binary :all: --require-hashes
+          -r {project}/ci/test_requirements.txt
         CIBW_TEST_ENVIRONMENT: HMMCRAFT_SEED=0
         # The project's pytest configuration turns a DeprecationWarning from
         # the package into an error. The installed wheel is tested, not the
@@ -122,8 +169,8 @@ jobs:
         env_python="$RUNNER_TEMP/sdist-env/bin/python"
         "$env_python" -m pip install --only-binary :all: --require-hashes \
           -r ci/build_requirements.txt
-        "$env_python" -m pip install --only-binary :all: \
-          numpy scipy scikit-learn pytest
+        "$env_python" -m pip install --only-binary :all: --require-hashes \
+          -r ci/test_requirements.txt
         "$env_python" -m pip install --no-build-isolation --no-deps \
           dist/*.tar.gz
         cd "$RUNNER_TEMP"

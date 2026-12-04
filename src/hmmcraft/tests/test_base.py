@@ -3041,8 +3041,9 @@ def test_scaling_underflow_logs_one_warning_per_e_step(caplog):
 # number of sequences and the first index to fill in.
 ZERO_RECORD = (
     "{} of {} sequences have probability zero under the model (the first "
-    "at index {}); their log-probability is -inf, and their decoded states "
-    "and posteriors are undefined."
+    "at index {}); their log-probability is -inf, their decoded states are "
+    "undefined, and so are their posteriors (with filtered=True, from the "
+    "first sample at which the samples so far have probability zero)."
 )
 
 

@@ -63,8 +63,9 @@ What differs from hmmlearn 0.3.3
   M-step. The default, ``None``, applies none and gives hmmlearn 0.3.3's fit.
 * ``n_threads``: every model's ``fit`` can compute the sequences of each
   E-step on several threads, one sequence per thread at a time, and no more
-  threads than the processors the process may use. ``DIFFERENCES.md`` names
-  the data and versions on which two and four threads give the fits of one.
+  threads than the processors the process may use, as Python reports them.
+  ``DIFFERENCES.md`` names the data and versions on which two and four
+  threads give the fits of one.
   The default, 1, starts no thread.
 * ``kmeans_params``: options for the scikit-learn ``KMeans`` that starts
   ``GaussianHMM``, ``GMMHMM`` and ``VariationalGaussianHMM``, such as
@@ -74,7 +75,8 @@ What differs from hmmlearn 0.3.3
   containing ``"c"`` without ``"m"``) now estimates its covariances. What
   hmmlearn 0.3.3 returned there was not an estimate, or raised; the exact
   result, for the default priors, is in ``DIFFERENCES.md``. This and the next
-  seven items are the eight changes to a fit made without an option.
+  eight items change fits without an option; ``DIFFERENCES.md`` lists every
+  difference.
 * The ``full`` and ``tied`` Gaussian log-densities no longer depend on where
   memory is placed. With NumPy before 2.0.2 on a CPU with AVX-512, hmmlearn
   0.3.3's last bits there could depend on it; this package's can differ from
@@ -116,6 +118,16 @@ What differs from hmmlearn 0.3.3
   their sum, as the start and transition updates do; hmmlearn 0.3.3 returned
   the negative weight, or NaN parameters when ``fit`` went on, or raised.
   ``DIFFERENCES.md`` gives the condition and the rows left as they were.
+* A ``VariationalGaussianHMM`` that updates covariances but not means
+  (``params`` containing ``"c"`` without ``"m"``) keeps ``means_posterior_``
+  and ``beta_posterior_``, as hmmlearn 0.3.3 does. When the scale that 0.3.3's
+  expression gives a state is unusable (a ``full`` matrix with no inverse or a
+  negative determinant; a ``diag`` or ``spherical`` scale with a zero entry or
+  an odd count of negative ones), every state gets a scale computed about its
+  kept mean instead. hmmlearn 0.3.3 stored it: a ``full`` fit returned
+  covariances that every prediction refuses, and a ``diag`` or ``spherical``
+  fit variances that are not positive; a fit that went on could return NaN
+  parameters. ``DIFFERENCES.md`` gives the condition.
 * ``fit`` raises ``ValueError`` when a parameter that its last M-step
   updated holds NaN or an infinity, naming the parameter and the iteration;
   hmmlearn 0.3.3 returned the model with it. No fitted value changes: a fit

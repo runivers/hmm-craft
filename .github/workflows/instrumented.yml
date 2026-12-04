@@ -4,8 +4,10 @@ name: instrumented
 # release: nothing built here is uploaded or published. Every job installs the
 # newest NumPy, SciPy and scikit-learn wheels. The "coverage" job builds the
 # kernel with --coverage and no optimisation, runs the suite under
-# coverage.py, and fails when the Python total or the kernel's line coverage
-# falls below its floor in pyproject.toml; the reports are in the log and in
+# coverage.py, and fails when the Python lines or branches fall below their
+# limits (LINE_LIMIT and BRANCH_LIMIT in scripts/check_python_coverage.py) or
+# the kernel's lines or branches below theirs (fail-under-line and
+# fail-under-branch in pyproject.toml); the reports are in the log and in
 # the run's "coverage-reports" artifact. On a pull request it also measures
 # the lines the pull request adds or changes and their branches, and fails
 # when fewer than 90% of those lines run or fewer than 85% of their branches
@@ -83,13 +85,17 @@ jobs:
       run: >-
         python -I -m coverage run -m pytest -p no:cacheprovider -q
         --pyargs hmmcraft.tests doc
-    - name: Python coverage, floor in pyproject.toml
+    - name: Python coverage, limits in the script
       if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
       run: |
         python -I -m coverage html --fail-under=0 \
           -d "$RUNNER_TEMP/coverage-reports/python"
         python -I -m coverage report
-    - name: Kernel coverage (ext/), floor in pyproject.toml
+        python -I -m coverage json --fail-under=0 \
+          -o "$RUNNER_TEMP/coverage-reports/python.json"
+        python -I scripts/check_python_coverage.py \
+          "$RUNNER_TEMP/coverage-reports/python.json"
+    - name: Kernel coverage (ext/), limits in pyproject.toml
       if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
       run: |
         ls build/temp.*/ext/_hmmc.gcda build/temp.*/ext/_emissionsc.gcda
@@ -114,7 +120,7 @@ jobs:
         mkdir -p "$out"
         python -I -m coverage json --fail-under=0 -o "$out/python.json"
         python -I -m gcovr --root . --fail-under-line 0 \
-          --json "$out/kernel.json"
+          --fail-under-branch 0 --json "$out/kernel.json"
         pkg=$(python -I -c \
           'import hmmcraft, os; print(os.path.dirname(hmmcraft.__file__))')
         script=scripts/check_diff_coverage.py

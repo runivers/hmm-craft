@@ -47,12 +47,18 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    set, which reruns the same tests with that seed; CI sets `HMMCRAFT_SEED=0`.
 
    CI also measures how much of the Python code and of the C++ kernel the
-   tests run, and fails below the floors in `pyproject.toml`. To see the
-   Python figure:
+   tests run, and fails when one of four limits is not met: the Python lines
+   and the Python branches (`LINE_LIMIT` and `BRANCH_LIMIT` in
+   `scripts/check_python_coverage.py`), the kernel's lines and the kernel's
+   branches (`[tool.gcovr]` in `pyproject.toml`). A limit is raised by hand
+   and lowered only in a commit that says why. To see the Python figures and
+   check them against their limits:
 
        pip install coverage
        python -m coverage run -m pytest --pyargs hmmcraft.tests doc
        python -m coverage report
+       python -m coverage json --fail-under=0 -o python.json
+       python scripts/check_python_coverage.py python.json
 
    On a pull request CI also measures the lines the pull request adds or
    changes, and their branches, in the Python package and in the C++ kernel
@@ -68,7 +74,8 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    counters):
 
        python -m coverage json --fail-under=0 -o python.json
-       python -m gcovr --root . --fail-under-line 0 --json kernel.json
+       python -m gcovr --root . --fail-under-line 0 \
+           --fail-under-branch 0 --json kernel.json
        pkg=$(python -c "import hmmcraft, os; \
            print(os.path.dirname(hmmcraft.__file__))")
        python scripts/check_diff_coverage.py \
@@ -129,8 +136,9 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    actionlint skips shellcheck without a word when the path it is given is
    empty or wrong; the first line fails when shellcheck is not on `PATH`.
    Both must pass. A finding is fixed in the workflow; one kept on purpose
-   is ignored in the tool's own configuration (`.github/zizmor.yml`,
-   `.github/actionlint.yaml`), with its reason in a comment.
+   is ignored in the tool's own configuration (`.github/zizmor.yml`; for
+   actionlint, `.github/actionlint.yaml`, which the first such finding
+   creates), with its reason in a comment.
 
    CI also runs GitHub's CodeQL on the C++ kernel and the Python code with
    its `security-extended` queries (`.github/workflows/codeql.yml`). Its
@@ -212,7 +220,7 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    `fix: run the k-means start on one thread`. The type is one of `feat`,
    `fix`, `docs`, `test`, `refactor`, `chore` and `style`, in lower case,
    followed by a colon and one space; the description starts with a
-   character other than a space. The subject is at most 71 characters long.
+   character other than whitespace. The subject is at most 71 characters long.
    The `sign-off` check of a pull request also fails on a commit whose subject
    has another form, merges and Dependabot's commits excepted. A commit taken
    from hmmlearn with `git cherry-pick -x` keeps its message and is exempt:

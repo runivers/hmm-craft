@@ -91,8 +91,10 @@ def _warn_zero_probability(zero, n_sequences):
     """Log that the sequences at indices *zero* have probability zero."""
     _log.warning(
         "%d of %d sequences have probability zero under the model (the "
-        "first at index %d); their log-probability is -inf, and their "
-        "decoded states and posteriors are undefined.",
+        "first at index %d); their log-probability is -inf, their decoded "
+        "states are undefined, and so are their posteriors (with "
+        "filtered=True, from the first sample at which the samples so far "
+        "have probability zero).",
         len(zero),
         n_sequences,
         zero[0],
@@ -533,19 +535,22 @@ class _AbstractHMM(BaseEstimator):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
         """
 
         self.n_components = n_components
@@ -2111,19 +2116,22 @@ class BaseHMM(_AbstractHMM):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
         """
         super().__init__(
             n_components=n_components,

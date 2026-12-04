@@ -75,13 +75,13 @@ def _commit(repo, name, message, author=ME, committer=ME, cleanup="default"):
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _check(repo, base, head="HEAD"):
+def _check(repo, base, head="HEAD", env=None, text=True):
     return subprocess.run(
         [sys.executable, "-I", str(SCRIPT), base, head],
         cwd=repo,
-        env=_env(),
+        env=_env() if env is None else env,
         capture_output=True,
-        text=True,
+        text=text,
         check=False,
     )
 
@@ -146,6 +146,17 @@ def test_crlf_message_passes(repo):
     assert _check(repo, base).returncode == 0
 
 
+def test_crlf_subject_is_printed_without_its_carriage_return(repo):
+    """A carriage return ending the subject line is not printed with it."""
+    base = _branch(repo)
+    _commit(repo, "a", "fix: a\r\n", cleanup="verbatim")
+    # Bytes, not text: text mode would turn a printed "\r" into a newline.
+    result = _check(repo, base, text=False)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert b"\r" not in result.stdout
+    assert b" fix: a: no Signed-off-by line" in result.stdout
+
+
 def test_empty_message_fails(repo):
     base = _branch(repo)
     (repo / "a").write_text("a\n")
@@ -156,7 +167,7 @@ def test_empty_message_fails(repo):
     assert "Traceback" not in result.stderr
 
 
-@pytest.mark.parametrize("separator", ["\f", "\v", "\x1c", "\u2028"])
+@pytest.mark.parametrize("separator", ["\r", "\f", "\v", "\x1c", "\u2028"])
 def test_signoff_after_a_non_newline_separator_fails(repo, separator):
     # git splits a message into lines at "\n" only.
     base = _branch(repo)
@@ -226,9 +237,12 @@ def test_empty_range_passes(repo):
     assert "0 commit" in result.stdout
 
 
-def test_unknown_revision_is_an_error(repo):
-    result = _check(repo, "0" * 40)
+def test_unknown_revision_prints_git_error_as_text(repo):
+    """On an unknown revision, git's error is printed as text, not as the
+    representation of bytes."""
+    result = _check(repo, "0" * 40, "HEAD", env={**_env(), "LC_ALL": "C"})
     assert result.returncode == 2
+    assert result.stderr.startswith("fatal: "), result.stderr
 
 
 def test_wrong_arguments_are_an_error(repo):

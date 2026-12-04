@@ -67,6 +67,15 @@ def test_kernel_accepts_a_single_sample(name):
     getattr(_hmmc, name)(*_arguments(name, 1, 2))
 
 
+@pytest.mark.parametrize("name", KERNEL_FUNCTIONS)
+def test_kernel_refuses_mismatched_shapes(name):
+    """A transition matrix of another size than the states raises."""
+    args = list(_arguments(name, 3, 2))
+    args[1] = np.full((3, 3), 1 / 3)
+    with pytest.raises(ValueError, match=r"^shape mismatch$"):
+        getattr(_hmmc, name)(*args)
+
+
 class _NoRowsCategoricalHMM(CategoricalHMM):
     """An emission hook that returns no rows, whatever ``X`` holds."""
 

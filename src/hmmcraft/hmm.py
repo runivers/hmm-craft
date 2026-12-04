@@ -281,19 +281,22 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
         """
         BaseHMM.__init__(
             self,
@@ -462,7 +465,9 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             one value per feature for all states, a column of shape
             ``(n_components, 1)`` one value per state.  An array of shape
             ``(n_components, )`` is matched to the features, not to the
-            states.  Defaults to 0.
+            states: it is accepted only when ``n_components`` is 1 or
+            equals ``n_features`` (the test :meth:`fit` makes is described
+            below).  Defaults to 0.
 
         means_weight : float or array, optional
             Weight of ``means_prior``: the prior mean counts as this many
@@ -569,19 +574,22 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
 
         kmeans_params : dict, optional
             Keyword arguments for the :class:`sklearn.cluster.KMeans` that
@@ -991,7 +999,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
             per mixture component for all states, a column of shape
             ``(n_components, 1)`` one value per state.  An array of shape
             ``(n_components, )`` is matched to the mixture components, not
-            to the states.  The default, 1, puts no prior on the weights.
+            to the states: it is accepted only when ``n_components`` is 1
+            or equals ``n_mix``, and :meth:`fit` raises ValueError
+            otherwise.  The default, 1, puts no prior on the weights.
 
         means_prior : float or array, optional
             Mean of the Normal prior distribution for :attr:`means_`.  A
@@ -1001,7 +1011,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
             one value per mixture component, and one of shape
             ``(n_components, 1, 1)`` one value per state.  An array of shape
             ``(n_mix, )`` is matched to the features, not to the mixture
-            components.  Defaults to 0.
+            components: it is accepted only when ``n_mix`` is 1 or equals
+            ``n_features``, and :meth:`fit` raises ValueError otherwise.
+            Defaults to 0.
 
         means_weight : float or array, optional
             Weight of ``means_prior``: the prior mean counts as this many
@@ -1060,8 +1072,20 @@ class GMMHMM(_emissions.BaseGMMHMM):
             ``-(n_mix + n_features + 1)`` for "tied" and 0 for "diag" and
             "spherical": each :meth:`fit` takes the number for the model
             as it is then, with the number of features of ``X``, and the
-            parameter stays None.  :meth:`fit` leaves the five priors as
-            passed: it broadcasts them to the shapes above for its own use.
+            parameter stays None.
+
+            :meth:`fit` leaves the five priors as passed. At each call it
+            broadcasts a copy of each to the shape its M-step reads:
+            ``(n_components, n_mix)`` for ``weights_prior`` and
+            ``means_weight``, ``(n_components, n_mix, n_features)`` for
+            ``means_prior``; for ``covars_prior``,
+            ``(n_components, n_mix, n_features, n_features)`` with "full",
+            ``(n_components, n_features, n_features)`` with "tied",
+            ``(n_components, n_mix, n_features)`` with "diag" and
+            ``(n_components, n_mix)`` with "spherical"; for ``covars_weight``,
+            ``(n_components, )`` with "tied",
+            ``(n_components, n_mix, n_features)`` with "diag" and
+            ``(n_components, n_mix)`` otherwise.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1107,19 +1131,22 @@ class GMMHMM(_emissions.BaseGMMHMM):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
 
         kmeans_params : dict, optional
             Keyword arguments for each :class:`sklearn.cluster.KMeans` that
@@ -1704,19 +1731,22 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
         """
         BaseHMM.__init__(
             self,
@@ -1884,19 +1914,22 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             else the size of ``os.sched_getaffinity(0)``, else
             ``os.cpu_count()``), and the value as given when Python
             reports none. A limit on CPU time, such as a container's CPU
-            quota, is not seen. The parameter keeps the value given.
+            quota, is not seen. On Python 3.13 and later, ``-X cpu_count``
+            and ``PYTHON_CPU_COUNT`` set the count
+            ``os.process_cpu_count()`` reports, which can be above or
+            below those processors. The parameter keeps the value given.
             Each sequence is computed on one thread, as it is with one
             thread, and the results are added in the order of the
             sequences, so the fitted model is the same at any value. A
-            sequence is never split: one sequence gains nothing.
-            Sequences computed at the same time are held in memory
-            together, so memory use grows with the threads used when the
-            sequences are long. It has no effect on a model whose E-step
-            runs one sequence at a time, such as a subclass that replaces
-            an E-step method, and prediction uses one thread. The
-            default, 1, starts no thread and reads no processor count. A
-            value that is not an integer of at least 1 (a boolean is not
-            one) raises ValueError in :meth:`fit`.
+            sequence is never split: one sequence gains nothing. Sequences
+            computed at the same time are held in memory together, so
+            memory use grows with the threads used when the sequences are
+            long. It has no effect on a model whose E-step runs one
+            sequence at a time, such as a subclass that replaces an E-step
+            method, and prediction uses one thread. The default, 1, starts
+            no thread and reads no processor count. A value that is not an
+            integer of at least 1 (a boolean is not one) raises ValueError
+            in :meth:`fit`.
         """
         BaseHMM.__init__(
             self,
