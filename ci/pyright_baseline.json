@@ -20,9 +20,9 @@
     "reportAttributeAccessIssue": 1
   },
   "src/hmmcraft/tests/test_base.py": {
-    "reportArgumentType": 6,
+    "reportArgumentType": 5,
     "reportAttributeAccessIssue": 53,
-    "reportCallIssue": 4
+    "reportCallIssue": 3
   },
   "src/hmmcraft/tests/test_categorical_hmm.py": {
     "reportArgumentType": 1
@@ -43,9 +43,8 @@
     "reportIndexIssue": 1
   },
   "src/hmmcraft/tests/test_gaussian_hmm.py": {
-    "reportArgumentType": 19,
+    "reportArgumentType": 17,
     "reportAttributeAccessIssue": 8,
-    "reportCallIssue": 2,
     "reportIndexIssue": 1,
     "reportOptionalMemberAccess": 5
   },
@@ -85,8 +84,8 @@
     "reportOptionalMemberAccess": 1
   },
   "src/hmmcraft/tests/test_poisson_hmm.py": {
-    "reportArgumentType": 3,
-    "reportCallIssue": 3
+    "reportArgumentType": 1,
+    "reportCallIssue": 1
   },
   "src/hmmcraft/tests/test_sequence_lengths.py": {
     "reportArgumentType": 1,
@@ -106,9 +105,9 @@
     "reportOptionalMemberAccess": 5
   },
   "src/hmmcraft/vhmm.py": {
-    "reportArgumentType": 38,
+    "reportArgumentType": 35,
     "reportAttributeAccessIssue": 12,
-    "reportCallIssue": 21,
+    "reportCallIssue": 18,
     "reportIndexIssue": 12,
     "reportOperatorIssue": 2,
     "reportOptionalSubscript": 2

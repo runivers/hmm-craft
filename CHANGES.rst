@@ -19,6 +19,8 @@ Unreleased
   values of the running E-step, nor does one loaded from such a pickle; its fits and scores change.
 - Fixed: each Windows wheel carries a C++ runtime (``msvcp140.dll``) at least as new as the build
   tools of its modules, as Microsoft requires; the 0.5.0 wheels carry an older one.
+- Fixed: with scipy 1.17, a ``MultinomialHMM`` row off 1 that reaches scipy as given brings scipy's
+  ``FutureWarning`` as many times as with hmmlearn 0.3.3; scores do not change.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an
@@ -38,6 +40,8 @@ Unreleased
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples
   up to each sample only (filtering), not the whole sequence; the default, ``False``, is unchanged.
+- Added: Python 3.11 is supported, with CPython 3.11 wheels for Linux (x86_64, aarch64), macOS
+  (arm64, x86_64) and Windows; the minimum numpy, scipy and scikit-learn versions do not change.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 

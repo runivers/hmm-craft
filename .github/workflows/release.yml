@@ -1,12 +1,12 @@
 name: release
 
 # Publishes to PyPI by trusted publishing: no stored credential exists in this
-# repository. A tag "v<version>" builds the 20 wheels and the sdist through
+# repository. A tag "v<version>" builds the 25 wheels and the sdist through
 # wheels.yml; the publish job then waits for the maintainer's approval of the
 # "pypi" environment before it uploads. It downloads only the artifacts whose
 # ids wheels.yml reports, as wheels.yml's twine job does: an artifact replaced
 # after its build job ran has another id and is not downloaded, and the count
-# of 20 wheels and one sdist fails. setuptools-scm takes the version from the
+# of 25 wheels and one sdist fails. setuptools-scm takes the version from the
 # tag, and the publish job checks that every file carries it.
 
 on:
@@ -78,7 +78,7 @@ jobs:
       run: |
         version="${TAG#v}"
         find dist -type f -print
-        test "$(find dist -type f -name '*.whl' | wc -l)" -eq 20
+        test "$(find dist -type f -name '*.whl' | wc -l)" -eq 25
         test "$(find dist -type f -name '*.tar.gz' | wc -l)" -eq 1
         for f in dist/*; do
           case "$(basename "$f")" in

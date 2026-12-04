@@ -9,17 +9,17 @@ repository, through [trusted publishing](https://docs.pypi.org/trusted-publisher
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | pull request, push to `main`, manual, weekly | The style rules (no Python line of 80 characters or more, `ruff check`, no style finding added, the workflows checked by actionlint with shellcheck on their `run:` scripts and by zizmor offline), `types (pyright)` (no type error added), `kernel warnings (<cell>)` (both modules of the C++ kernel compiled with warnings as errors by GCC, clang, Apple clang and MSVC, each the runner image's compiler, and a planted warning that must fail the build), `docs (sphinx)` (the documentation built with Sphinx, the gallery's examples run, any warning an error), then the suite and the bit-equality check against hmmlearn 0.3.3 in two cells: `floor` (the declared minimum versions) and `latest` (the newest wheels). On a pull request, `sign-off` checks that every commit except a merge carries a `Signed-off-by` line with its author's or its committer's address (`scripts/check_signoff.py`, the base branch's copy), then that its subject has the form `<type>: <description>` of `CONTRIBUTING.md`, at most 71 characters, a commit taken from hmmlearn with `git cherry-pick -x` excepted (`scripts/check_subjects.py`, the base branch's copy once it has one); Dependabot's commits are exempt from both. The weekly run shows a new release of NumPy, SciPy or scikit-learn that breaks the suite, or under which the fits differ from hmmlearn 0.3.3's; both packages are installed at the same versions, so a release that changes both fits alike is not seen. A manual run also starts `contraction-arm`, a measurement that gates nothing: on Linux aarch64 and macOS arm64, `scripts/measure_contraction.sh` builds hmmlearn 0.3.3 with and without `-ffp-contract=off` and this package, compares their results and uploads them. |
+| `ci.yml` | pull request, push to `main`, manual, weekly | The style rules (no Python line of 80 characters or more, `ruff check`, no style finding added, the workflows checked by actionlint with shellcheck on their `run:` scripts and by zizmor offline), `types (pyright)` (no type error added), `kernel warnings (<cell>)` (both modules of the C++ kernel compiled with warnings as errors by GCC, clang, Apple clang and MSVC, each the runner image's compiler, and a planted warning that must fail the build), `docs (sphinx)` (the documentation built with Sphinx, the gallery's examples run, any warning an error), then the suite and the bit-equality check against hmmlearn 0.3.3 in two cells: `floor` (the declared minimum versions, on Python 3.11) and `latest` (the newest wheels, on Python 3.12). On a pull request, `sign-off` checks that every commit except a merge carries a `Signed-off-by` line with its author's or its committer's address (`scripts/check_signoff.py`, the base branch's copy), then that its subject has the form `<type>: <description>` of `CONTRIBUTING.md`, at most 71 characters, a commit taken from hmmlearn with `git cherry-pick -x` excepted (`scripts/check_subjects.py`, the base branch's copy once it has one); Dependabot's commits are exempt from both. The weekly run shows a new release of NumPy, SciPy or scikit-learn that breaks the suite, or under which the fits differ from hmmlearn 0.3.3's; both packages are installed at the same versions, so a release that changes both fits alike is not seen. A manual run also starts `contraction-arm`, a measurement that gates nothing: on Linux aarch64 and macOS arm64, `scripts/measure_contraction.sh` builds hmmlearn 0.3.3 with and without `-ffp-contract=off` and this package, compares their results and uploads them. |
 | `instrumented.yml` | pull request, push to `main`, manual, weekly | Three jobs, each with the newest NumPy, SciPy and scikit-learn wheels; nothing they build is published. `coverage` builds the C++ kernel with `--coverage`, counters updated atomically (`-fprofile-update=atomic`, for the kernel's threads), and without optimisation, runs the suite under coverage.py, and reports line and branch coverage of the Python package (tests left out) and of `ext/` (gcovr). It fails when any of four limits is not met: the Python lines and the Python branches (`LINE_LIMIT` and `BRANCH_LIMIT` in `scripts/check_python_coverage.py`, which reads `coverage json` and compares the counts as exact integers), the kernel's lines and the kernel's branches (`fail-under-line` and `fail-under-branch` in `[tool.gcovr]` of `pyproject.toml`, compared with gcovr's figure, truncated to one decimal). On a pull request it also fails when fewer than 90% of the lines the pull request adds or changes run, or fewer than 85% of their branches are taken, the Python package and the kernel each on its own (`scripts/check_diff_coverage.py`, the base branch's copy). A limit is raised by hand and lowered only in a commit that says why; an exclusion marker (`CONTRIBUTING.md`) goes only on a line the module cannot reach. Reports: the log and the run's `coverage-reports` artifact. `sanitizers` builds the kernel with AddressSanitizer and UndefinedBehaviorSanitizer and runs the suite; an invalid memory access or undefined behaviour in the kernel that the sanitizers detect stops the suite and fails the job, with the report in the log. Floating-point checks are off: the kernel takes the logarithm of zero on purpose. `thread-sanitizer` builds the kernel with ThreadSanitizer, which cannot be combined with AddressSanitizer in one build, and runs the tests of the kernel's threads (`src/hmmcraft/tests/test_kernel_threads.py`); a data race between the threads that ThreadSanitizer detects stops the run and fails the job, with the report in the log. |
 | `codeql.yml` | pull request, push to `main`, manual, weekly | GitHub's CodeQL with its `security-extended` queries, in two jobs: `codeql (c-cpp)` builds both modules of the C++ kernel, with the build requirements from `ci/build_requirements.txt`, while CodeQL reads each compiled file; `codeql (python)` reads the Python code without a build. The results are uploaded as the repository's code scanning alerts. A job fails on a build or analysis error, not on an alert. |
 | `changelog.yml` | pull request: opened, pushed to, reopened, a label added or removed | `changelog` fails when the pull request changes a file under `src/hmmcraft/` outside its tests, or under `ext/`, and does not change `CHANGES.rst`; the files are those it changes since it left its base branch, a renamed file under both names. The `no-changelog` label, which the maintainer applies, lets it pass (`scripts/check_changelog.py`, the base branch's copy; its unit tests run in `ci.yml`). A workflow of its own, so that a label change starts nothing else. |
-| `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, checks that it holds every file git tracks and, beyond them, only the files the build writes (`scripts/check_sdist.py`; its unit tests run in `ci.yml`), installs it and runs the suite. `twine` then downloads the sdist and the wheels by the artifact ids their jobs report, checks that there are four wheels per cell built and one sdist, and checks the metadata of each with `twine check --strict`; it uploads nothing. On Windows, each wheel takes the C++ runtime of the build tools' redistributable, and `scripts/check_windows_runtime.py` checks it against the modules (its unit tests run in `ci.yml`). A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 20. |
-| `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything, then publishes after the maintainer approves the `pypi` environment. The publish job downloads only the artifacts whose ids `wheels.yml` reports, as `twine` does: an artifact replaced after its build job ran has another id, is not downloaded, and the count of 20 wheels and one sdist fails. |
+| `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, checks that it holds every file git tracks and, beyond them, only the files the build writes (`scripts/check_sdist.py`; its unit tests run in `ci.yml`), installs it and runs the suite. `twine` then downloads the sdist and the wheels by the artifact ids their jobs report, checks that there are five wheels per cell built and one sdist, and checks the metadata of each with `twine check --strict`; it uploads nothing. On Windows, each wheel takes the C++ runtime of the build tools' redistributable, and `scripts/check_windows_runtime.py` checks it against the modules (its unit tests run in `ci.yml`). A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 25. |
+| `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything, then publishes after the maintainer approves the `pypi` environment. The publish job downloads only the artifacts whose ids `wheels.yml` reports, as `twine` does: an artifact replaced after its build job ran has another id, is not downloaded, and the count of 25 wheels and one sdist fails. The "Check the artifact ids" step is a twin of `wheels.yml`'s; `scripts/test_release_twins.py` fails when the two differ (its tests run in the checks' own tests list of `scripts/ci_bit_equality.sh`, as the other scripts' do). |
 | `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt`, `ci/workflow_lint_requirements.txt`, `ci/twine_requirements.txt` and `ci/test_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
 
-The wheels are CPython 3.12 to 3.15 (GIL builds) for Linux x86_64 and aarch64
+The wheels are CPython 3.11 to 3.15 (GIL builds) for Linux x86_64 and aarch64
 (`manylinux_2_28`, built on native runners), macOS arm64 and x86_64, and Windows
-AMD64: 20 wheels and the sdist. There are no musllinux, free-threaded or 32-bit
+AMD64: 25 wheels and the sdist. There are no musllinux, free-threaded or 32-bit
 wheels. No cell skips its tests: a cell that cannot run them ships no wheel.
 
 Each wheel cell and the sdist job report the id of the artifact they upload as
@@ -56,7 +56,9 @@ activity; the maintainer turns them back on.
 
 The bit-equality check, and what it compares, is described in `DIFFERENCES.md`.
 `scripts/ci_bit_equality.sh floor <directory>` (or `latest`) runs the same cell
-on a machine with Python 3.12 and a network connection.
+on a machine with a network connection, with `python3` or the interpreter the
+environment variable `PYTHON` names; CI runs `floor` on Python 3.11 and
+`latest` on 3.12.
 
 ## Pinned inputs
 
@@ -87,10 +89,13 @@ on a machine with Python 3.12 and a network connection.
   pytest for `wheels.yml`'s test environments: each wheel cell installs it
   before the wheel and the `sdist` job before the sdist, so both test against
   the locked versions; the `latest` cell of `ci.yml` still tests the newest
-  NumPy, SciPy and scikit-learn. All nine are regenerated from their `.in`
-  files with the command in their first lines. The command's `--no-header`
-  drops those lines, so they are put back by hand.
-  It keeps the versions already in the file, so a pin that is not in the `.in`
+  NumPy, SciPy and scikit-learn. It is compiled for Python 3.11 and pins NumPy
+  and SciPy twice: the newest releases for Python 3.12 and later and, since
+  those require 3.12, the newest with CPython 3.11 wheels for 3.11; `pins.yml`
+  compares only the higher pin, so a newer release for 3.11 is not reported.
+  All nine are regenerated from their `.in` files with the command in their
+  first lines. The command's `--no-header` drops those lines, so they are put
+  back by hand. It keeps the versions already in the file, so a pin that is not in the `.in`
   file moves only when `--upgrade-package <name>` is added. `pins.yml` fails
   each week while a pin of any of them is older than the newest release on
   PyPI, and prints the command that updates it. A pin that another pin caps
@@ -180,7 +185,7 @@ by one minor release is not promised to load in another.
 ## Supported versions
 
 A Python version is supported until its end of life and dropped in the next
-minor release after it; Python 3.12 reaches its end of life in October 2028.
+minor release after it; Python 3.11 reaches its end of life in October 2027.
 The minimum versions of NumPy, SciPy, scikit-learn and threadpoolctl rise only
 then, or when a fix needs an API that the minimum does not have. A new CPython
 version gets wheels once NumPy, SciPy and scikit-learn all publish wheels for
@@ -194,11 +199,16 @@ it.
    until every job has passed, `twine` included. Only then is the commit tagged.
 3. Tag that commit `v<version>` (for example `v0.4.0`) and push the tag. The
    version of every file comes from the tag, and the publish job refuses files
-   that carry another one, or a count other than 20 wheels and one sdist.
+   that carry another one, or a count other than 25 wheels and one sdist.
 4. Approve the `pypi` environment when the build jobs have passed. The upload
    follows; a file uploaded to PyPI cannot be replaced, so a mistake is corrected
    by the next version. A release found to be broken is yanked on PyPI, never
    deleted, so that an install pinned to it still finds it.
+
+If a release run fails before `publish`, re-run all jobs or cut a new tag.
+"Re-run failed jobs" is safe but may stop at the artifact-id check: a job that
+is not re-run keeps its outputs from the previous attempt, and a superseded or
+stale artifact id is dropped, so the check and the count fail before the upload.
 
 The PyPI project needs a trusted publisher for this repository, the workflow
 `release.yml` and the environment `pypi`; the environment needs the maintainer

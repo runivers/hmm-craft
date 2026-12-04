@@ -1,5 +1,5 @@
 # Pinned with hashes. Regenerate, from this directory, after editing build_requirements.in:
-#   uv pip compile --universal --python-version 3.12 --generate-hashes \
+#   uv pip compile --universal --python-version 3.11 --generate-hashes \
 #     --no-header --no-annotate build_requirements.in -o build_requirements.txt
 packaging==26.4 \
     --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \

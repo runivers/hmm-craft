@@ -941,13 +941,27 @@ def test_scipy_special_reports_leave_the_count_emissions_to_scipy_stats(
     scipy_calls, family, hook
 ):
     """While scipy.special reports errors of its own, every state is
-    computed by one scipy.stats call per state, with those reports."""
+    computed by one scipy.stats call per state, with those reports.
+
+    The data hold ``xlogy(1, 0)``. The one call per state reports it as a
+    ``SpecialFunctionWarning`` exactly when scipy.special reports that
+    value alone; that it does is required off Windows."""
     X, params = INPUTS[family](6, 3, 4)
     X[0] = [1, 1, 1, 2]
     params[0] = [0.0, 0.5, 0.25, 0.25]
+    with special.errstate(singular="raise"):
+        try:
+            special.xlogy(1.0, 0.0)
+        except special.SpecialFunctionError:
+            reported = True
+        else:
+            reported = False
     with special.errstate(singular="warn"):
         want, per_state_calls = _compare(scipy_calls, family, hook, X, params)
-    assert any(category == "SpecialFunctionWarning" for category, _ in want[1])
+    assert reported or sys.platform == "win32"
+    assert reported == any(
+        category == "SpecialFunctionWarning" for category, _ in want[1]
+    )
     assert scipy_calls == per_state_calls
 
 
@@ -1060,8 +1074,10 @@ def test_a_report_or_a_nan_sends_multinomial_states_to_scipy_stats(
 
 # scipy.stats.multinomial's probabilities. Newer scipy refuses a float64 row
 # whose sum is further from 1 than 10 epsilons (its logpmf gives NaN, its
-# rvs raises); older scipy replaced the last entry by 1 minus the others.
-# The package gives scipy such a row with that last entry.
+# rvs raises); older scipy replaced the last entry by 1 minus the others;
+# scipy 1.17 replaces it and warns (FutureWarning) once per call. The
+# package gives scipy such a row with that last entry, and scores a table
+# with a row it gives scipy off 1 by one call per state.
 
 
 class _RecordedP:
@@ -1116,51 +1132,71 @@ ONE_OFF = [[1 / 3 + 1e-9, 1 / 3, 1 / 3], [0.2, 0.5, 0.3]]
 ONE_OFF_X = [[1, 1, 1], [0, 3, 0], [2, 0, 1]]
 TWO_X = [[1, 2], [3, 0], [0, 3]]
 
-# name: (X, table, the rows given scipy with their last entry set)
+# name: (X, table, the rows given scipy with their last entry set, whether
+# one call scores every state)
 MULTINOMIAL_ROWS_OFF_1 = {
-    "a row off 1 by 1e-9": (ONE_OFF_X, np.array(ONE_OFF), [0]),
+    "a row off 1 by 1e-9": (ONE_OFF_X, np.array(ONE_OFF), [0], True),
     "a row summing to 0.999": (
         [[1, 2, 3], [0, 0, 1]],
         np.array([[0.2, 0.3, 0.5], [0.2, 0.3, 0.499]]),
         [1],
+        True,
     ),
     "21 units in the last place under 1": (
         TWO_X,
         np.array([[0.5, 0.5 - 21 * 2**-53], [0.25, 0.75]]),
         [0],
+        True,
     ),
     "20 units in the last place under 1": (
         TWO_X,
         np.array([[0.5, 0.5 - 20 * 2**-53], [0.25, 0.75]]),
         [],
+        True,
     ),
     "an adjusted last entry of 0": (
         ONE_OFF_X,
         np.array([[0.5, 0.5, 5e-6], [0.2, 0.5, 0.3]]),
         [],
+        False,
+    ),
+    "two rows with an adjusted last entry of 0": (
+        ONE_OFF_X,
+        np.array([[0.5, 0.5, 5e-6], [0.25, 0.75, 5e-6]]),
+        [],
+        False,
     ),
     "an adjusted last entry below 0": (
         ONE_OFF_X,
         np.array([[0.5, 0.5 + 2e-6, 1e-6], [0.2, 0.5, 0.3]]),
         [],
+        False,
     ),
     "a negative entry": (
         ONE_OFF_X,
         np.array([[0.6, -0.1, 0.5 + 1e-9], [0.2, 0.5, 0.3]]),
         [],
+        False,
     ),
     "an infinite last entry": (
         ONE_OFF_X,
         np.array([[0.5, 0.5 - 1e-9, np.inf], [0.2, 0.5, 0.3]]),
         [],
+        False,
     ),
     "an F-ordered table": (
         ONE_OFF_X,
         np.asfortranarray(ONE_OFF),
         [0],
+        False,
     ),
-    "a float32 table": (ONE_OFF_X, np.array(ONE_OFF, np.float32), []),
-    "a long double table": (ONE_OFF_X, np.array(ONE_OFF, np.longdouble), []),
+    "a float32 table": (ONE_OFF_X, np.array(ONE_OFF, np.float32), [], False),
+    "a long double table": (
+        ONE_OFF_X,
+        np.array(ONE_OFF, np.longdouble),
+        [],
+        False,
+    ),
 }
 # Scored by scipy, newer or older: a value that is not finite here means
 # scipy narrowed its domain.
@@ -1183,16 +1219,26 @@ def test_multinomial_rows_off_1_reach_scipy_with_their_last_entry_set(
     more than 1e-15, reaches scipy.stats with its last entry set to 1 minus
     the others; every other row reaches it as given. The hook gives the
     outcome of one scipy.stats call per state on the rows so set by hand,
-    and the table keeps its bytes."""
-    X, table, adjusted = MULTINOMIAL_ROWS_OFF_1[name]
+    and the table keeps its bytes. One call scores every state first only
+    for a plain float64 table no row of which reaches scipy off 1 by its
+    tolerance (a row holding NaN is not off 1 by that test); any other
+    table is scored by one call per state, and a fit computes it one
+    sequence at a time."""
+    X, table, adjusted, together = MULTINOMIAL_ROWS_OFF_1[name]
     X = np.array(X, dtype=np.int64)
     table_bytes = value_bytes(table)
     by_hand = _last_set_by_hand(table, adjusted)
     want = _outcome(_multinomial_per_state, X, by_hand, len(table), hook)
     del multinomial_p[:]
-    got = _outcome(_hook(_model("multinomial", table, len(table)), hook), X)
+    model = _model("multinomial", table, len(table))
+    got = _outcome(_hook(model, hook), X)
     assert got == want
     assert multinomial_p
+    if together:
+        assert np.ndim(multinomial_p[0]) == 3
+    else:
+        assert [np.ndim(p) for p in multinomial_p] == [1] * len(table)
+    assert model._lattice_by_rows(X) == together
     states = set()
     for p in multinomial_p:
         # A 3-D p holds every state, a 1-D p one state.

@@ -344,12 +344,74 @@ def _in_error_state(state, function):
                 FloatingPointError,
                 np.linalg.LinAlgError,
             ) as error:
-                outcome = ("error", type(error).__name__, str(error))
+                outcome = ("error", *_report(error))
             else:
                 results = result if isinstance(result, tuple) else (result,)
                 outcome = ("ok", [_array(r) for r in results])
     warned = [(w.category.__name__, str(w.message)) for w in caught]
     return outcome, warned, handled
+
+
+def _report(error):
+    """The type name and text of *error*, or of its cause when both are a
+    ``FloatingPointError``: the error numpy raised under a wrapper that
+    words it itself, as the LAPACK wrappers of some scipy wheels do."""
+    cause = error.__cause__
+    if type(error) is FloatingPointError and type(cause) is FloatingPointError:
+        error = cause
+    return type(error).__name__, str(error)
+
+
+def _raised(error, cause=None, context=None):
+    """*error* as ``raise error from cause`` leaves it, or as raised with no
+    cause while *context* is handled."""
+    error.__cause__ = cause
+    error.__context__ = cause if context is None else context
+    error.__suppress_context__ = cause is not None
+    return error
+
+
+_CAST = "underflow encountered in cast"
+_WRAPPED = (
+    "failed in converting 1st argument `a' of _flapack.dpotrf to C/Fortran"
+    " array"
+)
+_REPORTS = {
+    "a plain error": (
+        _raised(FloatingPointError(_CAST)),
+        ("FloatingPointError", _CAST),
+    ),
+    "an error wrapping numpy's": (
+        _raised(FloatingPointError(_WRAPPED), FloatingPointError(_CAST)),
+        ("FloatingPointError", _CAST),
+    ),
+    "another type with a cause": (
+        _raised(ValueError(_WRAPPED), FloatingPointError(_CAST)),
+        ("ValueError", _WRAPPED),
+    ),
+    "a cause of another type": (
+        _raised(FloatingPointError(_WRAPPED), ValueError(_CAST)),
+        ("FloatingPointError", _WRAPPED),
+    ),
+    "a context and no cause": (
+        _raised(
+            FloatingPointError(_WRAPPED), context=FloatingPointError(_CAST)
+        ),
+        ("FloatingPointError", _WRAPPED),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_REPORTS))
+def test_a_wrapped_floating_point_error_is_recorded_as_its_cause(
+    name,
+):
+    """A ``FloatingPointError`` raised from a ``FloatingPointError`` is
+    recorded as its cause, type and text; any other error, a cause of
+    another type or an error only raised while another was handled, as
+    itself."""
+    error, report = _REPORTS[name]
+    assert _report(error) == report
 
 
 def _beside_a_tiny_value(value, tiny):
@@ -412,7 +474,9 @@ def test_scipy_linalg_given_a_converted_long_double_reports_as_before(
     range is converted before scipy: in every error state the call gives
     the result or the error, the warnings and the error handler's calls of
     the call on the array itself, which scipy converts, but no
-    ``DeprecationWarning``."""
+    ``DeprecationWarning``. Under ``all="raise"`` the error is numpy's, of
+    the conversion; a scipy wrapper that raises its own
+    ``FloatingPointError`` from it is compared by that cause."""
     a = _beside_a_tiny_value(1.0, tiny)
     function = _LINALG_CALLS[call]
     state = {"all": state}

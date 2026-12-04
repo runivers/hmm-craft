@@ -1,6 +1,6 @@
 name: wheels
 
-# 20 wheels and the sdist. A pull request builds and tests the two Linux cells
+# 25 wheels and the sdist. A pull request builds and tests the two Linux cells
 # only (x86_64 and aarch64); a manual run, the weekly schedule and a release
 # build everything.
 # Every wheel is tested after it is built, from the installed wheel, so a cell
@@ -22,7 +22,7 @@ name: wheels
 # installs it and runs the suite.
 # A last job, twine, downloads the sdist and the wheels by the artifact ids
 # their jobs report, as release.yml's publish job does, checks that there are
-# four wheels per cell built and one sdist, and checks the metadata of each,
+# five wheels per cell built and one sdist, and checks the metadata of each,
 # the long description included, with twine check --strict (twine pinned with
 # hashes in ci/twine_requirements.txt). It uploads nothing; on a release its
 # failure stops the build before anything is published.
@@ -134,10 +134,10 @@ jobs:
         "crt=$($crt[0].FullName)" >> $env:GITHUB_OUTPUT
     - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
       env:
-        # CPython 3.12 to 3.15 with the GIL; no free-threaded, musllinux or
+        # CPython 3.11 to 3.15 with the GIL; no free-threaded, musllinux or
         # 32-bit builds. Linux wheels are manylinux_2_28 (cibuildwheel's
         # default image).
-        CIBW_BUILD: "cp312-* cp313-* cp314-* cp315-*"
+        CIBW_BUILD: "cp311-* cp312-* cp313-* cp314-* cp315-*"
         CIBW_SKIP: "*-musllinux_*"
         CIBW_ARCHS: ${{ matrix.archs }}
         CIBW_BUILD_FRONTEND: "pip; args: --no-build-isolation"
@@ -271,9 +271,9 @@ jobs:
         WHEEL_CELLS: ${{ join(fromJSON(needs.plan.outputs.matrix).include.*.name, ' ') }}
       run: |
         find dist -type f -print
-        # Four wheels per cell: CPython 3.12 to 3.15 (CIBW_BUILD above).
+        # Five wheels per cell: CPython 3.11 to 3.15 (CIBW_BUILD above).
         planned=$(echo "$WHEEL_CELLS" | wc -w)
-        test "$(find dist -type f -name '*.whl' | wc -l)" -eq $((4 * planned))
+        test "$(find dist -type f -name '*.whl' | wc -l)" -eq $((5 * planned))
         test "$(find dist -type f -name '*.tar.gz' | wc -l)" -eq 1
     - name: Check each file's metadata with twine check --strict
       run: |
