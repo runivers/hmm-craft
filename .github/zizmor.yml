@@ -9,4 +9,4 @@ rules:
       # call. The $/ form it asks for is rejected by actionlint 1.7.12. Move
       # release.yml to $/ in a change of its own once actionlint accepts it,
       # and drop this entry.
-      - release.yml:20
+      - release.yml:23

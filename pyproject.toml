@@ -143,7 +143,7 @@ exclude-throw-branches = true
 exclude-unreachable-branches = true
 # A string: gcovr 8.9 reads a percentage as text.
 fail-under-line = "99"
-fail-under-branch = "89"
+fail-under-branch = "91"
 
 [tool.pytest.ini_options]
 addopts = "--doctest-glob=*.rst"
