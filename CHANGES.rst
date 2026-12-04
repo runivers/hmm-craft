@@ -17,6 +17,8 @@ Unreleased
   ``params`` replace a covariance update no iteration can use; such fits change; see DIFFERENCES.md.
 - Fixed: a model pickled or copied during ``fit`` no longer carries a training sequence or other
   values of the running E-step, nor does one loaded from such a pickle; its fits and scores change.
+- Fixed: each Windows wheel carries a C++ runtime (``msvcp140.dll``) at least as new as the build
+  tools of its modules, as Microsoft requires; the 0.5.0 wheels carry an older one.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an

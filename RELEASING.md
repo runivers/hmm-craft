@@ -13,7 +13,7 @@ repository, through [trusted publishing](https://docs.pypi.org/trusted-publisher
 | `instrumented.yml` | pull request, push to `main`, manual, weekly | Three jobs, each with the newest NumPy, SciPy and scikit-learn wheels; nothing they build is published. `coverage` builds the C++ kernel with `--coverage`, counters updated atomically (`-fprofile-update=atomic`, for the kernel's threads), and without optimisation, runs the suite under coverage.py, and reports line and branch coverage of the Python package (tests left out) and of `ext/` (gcovr). It fails when any of four limits is not met: the Python lines and the Python branches (`LINE_LIMIT` and `BRANCH_LIMIT` in `scripts/check_python_coverage.py`, which reads `coverage json` and compares the counts as exact integers), the kernel's lines and the kernel's branches (`fail-under-line` and `fail-under-branch` in `[tool.gcovr]` of `pyproject.toml`, compared with gcovr's figure, truncated to one decimal). On a pull request it also fails when fewer than 90% of the lines the pull request adds or changes run, or fewer than 85% of their branches are taken, the Python package and the kernel each on its own (`scripts/check_diff_coverage.py`, the base branch's copy). A limit is raised by hand and lowered only in a commit that says why; an exclusion marker (`CONTRIBUTING.md`) goes only on a line the module cannot reach. Reports: the log and the run's `coverage-reports` artifact. `sanitizers` builds the kernel with AddressSanitizer and UndefinedBehaviorSanitizer and runs the suite; an invalid memory access or undefined behaviour in the kernel that the sanitizers detect stops the suite and fails the job, with the report in the log. Floating-point checks are off: the kernel takes the logarithm of zero on purpose. `thread-sanitizer` builds the kernel with ThreadSanitizer, which cannot be combined with AddressSanitizer in one build, and runs the tests of the kernel's threads (`src/hmmcraft/tests/test_kernel_threads.py`); a data race between the threads that ThreadSanitizer detects stops the run and fails the job, with the report in the log. |
 | `codeql.yml` | pull request, push to `main`, manual, weekly | GitHub's CodeQL with its `security-extended` queries, in two jobs: `codeql (c-cpp)` builds both modules of the C++ kernel, with the build requirements from `ci/build_requirements.txt`, while CodeQL reads each compiled file; `codeql (python)` reads the Python code without a build. The results are uploaded as the repository's code scanning alerts. A job fails on a build or analysis error, not on an alert. |
 | `changelog.yml` | pull request: opened, pushed to, reopened, a label added or removed | `changelog` fails when the pull request changes a file under `src/hmmcraft/` outside its tests, or under `ext/`, and does not change `CHANGES.rst`; the files are those it changes since it left its base branch, a renamed file under both names. The `no-changelog` label, which the maintainer applies, lets it pass (`scripts/check_changelog.py`, the base branch's copy; its unit tests run in `ci.yml`). A workflow of its own, so that a label change starts nothing else. |
-| `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, checks that it holds every file git tracks and, beyond them, only the files the build writes (`scripts/check_sdist.py`; its unit tests run in `ci.yml`), installs it and runs the suite. `twine` then checks the metadata of the sdist and each wheel with `twine check --strict`; it uploads nothing. A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 20. |
+| `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, checks that it holds every file git tracks and, beyond them, only the files the build writes (`scripts/check_sdist.py`; its unit tests run in `ci.yml`), installs it and runs the suite. `twine` then checks the metadata of the sdist and each wheel with `twine check --strict`; it uploads nothing. On Windows, each wheel takes the C++ runtime of the build tools' redistributable, and `scripts/check_windows_runtime.py` checks it against the modules (its unit tests run in `ci.yml`). A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 20. |
 | `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything, then publishes after the maintainer approves the `pypi` environment. |
 | `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt`, `ci/workflow_lint_requirements.txt`, `ci/twine_requirements.txt` and `ci/test_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
 
@@ -24,14 +24,26 @@ wheels. No cell skips its tests: a cell that cannot run them ships no wheel.
 
 Each Windows wheel holds `hmm_craft.libs/msvcp140-<hash>.dll`, the C++ runtime
 the kernel's modules import. cibuildwheel runs delvewheel on every Windows
-wheel, its default repair command since cibuildwheel 4.0; `wheels.yml` sets no
-other, and delvewheel is not pinned here. delvewheel copies the first
-`msvcp140.dll` of the wheel's architecture on the runner's `PATH`, renames it
-with a hash based on its contents and points the modules at that name, so they
-load this copy even when the process has already loaded another
-`msvcp140.dll`. The build neither chooses the copy nor checks it against
-Microsoft's rule that the runtime be at least as new as the newest build tools
-used for any component.
+wheel, at the version cibuildwheel pins (not pinned here). delvewheel copies
+the first `msvcp140.dll` of the wheel's architecture it finds, renames it with
+a hash based on its contents and points the modules at that name, so they load
+this copy even when the process has already loaded another `msvcp140.dll`.
+Microsoft requires the runtime to be at least as new as the newest build tools
+used for any component, so `wheels.yml` chooses the copy. Before the build, a
+step asks vswhere for the Visual Studio installation the way setuptools does,
+so both name the same one, and takes the runtime directory of that
+installation's default redistributable
+(`VC\Redist\MSVC\<version>\x64\Microsoft.VC*.CRT`); it fails unless it finds
+exactly one. delvewheel searches that directory before `PATH` (`--add-path`)
+and runs with its warnings as errors, its own check of the runtime against the
+modules' build tools included. After the repair,
+`scripts/check_windows_runtime.py` reads the wheel and fails it when the
+runtime's version, in its first two numbers, is older than the newest toolset
+its modules were built with (their linker version); the log shows both for
+each wheel. It reads only the wheel, so it runs on any platform:
+`python -I scripts/check_windows_runtime.py <wheel or directory>`. The 0.5.0
+Windows wheels were built before this check and carry an older runtime than
+their build tools.
 
 GitHub stops the weekly runs of a public repository after 60 days without
 activity; the maintainer turns them back on.
