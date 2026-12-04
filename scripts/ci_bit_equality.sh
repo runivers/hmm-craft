@@ -157,7 +157,7 @@ echo "== the checks' own tests, and the floor declaration"
     scripts/test_check_ruff_baseline.py scripts/test_check_pyright_baseline.py \
     scripts/test_check_diff_coverage.py scripts/test_check_sdist.py \
     scripts/test_check_python_coverage.py \
-    scripts/test_check_windows_runtime.py
+    scripts/test_check_windows_runtime.py scripts/test_release_twins.py
 
 echo "== bit equality"
 "$work/ref/bin/python" -I scripts/bit_equality.py dump \
