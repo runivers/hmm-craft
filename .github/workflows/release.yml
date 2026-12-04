@@ -3,8 +3,11 @@ name: release
 # Publishes to PyPI by trusted publishing: no stored credential exists in this
 # repository. A tag "v<version>" builds the 20 wheels and the sdist through
 # wheels.yml; the publish job then waits for the maintainer's approval of the
-# "pypi" environment before it uploads. setuptools-scm takes the version from
-# the tag, and the publish job checks that every file carries it.
+# "pypi" environment before it uploads. It downloads only the artifacts whose
+# ids wheels.yml reports, as wheels.yml's twine job does: an artifact replaced
+# after its build job ran has another id and is not downloaded, and the count
+# of 20 wheels and one sdist fails. setuptools-scm takes the version from the
+# tag, and the publish job checks that every file carries it.
 
 on:
   push:
@@ -31,9 +34,42 @@ jobs:
     permissions:
       id-token: write
     steps:
+    # Twin of the step of the same name in wheels.yml's twine job: the same
+    # run script; the two differ in CELLS and in where the ids come from.
+    # download-artifact drops an empty id silently and only warns of one it
+    # cannot find, so each id expected is checked first.
+    - name: Check the artifact ids the build jobs reported
+      env:
+        CELLS: linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64 windows-amd64 sdist
+        ID_LINUX_X86_64: ${{ needs.build.outputs.id-linux-x86_64 }}
+        ID_LINUX_AARCH64: ${{ needs.build.outputs.id-linux-aarch64 }}
+        ID_MACOS_ARM64: ${{ needs.build.outputs.id-macos-arm64 }}
+        ID_MACOS_X86_64: ${{ needs.build.outputs.id-macos-x86_64 }}
+        ID_WINDOWS_AMD64: ${{ needs.build.outputs.id-windows-amd64 }}
+        ID_SDIST: ${{ needs.build.outputs.id-sdist }}
+      run: |
+        for cell in $CELLS; do
+          var="ID_${cell^^}"
+          var="${var//-/_}"
+          id="${!var-}"
+          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            echo "$cell: no artifact id, or not a number: '$id'" >&2
+            exit 1
+          fi
+          echo "$cell: artifact $id"
+        done
+    # The ids are joined by literal commas: with every id empty the input is
+    # still not empty, and download-artifact fails instead of taking every
+    # artifact of the run.
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
       with:
-        pattern: dist-*
+        artifact-ids: >-
+          ${{ needs.build.outputs.id-linux-x86_64 }},
+          ${{ needs.build.outputs.id-linux-aarch64 }},
+          ${{ needs.build.outputs.id-macos-arm64 }},
+          ${{ needs.build.outputs.id-macos-x86_64 }},
+          ${{ needs.build.outputs.id-windows-amd64 }},
+          ${{ needs.build.outputs.id-sdist }}
         path: dist
         merge-multiple: true
     - name: Check what is about to be uploaded
