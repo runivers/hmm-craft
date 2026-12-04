@@ -563,6 +563,15 @@ environments: numpy 1.26.0, scipy 1.11.2, scikit-learn 1.3.1, threadpoolctl
 In each environment, the package's results for every case are byte for byte
 those of the tree before.
 
+At the tree that supports Python 3.11, the check gives equal apart from E1 to
+E14 on the data above, with Python 3.11.18, Linux x86_64, one thread, 574
+fits, the 33 underflow cases and the utility arrays, in the minimum-versions
+environment only: numpy 1.26.0, scipy 1.11.2, scikit-learn 1.3.1,
+threadpoolctl 3.5.0. It ran with `scripts/ci_bit_equality.sh` on a
+GitHub-hosted runner whose CPU reports AVX-512 (`avx512f`), AMD, with numpy's
+AVX-512 targets turned off, as the script does. Its dumps with `--n-threads 2`
+and `--n-threads 4` hold the bytes of its one-thread dump.
+
 This is the whole claim of the check: no result is stated for other data,
 other versions, other thread counts than those named above, or another
 platform. The k-means row above states what its own test compares.
