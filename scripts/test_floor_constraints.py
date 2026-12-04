@@ -6,8 +6,9 @@ exactly the pins of ``ci/floor_constraints.txt``, so each minimum in
 ``pyproject.toml`` must equal its pin there. The pinned build requirements of
 ``ci/build_requirements.txt`` must satisfy what ``[build-system]`` asks for.
 The documentation lock names the docs extra and the runtime dependencies, and
-the test lock the tests extra and the runtime dependencies, each pinned at a
-version the declaration allows.
+the test lock the tests extra and the runtime dependencies, each pin at a
+version the declaration allows, a name pinned under several environment
+markers compared pin by pin.
 
 Run with ``python -m pytest scripts/test_floor_constraints.py``.
 """
@@ -26,12 +27,17 @@ PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s\\;]+)")
 
 
 def _pins(path):
-    """Return ``{name: version}`` for each ``name==version`` line of a file."""
+    """Return ``{name: {version, ...}}`` for the ``name==version`` lines.
+
+    A lock compiled for several Pythons pins a name once per environment
+    marker; every version is kept, so each pin is compared.
+    """
     pins = {}
     for line in path.read_text().splitlines():
         match = PIN.match(line)
         if match:
-            pins[canonicalize_name(match.group(1))] = Version(match.group(2))
+            name = canonicalize_name(match.group(1))
+            pins.setdefault(name, set()).add(Version(match.group(2)))
     return pins
 
 
@@ -64,12 +70,29 @@ def test_floor_file_pins_exactly():
         assert PIN.fullmatch(line), f"not an exact pin: {line!r}"
 
 
+def test_pins_keeps_every_version_of_a_name_pinned_under_markers(tmp_path):
+    """A name pinned once per environment marker gives every version."""
+    lock = tmp_path / "lock.txt"
+    lock.write_text(
+        "numpy==2.4.6 ; python_full_version < '3.12' \\\n"
+        "    --hash=sha256:" + "0" * 64 + "\n"
+        "numpy==2.5.5 ; python_full_version >= '3.12' \\\n"
+        "    --hash=sha256:" + "1" * 64 + "\n"
+        "scipy==1.18.1 \\\n"
+        "    --hash=sha256:" + "2" * 64 + "\n"
+    )
+    assert _pins(lock) == {
+        "numpy": {Version("2.4.6"), Version("2.5.5")},
+        "scipy": {Version("1.18.1")},
+    }
+
+
 @pytest.mark.parametrize("requirement", _declared_dependencies(), ids=str)
 def test_declared_minimum_is_the_floor_pin(requirement):
     pins = _pins(ROOT / "ci" / "floor_constraints.txt")
     name = canonicalize_name(requirement.name)
     assert name in pins, f"{name} is declared but not pinned by the floor cell"
-    assert pins[name] == _only(requirement)
+    assert pins[name] == {_only(requirement)}
 
 
 def test_every_runtime_dependency_is_declared_once():
@@ -86,7 +109,10 @@ def test_pinned_build_requirement_satisfies_the_declared_one(requirement):
     pins = _pins(ROOT / "ci" / "build_requirements.txt")
     name = canonicalize_name(requirement.name)
     assert name in pins, f"{name} is required to build but not pinned"
-    assert requirement.specifier.contains(pins[name]), (name, pins[name])
+    assert all(requirement.specifier.contains(v) for v in pins[name]), (
+        name,
+        pins[name],
+    )
 
 
 DOCS_IN = ROOT / "ci" / "docs_requirements.in"
@@ -101,7 +127,7 @@ def _docs_requirements():
 
 
 def _docs_in():
-    """Return ``{name: version}`` for the ``.in`` file's exact pins."""
+    """Return ``{name: {version, ...}}`` for the ``.in`` file's exact pins."""
     assert DOCS_IN.exists(), "ci/docs_requirements.in is missing"
     return _pins(DOCS_IN)
 
@@ -111,7 +137,10 @@ def test_docs_lock_pins_each_docs_and_runtime_requirement(requirement):
     name = canonicalize_name(requirement.name)
     direct = _docs_in()
     assert name in direct, f"{name} is declared but not in the docs lock"
-    assert requirement.specifier.contains(direct[name]), (name, direct[name])
+    assert all(requirement.specifier.contains(v) for v in direct[name]), (
+        name,
+        direct[name],
+    )
     assert DOCS_TXT.exists(), "ci/docs_requirements.txt is missing"
     assert _pins(DOCS_TXT).get(name) == direct[name]
 
@@ -133,7 +162,7 @@ def _test_requirements():
 
 
 def _test_in():
-    """Return ``{name: version}`` for the test lock's ``.in`` exact pins."""
+    """Return ``{name: {version, ...}}`` for the test lock's ``.in`` pins."""
     assert TEST_IN.exists(), "ci/test_requirements.in is missing"
     return _pins(TEST_IN)
 
@@ -143,7 +172,10 @@ def test_test_lock_pins_each_tests_and_runtime_requirement(requirement):
     name = canonicalize_name(requirement.name)
     direct = _test_in()
     assert name in direct, f"{name} is declared but not in the test lock"
-    assert requirement.specifier.contains(direct[name]), (name, direct[name])
+    assert all(requirement.specifier.contains(v) for v in direct[name]), (
+        name,
+        direct[name],
+    )
     assert TEST_TXT.exists(), "ci/test_requirements.txt is missing"
     assert _pins(TEST_TXT).get(name) == direct[name]
 

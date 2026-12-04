@@ -1,24 +1,25 @@
 name: ci
 
 # The suite and the bit-equality check against hmmlearn 0.3.3, in two cells:
-# the declared minimums ("floor") and the newest wheels ("latest"). Wheels and
-# the sdist are built and tested by wheels.yml. The weekly run shows within a
-# week a new numpy, scipy or scikit-learn release that breaks the suite, or
-# under which this package's fits differ from hmmlearn 0.3.3's (both are
-# installed at the same versions). The style job runs ruff and checks the
-# workflows with actionlint (syntax, expressions, and each run: script through
-# shellcheck) and zizmor (security findings, offline: the audits that ask
-# GitHub's API do not run). zizmor and shellcheck are pinned with hashes in
-# ci/workflow_lint_requirements.txt; actionlint is its release archive, checked
-# against the SHA-256 line in ci/actionlint.sha256. The types job runs
-# pyright's basic mode over the package and counts its errors per file and rule
-# against ci/pyright_baseline.json. The kernel-warnings job compiles the C++
-# kernel with warnings as errors with GCC, clang, Apple clang and MSVC. The
-# docs job builds the documentation with Sphinx, running the gallery's
-# examples, and fails on any warning. On a pull request, every commit must be
-# signed off and have its subject in the form CONTRIBUTING.md describes. A
-# manual run also measures, on ARM, what the compiler option -ffp-contract=off
-# changes (contraction-arm, which gates nothing).
+# the declared minimums on Python 3.11 ("floor") and the newest wheels on
+# Python 3.12 ("latest"). Wheels and the sdist are built and tested by
+# wheels.yml. The weekly run shows within a week a new numpy, scipy or
+# scikit-learn release that breaks the suite, or under which this package's
+# fits differ from hmmlearn 0.3.3's (both are installed at the same versions).
+# The style job runs ruff and checks the workflows with actionlint (syntax,
+# expressions, and each run: script through shellcheck) and zizmor (security
+# findings, offline: the audits that ask GitHub's API do not run). zizmor and
+# shellcheck are pinned with hashes in ci/workflow_lint_requirements.txt;
+# actionlint is its release archive, checked against the SHA-256 line in
+# ci/actionlint.sha256. The types job runs pyright's basic mode over the
+# package and counts its errors per file and rule against
+# ci/pyright_baseline.json. The kernel-warnings job compiles the C++ kernel
+# with warnings as errors with GCC, clang, Apple clang and MSVC. The docs job
+# builds the documentation with Sphinx, running the gallery's examples, and
+# fails on any warning. On a pull request, every commit must be signed off and
+# have its subject in the form CONTRIBUTING.md describes. A manual run also
+# measures, on ARM, what the compiler option -ffp-contract=off changes
+# (contraction-arm, which gates nothing).
 
 on:
   pull_request:
@@ -284,10 +285,13 @@ jobs:
     name: bit equality (${{ matrix.cell }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # The floor cell runs on the oldest Python the package supports.
     strategy:
       fail-fast: false
       matrix:
-        cell: [floor, latest]
+        include:
+        - {cell: floor, python: "3.11"}
+        - {cell: latest, python: "3.12"}
     env:
       HMMCRAFT_SEED: "0"
       OMP_NUM_THREADS: "1"
@@ -300,7 +304,7 @@ jobs:
         persist-credentials: false
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
-        python-version: "3.12"
+        python-version: ${{ matrix.python }}
     - name: Suite and bit equality against hmmlearn 0.3.3
       run: scripts/ci_bit_equality.sh "${{ matrix.cell }}" "$RUNNER_TEMP/check"
 
