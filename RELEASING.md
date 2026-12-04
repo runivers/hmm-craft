@@ -180,7 +180,7 @@ by one minor release is not promised to load in another.
 ## Supported versions
 
 A Python version is supported until its end of life and dropped in the next
-minor release after it; Python 3.12 reaches its end of life in October 2028.
+minor release after it; Python 3.11 reaches its end of life in October 2027.
 The minimum versions of NumPy, SciPy, scikit-learn and threadpoolctl rise only
 then, or when a fix needs an API that the minimum does not have. A new CPython
 version gets wheels once NumPy, SciPy and scikit-learn all publish wheels for

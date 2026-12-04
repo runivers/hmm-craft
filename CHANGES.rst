@@ -38,6 +38,8 @@ Unreleased
   their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
 - Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples
   up to each sample only (filtering), not the whole sequence; the default, ``False``, is unchanged.
+- Added: Python 3.11 is supported, with CPython 3.11 wheels for Linux (x86_64, aarch64), macOS
+  (arm64, x86_64) and Windows; the minimum numpy, scipy and scikit-learn versions do not change.
 - Documented: the update ``PoissonHMM``'s ``lambdas_prior`` and ``lambdas_weight`` give; ``None``,
   which raised, is no longer offered.
 

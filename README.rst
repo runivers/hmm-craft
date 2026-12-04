@@ -48,7 +48,7 @@ What differs from hmmlearn 0.3.3
 ================================
 
 * The package and distribution names above.
-* The supported versions: Python 3.12 or newer, NumPy 1.26.0, SciPy 1.11.2,
+* The supported versions: Python 3.11 or newer, NumPy 1.26.0, SciPy 1.11.2,
   scikit-learn 1.3.1 and threadpoolctl 3.5.0, or newer. hmmlearn 0.3.3
   declares older minimums (NumPy 1.10, SciPy 0.19, scikit-learn 0.16) that
   cannot be installed on any Python it supports.
@@ -156,7 +156,9 @@ listed in ``CHANGES.rst``.
 Installation
 ============
 
-Requires Python 3.12 or newer and, to build from source, a C++ compiler.
+Requires Python 3.11 or newer and, to build from source, a C++ compiler.
+Python 3.9 and 3.10, past their end of life, are not supported; hmmlearn
+0.3.3, which requires Python 3.8 or newer, installs on them.
 
 To install from a checkout of this repository::
 
