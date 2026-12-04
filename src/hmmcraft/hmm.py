@@ -465,7 +465,9 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             one value per feature for all states, a column of shape
             ``(n_components, 1)`` one value per state.  An array of shape
             ``(n_components, )`` is matched to the features, not to the
-            states.  Defaults to 0.
+            states: it is accepted only when ``n_components`` is 1 or
+            equals ``n_features`` (the test :meth:`fit` makes is described
+            below).  Defaults to 0.
 
         means_weight : float or array, optional
             Weight of ``means_prior``: the prior mean counts as this many
@@ -997,7 +999,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
             per mixture component for all states, a column of shape
             ``(n_components, 1)`` one value per state.  An array of shape
             ``(n_components, )`` is matched to the mixture components, not
-            to the states.  The default, 1, puts no prior on the weights.
+            to the states: it is accepted only when ``n_components`` is 1
+            or equals ``n_mix``, and :meth:`fit` raises ValueError
+            otherwise.  The default, 1, puts no prior on the weights.
 
         means_prior : float or array, optional
             Mean of the Normal prior distribution for :attr:`means_`.  A
@@ -1007,7 +1011,9 @@ class GMMHMM(_emissions.BaseGMMHMM):
             one value per mixture component, and one of shape
             ``(n_components, 1, 1)`` one value per state.  An array of shape
             ``(n_mix, )`` is matched to the features, not to the mixture
-            components.  Defaults to 0.
+            components: it is accepted only when ``n_mix`` is 1 or equals
+            ``n_features``, and :meth:`fit` raises ValueError otherwise.
+            Defaults to 0.
 
         means_weight : float or array, optional
             Weight of ``means_prior``: the prior mean counts as this many
