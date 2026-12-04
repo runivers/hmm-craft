@@ -705,6 +705,19 @@ def _fixed_gaussian_f_means():
     return model
 
 
+def _fixed_multinomial_row_off_1():
+    """A model whose first ``emissionprob_`` row sums to 1 + 5e-9, which
+    its check accepts and which reaches scipy as it is: its other entries
+    leave nothing for the last."""
+    model = hmm.MultinomialHMM(
+        2, n_trials=5, n_iter=1, init_params="", params="st"
+    )
+    model.startprob_ = [0.6, 0.4]
+    model.transmat_ = [[0.7, 0.3], [0.4, 0.6]]
+    model.emissionprob_ = [[0.5, 0.5, 5e-9], [0.2, 0.3, 0.5]]
+    return model
+
+
 def _row_cases():
     """(id, class, hook, factory, X, scipy.special state or None, one call
     per block)."""
@@ -870,6 +883,15 @@ def _row_cases():
             False,
         ),
         (
+            "MultinomialHMM-row-off-1",
+            hmm.MultinomialHMM,
+            log,
+            _fixed_multinomial_row_off_1,
+            multinomial,
+            None,
+            False,
+        ),
+        (
             "MultinomialHMM-special-warn",
             hmm.MultinomialHMM,
             log,
@@ -909,7 +931,8 @@ def test_inputs_not_proven_row_by_row_fill_the_block_per_sequence(
     """The emission hook is called once per block for the inputs whose rows
     do not depend on each other in one call (plain float64 arrays in C
     order, int64 counts, symbols), and once per sequence for every other
-    input; both paths give the same fit."""
+    input, and for a ``MultinomialHMM`` row that reaches scipy off 1; both
+    paths give the same fit."""
     _, cls, name, factory, X, special_state, by_block = case
     calls = _counted_hook(monkeypatch, cls, name)
     with special.errstate(all=special_state or "ignore"):

@@ -19,6 +19,8 @@ Unreleased
   values of the running E-step, nor does one loaded from such a pickle; its fits and scores change.
 - Fixed: each Windows wheel carries a C++ runtime (``msvcp140.dll``) at least as new as the build
   tools of its modules, as Microsoft requires; the 0.5.0 wheels carry an older one.
+- Fixed: with scipy 1.17, a ``MultinomialHMM`` row off 1 that reaches scipy as given brings scipy's
+  ``FutureWarning`` as many times as with hmmlearn 0.3.3; scores do not change.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an

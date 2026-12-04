@@ -1,6 +1,7 @@
 import copy
 import logging
 import pickle
+import warnings
 
 import numpy as np
 import pytest
@@ -634,11 +635,16 @@ def test_a_row_off_1_scores_as_with_its_last_entry_set_by_hand(
     row = np.array([1 / 3 + 1e-9, 1 / 3, 1 / 3])
     row_by_hand = row.copy()
     row_by_hand[-1] = 1.0 - row[:-1].sum()
-    given = np.asarray(scipy.stats.multinomial.logpmf(X, 3, row))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        given = np.asarray(scipy.stats.multinomial.logpmf(X, 3, row))
     by_hand = np.asarray(scipy.stats.multinomial.logpmf(X, 3, row_by_hand))
-    # Newer scipy refuses the row; older scipy computes the row by hand.
+    # Newer scipy refuses the row; older scipy computes the row by hand, and
+    # scipy 1.17 does so and warns that newer scipy refuses it.
     assert np.isfinite(by_hand).all()
     assert np.isnan(given).all() or given.tobytes() == by_hand.tobytes()
+    assert all(w.category is FutureWarning for w in caught)
+    assert not (caught and np.isnan(given).any())
 
     model, emissionprob = _off_1_by_1e_9(implementation, set_by_hand=False)
     twin, _ = _off_1_by_1e_9(implementation, set_by_hand=True)

@@ -118,14 +118,27 @@ def _multinomial_together(X, emissionprob, n_components):
         and emissionprob.shape == (n_components, X.shape[1])
         and emissionprob.size <= _MULTINOMIAL_ENTRIES
         and _special_reports_nothing()
+        # scipy may warn once per call of a row off 1: one call per state
+        # warns as often as 0.3.3.
+        and not _multinomial_off_1(_multinomial_p(emissionprob)).any()
     )
 
 
 # scipy.stats.multinomial's test of a float64 p (newer scipy): outside its
 # domain when the sum is further from 1 than this. Older scipy instead set
-# the last entry to 1 minus the others, unless that was within 1e-15 of 0.
+# the last entry to 1 minus the others, unless that was within 1e-15 of 0;
+# scipy 1.17 sets it whatever is left for it, and warns (FutureWarning)
+# once per call that newer scipy gives NaN.
 _MULTINOMIAL_SUM_TOLERANCE = 10 * np.finfo(np.float64).eps
 _MULTINOMIAL_LAST_KEPT = 1e-15
+
+
+def _multinomial_off_1(p):
+    """The rows of the float64 probabilities ``p`` whose sum
+    scipy.stats.multinomial takes as off 1: its own test."""
+    # The comparison alone leaves this block: no report.
+    with np.errstate(all="ignore"):
+        return np.abs(1 - p.sum(axis=-1)) > _MULTINOMIAL_SUM_TOLERANCE
 
 
 def _multinomial_p(p):
