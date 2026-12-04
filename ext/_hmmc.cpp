@@ -544,10 +544,14 @@ void for_each_sequence(ssize_t n, ssize_t n_threads, Work const& work)
       for (auto s = next.fetch_add(1); s < n; s = next.fetch_add(1)) {
         work(s, k);
       }
+    // Unreachable through the module: the work that estep_log and
+    // estep_scaling pass throws nothing.  Kept for any work that does.
+    // GCOVR_EXCL_START
     } catch (...) {
       errors[k] = std::current_exception();
       next.store(n);  // The other threads stop after their sequence.
     }
+    // GCOVR_EXCL_STOP
     if (k) {
       raised[k] = std::fetestexcept(FE_ALL_EXCEPT);
     }
@@ -573,7 +577,8 @@ void for_each_sequence(ssize_t n, ssize_t n_threads, Work const& work)
   }
   for (auto const& error : errors) {
     if (error) {
-      std::rethrow_exception(error);
+      // Unreachable through the module, as the catch in run above.
+      std::rethrow_exception(error);  // GCOVR_EXCL_LINE
     }
   }
 }

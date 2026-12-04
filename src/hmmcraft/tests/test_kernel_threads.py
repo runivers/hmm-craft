@@ -348,21 +348,24 @@ def test_threads_compute_in_the_rounding_mode_of_the_calling_thread(
 @pytest.mark.skipif(
     not LINUX, reason="lowers the process limit through resource"
 )
-def test_a_thread_the_system_refuses_leaves_the_result_unchanged():
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+def test_a_thread_the_system_refuses_leaves_the_result_unchanged(
+    implementation,
+):
     """With the process limit at one, no thread starts (for an unprivileged
     user) and the call on 4 threads returns the bytes of one thread."""
     start, trans, lattice = _block_inputs(
-        "scaling", 3, SHORT_AND_LONG, "zeros"
+        implementation, 3, SHORT_AND_LONG, "zeros"
     )
     lengths = np.array(SHORT_AND_LONG, dtype=np.intp)
     expected = _threaded_block(
-        "scaling", start, trans, lattice, lengths, True, 1
+        implementation, start, trans, lattice, lengths, True, 1
     )
     soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
     resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
     try:
         got = _threaded_block(
-            "scaling", start, trans, lattice, lengths, True, 4
+            implementation, start, trans, lattice, lengths, True, 4
         )
         refused = False
         try:

@@ -47,12 +47,18 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    set, which reruns the same tests with that seed; CI sets `HMMCRAFT_SEED=0`.
 
    CI also measures how much of the Python code and of the C++ kernel the
-   tests run, and fails below the floors in `pyproject.toml`. To see the
-   Python figure:
+   tests run, and fails when one of four limits is not met: the Python lines
+   and the Python branches (`LINE_LIMIT` and `BRANCH_LIMIT` in
+   `scripts/check_python_coverage.py`), the kernel's lines and the kernel's
+   branches (`[tool.gcovr]` in `pyproject.toml`). A limit is raised by hand
+   and lowered only in a commit that says why. To see the Python figures and
+   check them against their limits:
 
        pip install coverage
        python -m coverage run -m pytest --pyargs hmmcraft.tests doc
        python -m coverage report
+       python -m coverage json --fail-under=0 -o python.json
+       python scripts/check_python_coverage.py python.json
 
    On a pull request CI also measures the lines the pull request adds or
    changes, and their branches, in the Python package and in the C++ kernel
@@ -68,7 +74,8 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    counters):
 
        python -m coverage json --fail-under=0 -o python.json
-       python -m gcovr --root . --fail-under-line 0 --json kernel.json
+       python -m gcovr --root . --fail-under-line 0 \
+           --fail-under-branch 0 --json kernel.json
        pkg=$(python -c "import hmmcraft, os; \
            print(os.path.dirname(hmmcraft.__file__))")
        python scripts/check_diff_coverage.py \
