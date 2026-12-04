@@ -6,7 +6,10 @@ name: wheels
 # Every wheel is tested after it is built, from the installed wheel, so a cell
 # that cannot run the tests ships no wheel. Build requirements are pinned with
 # hashes in ci/build_requirements.txt and installed before each build; nothing
-# fetches them at whatever version is current.
+# fetches them at whatever version is current. The test environments, of each
+# wheel cell and of the sdist job, are installed the same way from
+# ci/test_requirements.txt before the package, so installing it finds every
+# dependency present.
 # The sdist job checks that the sdist holds every file git tracks and, beyond
 # them, only the files the build writes (scripts/check_sdist.py), then
 # installs it and runs the suite.
@@ -79,7 +82,9 @@ jobs:
         CIBW_BEFORE_BUILD: >-
           python -m pip install --only-binary :all: --require-hashes
           -r {project}/ci/build_requirements.txt
-        CIBW_TEST_REQUIRES: pytest
+        CIBW_BEFORE_TEST: >-
+          python -m pip install --only-binary :all: --require-hashes
+          -r {project}/ci/test_requirements.txt
         CIBW_TEST_ENVIRONMENT: HMMCRAFT_SEED=0
         # The project's pytest configuration turns a DeprecationWarning from
         # the package into an error. The installed wheel is tested, not the
@@ -122,8 +127,8 @@ jobs:
         env_python="$RUNNER_TEMP/sdist-env/bin/python"
         "$env_python" -m pip install --only-binary :all: --require-hashes \
           -r ci/build_requirements.txt
-        "$env_python" -m pip install --only-binary :all: \
-          numpy scipy scikit-learn pytest
+        "$env_python" -m pip install --only-binary :all: --require-hashes \
+          -r ci/test_requirements.txt
         "$env_python" -m pip install --no-build-isolation --no-deps \
           dist/*.tar.gz
         cd "$RUNNER_TEMP"

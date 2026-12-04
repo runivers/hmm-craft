@@ -6,9 +6,9 @@ usage: python3 -I scripts/check_pins.py [--root DIR]
 Reads ``ci/build_requirements.txt``, ``ci/tool_requirements.txt``,
 ``ci/coverage_requirements.txt``, ``ci/lint_requirements.txt``,
 ``ci/type_requirements.txt``, ``ci/docs_requirements.txt``,
-``ci/workflow_lint_requirements.txt`` and ``ci/twine_requirements.txt``
-under DIR (default: the repository) and compares each pin with the newest
-final, unyanked release that PyPI lists.
+``ci/workflow_lint_requirements.txt``, ``ci/twine_requirements.txt`` and
+``ci/test_requirements.txt`` under DIR (default: the repository) and compares
+each pin with the newest final, unyanked release that PyPI lists.
 It also reads ``ci/actionlint.sha256``, the SHA-256 line of the actionlint
 archive CI downloads, and compares the version in the archive's name with the
 latest release on GitHub, asked without a token.
@@ -44,6 +44,7 @@ FILES = (
     "ci/docs_requirements.txt",
     "ci/workflow_lint_requirements.txt",
     "ci/twine_requirements.txt",
+    "ci/test_requirements.txt",
 )
 PYPI = "https://pypi.org/pypi/{}/json"
 TIMEOUT = 30

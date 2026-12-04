@@ -1,0 +1,8 @@
+# The test environments of wheels.yml: each wheel cell installs these before
+# the wheel, and the sdist job before the sdist. Mirrors the tests extra and
+# the dependencies of pyproject.toml (scripts/test_floor_constraints.py).
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+threadpoolctl==3.8.0
+pytest==9.2.0

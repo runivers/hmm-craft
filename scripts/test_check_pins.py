@@ -41,6 +41,7 @@ WORKFLOW_COMMAND = BUILD_COMMAND.replace(
 TWINE_COMMAND = BUILD_COMMAND.replace(
     "build_requirements", "twine_requirements"
 )
+TEST_COMMAND = BUILD_COMMAND.replace("build_requirements", "test_requirements")
 HASH = "    --hash=sha256:" + "0" * 64
 BUILD_TXT = ("alpha-pkg==1.0", "packaging==26.3")
 BUILD_IN = ("alpha-pkg==1.0",)
@@ -56,6 +57,8 @@ DOCS_TXT = ("docs-pkg==5.0",)
 DOCS_IN = ("docs-pkg==5.0",)
 WORKFLOW_TXT = WORKFLOW_IN = ("wf-pkg==6.0",)
 TWINE_TXT = TWINE_IN = ("twine-pkg==7.0",)
+TEST_TXT = ("test-pkg==8.0", "packaging==26.3")
+TEST_IN = ("test-pkg==8.0",)
 ACTIONLINT_LINE = "0" * 64 + "  actionlint_1.0.0_linux_amd64.tar.gz\n"
 CURRENT = {
     "alpha-pkg": ["1.0"],
@@ -64,6 +67,7 @@ CURRENT = {
     "docs-pkg": ["5.0"],
     "lint-pkg": ["3.0"],
     "packaging": ["26.3"],
+    "test-pkg": ["8.0"],
     "twine-pkg": ["7.0"],
     "type-pkg": ["4.0"],
     "wf-pkg": ["6.0"],
@@ -106,6 +110,8 @@ def _tree(
     workflow_in=WORKFLOW_IN,
     twine=TWINE_TXT,
     twine_in=TWINE_IN,
+    test=TEST_TXT,
+    test_in=TEST_IN,
     actionlint=ACTIONLINT_LINE,
     header=True,
 ):
@@ -138,6 +144,11 @@ def _tree(
     )
     if twine_in is not None:
         (ci / "twine_requirements.in").write_text("\n".join(twine_in) + "\n")
+    (ci / "test_requirements.txt").write_text(
+        _txt("test_requirements", test, header)
+    )
+    if test_in is not None:
+        (ci / "test_requirements.in").write_text("\n".join(test_in) + "\n")
     if workflow_in is not None:
         (ci / "workflow_lint_requirements.in").write_text(
             "\n".join(workflow_in) + "\n"
@@ -225,9 +236,9 @@ def test_current_pins_pass(tmp_path, capsys):
     """Pins equal to the newest final release pass, one line each."""
     status, out, _ = _run(tmp_path, capsys)
     assert status == 0, out
-    assert len(_lines(out, "ok")) == 12
+    assert len(_lines(out, "ok")) == 14
     assert not _lines(out, "stale")
-    assert "12 pin(s) checked: 0 stale, 0 held, 0 lookup failure(s)." in out
+    assert "14 pin(s) checked: 0 stale, 0 held, 0 lookup failure(s)." in out
 
 
 def test_stale_pin_names_file_package_pin_and_newest(tmp_path, capsys):
@@ -325,6 +336,17 @@ def test_stale_pin_in_the_twine_lock_names_its_remedy(tmp_path, capsys):
     assert TWINE_COMMAND in out
 
 
+def test_stale_pin_in_the_test_lock_names_its_remedy(tmp_path, capsys):
+    """A stale pin of the test lock is named with its remedy."""
+    status, out, _ = _run(tmp_path, capsys, world={"test-pkg": ["8.0", "8.1"]})
+    assert status == 1
+    (line,) = _lines(out, "stale")
+    for text in ("ci/test_requirements.txt", "test-pkg==8.0", "8.1"):
+        assert text in line
+    assert "set test-pkg==8.1 in ci/test_requirements.in" in out
+    assert TEST_COMMAND in out
+
+
 def test_stale_pin_in_the_workflow_lint_lock_names_its_remedy(
     tmp_path, capsys
 ):
@@ -347,6 +369,7 @@ def test_stale_transitive_pin_remedy_adds_upgrade_package(tmp_path, capsys):
     assert TOOL_COMMAND + " --upgrade-package packaging" in out
     assert BUILD_COMMAND + " --upgrade-package packaging" in out
     assert COVERAGE_COMMAND + " --upgrade-package packaging" in out
+    assert TEST_COMMAND + " --upgrade-package packaging" in out
     assert "set packaging" not in out
 
 
@@ -610,6 +633,7 @@ def test_files_exclude_the_floor_file():
         "ci/docs_requirements.txt",
         "ci/workflow_lint_requirements.txt",
         "ci/twine_requirements.txt",
+        "ci/test_requirements.txt",
     )
 
 
@@ -622,7 +646,7 @@ def test_lookup_failure_has_its_own_message_and_status(tmp_path, capsys):
     assert "PyPI lookup failed: boom" in line
     assert "alpha-pkg==1.0" in line
     assert not _lines(out, "stale")
-    assert len(_lines(out, "ok")) == 11
+    assert len(_lines(out, "ok")) == 13
     assert "1 lookup failure(s)" in out
 
 
@@ -644,7 +668,7 @@ def test_no_final_release_is_a_lookup_error(tmp_path, capsys):
 
 
 def test_package_in_several_files_is_asked_once(tmp_path, capsys):
-    """One lookup per package, though three files pin it."""
+    """One lookup per package, though four files pin it."""
     _, _, fake = _run(tmp_path, capsys)
     assert fake.asked.count("packaging") == 1
     assert sorted(fake.asked) == [
@@ -654,6 +678,7 @@ def test_package_in_several_files_is_asked_once(tmp_path, capsys):
         "docs-pkg",
         "lint-pkg",
         "packaging",
+        "test-pkg",
         "twine-pkg",
         "type-pkg",
         "wf-pkg",
@@ -712,7 +737,7 @@ def test_release_lookup_failure_has_its_own_message_and_status(
     (line,) = _lines(out, "error")
     assert "GitHub lookup failed: boom" in line
     assert "actionlint==1.0.0" in line
-    assert len(_lines(out, "ok")) == 11
+    assert len(_lines(out, "ok")) == 13
     assert "1 lookup failure(s)" in out
 
 

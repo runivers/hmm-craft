@@ -15,7 +15,7 @@ repository, through [trusted publishing](https://docs.pypi.org/trusted-publisher
 | `changelog.yml` | pull request: opened, pushed to, reopened, a label added or removed | `changelog` fails when the pull request changes a file under `src/hmmcraft/` outside its tests, or under `ext/`, and does not change `CHANGES.rst`; the files are those it changes since it left its base branch, a renamed file under both names. The `no-changelog` label, which the maintainer applies, lets it pass (`scripts/check_changelog.py`, the base branch's copy; its unit tests run in `ci.yml`). A workflow of its own, so that a label change starts nothing else. |
 | `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, checks that it holds every file git tracks and, beyond them, only the files the build writes (`scripts/check_sdist.py`; its unit tests run in `ci.yml`), installs it and runs the suite. `twine` then checks the metadata of the sdist and each wheel with `twine check --strict`; it uploads nothing. A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 20. |
 | `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything, then publishes after the maintainer approves the `pypi` environment. |
-| `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt`, `ci/workflow_lint_requirements.txt` and `ci/twine_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
+| `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt`, `ci/workflow_lint_requirements.txt`, `ci/twine_requirements.txt` and `ci/test_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
 
 The wheels are CPython 3.12 to 3.15 (GIL builds) for Linux x86_64 and aarch64
 (`manylinux_2_28`, built on native runners), macOS arm64 and x86_64, and Windows
@@ -65,9 +65,13 @@ on a machine with Python 3.12 and a network connection.
   lint lock because shellcheck's wheels do not cover Linux aarch64.
   `ci/twine_requirements.txt` pins twine for `wheels.yml`'s `twine` job; it is
   kept out of `ci/tool_requirements.txt`, so no job that builds a release file
-  installs it. All eight are regenerated from their `.in` files with the
-  command in their first lines. The command's `--no-header` drops those
-  lines, so they are put back by hand.
+  installs it. `ci/test_requirements.txt` pins the package's dependencies and
+  pytest for `wheels.yml`'s test environments: each wheel cell installs it
+  before the wheel and the `sdist` job before the sdist, so both test against
+  the locked versions; the `latest` cell of `ci.yml` still tests the newest
+  NumPy, SciPy and scikit-learn. All nine are regenerated from their `.in`
+  files with the command in their first lines. The command's `--no-header`
+  drops those lines, so they are put back by hand.
   It keeps the versions already in the file, so a pin that is not in the `.in`
   file moves only when `--upgrade-package <name>` is added. `pins.yml` fails
   each week while a pin of any of them is older than the newest release on
