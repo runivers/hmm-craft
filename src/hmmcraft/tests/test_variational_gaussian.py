@@ -2,6 +2,7 @@ import itertools
 import math
 import numbers
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -1564,7 +1565,7 @@ def _replaced_full_fit_model():
     return model
 
 
-NUMPY_DEFAULT_STATE = {
+NUMPY_DEFAULT_STATE: dict[str, Any] = {
     "divide": "warn",
     "over": "warn",
     "under": "ignore",
@@ -1585,7 +1586,7 @@ def test_replaced_full_fit_reports_as_written():
     """
     X = np.random.RandomState(0).normal(size=(30, 2))
     X[:, 0] = 1.0
-    states = [
+    states: list[dict[str, Any]] = [
         NUMPY_DEFAULT_STATE,
         {**NUMPY_DEFAULT_STATE, "under": "warn"},
         {"all": "raise"},
@@ -1598,7 +1599,7 @@ def test_replaced_full_fit_reports_as_written():
             with np.errstate(**state):
                 model.fit(X)
         assert [(w.category, str(w.message)) for w in caught] == []
-        assert model.scale_posterior_[0, 0, 0] == 1e-320
+        assert np.asarray(model.scale_posterior_)[0, 0, 0] == 1e-320
         fitted.append(_fitted_bytes(model))
     assert fitted[1] == fitted[0]
     assert fitted[2] == fitted[0]
