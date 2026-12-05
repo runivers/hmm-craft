@@ -1,11 +1,20 @@
-# What differs from hmmlearn 0.3.3, and how equality is checked
+# Differences from the previous release and from hmmlearn 0.3.3, and the check
 
-hmm-craft aims to fit every model exactly as hmmlearn 0.3.3 does. "Exactly"
-means every fitted array, the score and the decode equal as bytes, not close.
-This file lists the places where the two packages differ, then describes the
-check that finds them.
+Each release of hmm-craft aims to fit every model exactly as the release
+before it does; up to 0.6.0 the aim was to fit every model exactly as
+hmmlearn 0.3.3 does. "Exactly" means every fitted array, the score and the
+decode equal as bytes, not close. This file lists the differences from the
+previous release, then those from hmmlearn 0.3.3, and describes the check
+that finds them.
 
-## Differences
+## Differences from the previous release
+
+None since 0.6.0. A change that moves a result of the check against the
+previous release is listed here and in `CHANGES.rst`.
+
+## Differences from hmmlearn 0.3.3
+
+The differences up to 0.6.0, the last release held to hmmlearn 0.3.3.
 
 | Item | What changes | Option |
 |---|---|---|
@@ -47,23 +56,30 @@ same variances as before.
 
 ## How equality is checked
 
-`scripts/bit_equality.py` fits a fixed list of models with hmmlearn 0.3.3 and
+`scripts/bit_equality.py` fits a fixed list of models with a reference and
 with this package, each in its own environment, and compares the two sets of
-results byte for byte. `scripts/test_bit_equality.py` tests the comparison
-itself: it must fail on a one-ulp change, a flipped state, a changed shape or
-a missing key, and each exception below must excuse its own difference and
-nothing else.
+results byte for byte. The check that blocks a change takes the previous
+release of this package as its reference and allows no exception. Beside it,
+until 1.0, the same cases are compared with hmmlearn 0.3.3, with the
+exceptions E1 to E14 below, as a report that does not block.
+`scripts/test_bit_equality.py` tests the comparison itself: it must fail on a
+one-ulp change, a flipped state, a changed shape or a missing key, and each
+exception below must excuse its own difference and nothing else.
 
-* **Reference.** hmmlearn 0.3.3 built from its tag with the same compiler and
-  build settings as this package, so a difference comes from the change and not
-  from the build.
-* **Environments.** Two environments with identical Python, numpy, scipy,
-  scikit-learn and threadpoolctl versions; `compare` refuses to compare
-  otherwise. The floor cell of `scripts/ci_bit_equality.sh` sets numpy's
-  `NPY_DISABLE_CPU_FEATURES` to turn its AVX-512 loops off, and stops if numpy
-  still reports one on: with them, numpy before 2.0.2 leaves hmmlearn 0.3.3's
-  `full` and `tied` log-densities to memory placement (the log-determinant
-  above), and the two packages would not take the same loop.
+* **Reference.** The release that `ref_tag` in `scripts/ci_bit_equality.sh`
+  names, taken from this repository at the commit `ref_commit` names; for the
+  report, hmmlearn 0.3.3 built from its upstream tag. Each is built with the
+  same compiler and build settings as this package, so a difference comes
+  from the change and not from the build.
+* **Environments.** Each reference in its own environment, with the same
+  Python, numpy, scipy, scikit-learn and threadpoolctl versions as this
+  package's environment;
+  `compare` refuses to compare otherwise. The floor cell of
+  `scripts/ci_bit_equality.sh` sets numpy's `NPY_DISABLE_CPU_FEATURES` to turn
+  its AVX-512 loops off, in each of its environments and in the report's, and
+  stops if numpy still reports one on: with them, numpy before 2.0.2 leaves
+  hmmlearn 0.3.3's `full` and `tied` log-densities to memory placement (the
+  log-determinant above), and the two packages would not take the same loop.
 * **One thread.** `dump` refuses to run unless `OMP_NUM_THREADS`,
   `OPENBLAS_NUM_THREADS` and `MKL_NUM_THREADS` are `1`, and fits every case
   inside `threadpool_limits(limits=1)`. Where a start is seeded, hmmlearn
@@ -164,12 +180,19 @@ nothing else.
   statistic of the last M-step is compared with `state_occupancy_`. Each fit
   is repeated with a subclass that records the statistics; the package
   computes that fit sequence by sequence and the first one by blocks of
-  sequences, and every array of the two must be equal. Models pickled by 0.3.3
-  are loaded by this package and probed again. `normalize` and `fill_covars`
-  are called on fixed arrays.
+  sequences, and every array of the two must be equal. In the comparison with
+  hmmlearn 0.3.3, the models 0.3.3 pickled from its fits are loaded by this
+  package and probed again; the check against the previous release loads no
+  pickled model, as a model saved by one minor release is not promised to
+  load in another (`RELEASING.md`). `normalize` and `fill_covars` are called
+  on fixed arrays.
 * **Exceptions.** A difference is accepted only if its exception is passed to
   `--allow` and it has exactly the shape the exception describes. Anything
-  else is a difference.
+  else is a difference. The exceptions E1 to E14 below are differences from
+  hmmlearn 0.3.3, and only the report passes them: `compare` refuses
+  `--allow` against a release of this package.
+
+### Exceptions of the comparison with hmmlearn 0.3.3
 
 | Id | Item | What is excused |
 |---|---|---|
@@ -190,10 +213,21 @@ nothing else.
 
 ### Running it
 
-In two environments with the same versions, one with hmmlearn 0.3.3 built from
-its tag and one with this package installed:
+`scripts/ci_bit_equality.sh` builds the previous release from its commit and
+this package in two environments with the same versions, runs the suite and
+compares the two; `scripts/ci_hmmlearn_report.sh` then builds hmmlearn 0.3.3
+from its tag in a third environment and compares it with this package
+(`RELEASING.md` gives both commands). By hand, in two environments with the
+same versions, one with the reference installed and one with this package,
+the first `dump` in the reference's environment:
 
     export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+    python -I scripts/bit_equality.py dump --package hmmcraft --out REF
+    python -I scripts/bit_equality.py dump --package hmmcraft --out FORK
+    python -I scripts/bit_equality.py compare REF FORK
+
+and against hmmlearn 0.3.3:
+
     python -I scripts/bit_equality.py dump --package hmmlearn --out REF
     python -I scripts/bit_equality.py dump --package hmmcraft --out FORK \
         --load-pickles REF
@@ -204,7 +238,12 @@ The exit status is 0 for equal, 1 for a difference (each one is printed) and 2
 when the dumps cannot be compared. The tests of the check run with
 `python -m pytest scripts/test_bit_equality.py`.
 
-### Result
+### Results of the comparison with hmmlearn 0.3.3, up to 0.6.0
+
+These are the results recorded while hmmlearn 0.3.3 was the check's
+reference, up to 0.6.0, each on the data, versions and thread count it
+names. The report that compares with it now gives its verdict in the summary
+of each CI run.
 
 Synthetic data as above (`RandomState(10)`, model seed 0, sample seed 1),
 Python 3.12.3, Linux x86_64, one thread, 374 fits and the utility arrays, the
@@ -222,12 +261,14 @@ added to that tree's package, the check gives the same result in both
 environments, on the same data, versions and thread count, on a Linux x86_64
 CPU without AVX-512.
 
-The package with that change, run by `scripts/ci_bit_equality.sh` on
-GitHub-hosted Linux x86_64 runners whose CPU reports AVX-512 (`avx512f`), AMD
-and Intel, gives the same result on the same data and thread count, with
-Python 3.12.16, threadpoolctl 3.8.0 and the versions in the table: in the
-minimum-versions cell with numpy's AVX-512 targets turned off, as the script
-does, and in the newest-versions cell with them on.
+The package with that change, run by `scripts/ci_bit_equality.sh` as it was
+then (the comparison with hmmlearn 0.3.3 is now
+`scripts/ci_hmmlearn_report.sh`) on GitHub-hosted Linux x86_64 runners whose
+CPU reports AVX-512 (`avx512f`), AMD and Intel, gives the same result on the
+same data and thread count, with Python 3.12.16, threadpoolctl 3.8.0 and the
+versions in the table: in the minimum-versions cell with numpy's AVX-512
+targets turned off, as the script does, and in the newest-versions cell with
+them on.
 
 At the tree that adds the underflow cases and E7, which includes every change
 to the package since the tree above, the check gives equal apart from E1 to E7
@@ -567,14 +608,15 @@ At the tree that supports Python 3.11, the check gives equal apart from E1 to
 E14 on the data above, with Python 3.11.18, Linux x86_64, one thread, 574
 fits, the 33 underflow cases and the utility arrays, in the minimum-versions
 environment only: numpy 1.26.0, scipy 1.11.2, scikit-learn 1.3.1,
-threadpoolctl 3.5.0. It ran with `scripts/ci_bit_equality.sh` on a
-GitHub-hosted runner whose CPU reports AVX-512 (`avx512f`), AMD, with numpy's
-AVX-512 targets turned off, as the script does. Its dumps with `--n-threads 2`
-and `--n-threads 4` hold the bytes of its one-thread dump.
+threadpoolctl 3.5.0. It ran with `scripts/ci_bit_equality.sh` as it was then,
+on a GitHub-hosted runner whose CPU reports AVX-512 (`avx512f`), AMD, with
+numpy's AVX-512 targets turned off, as the script does. Its dumps with
+`--n-threads 2` and `--n-threads 4` hold the bytes of its one-thread dump.
 
-This is the whole claim of the check: no result is stated for other data,
-other versions, other thread counts than those named above, or another
-platform. The k-means row above states what its own test compares.
+This is the whole claim of the comparison with hmmlearn 0.3.3: no result is
+stated for other data, other versions, other thread counts than those named
+above, or another platform. The k-means row above states what its own test
+compares.
 
 With `covars_floor` left at `None`, the fits where a floor would bind
 (`collapse` and `flat` families) are equal to 0.3.3's. With hmmlearn pull

@@ -3,7 +3,7 @@
 ## Does it change the result of a fit?
 
 - [ ] No.
-- [ ] Yes. It is behind an option whose default is hmmlearn 0.3.3's behaviour.
+- [ ] Yes. It is named in `CHANGES.rst` and `DIFFERENCES.md`.
 
 ## Use of AI tools
 

@@ -483,22 +483,29 @@ array; adding it to the statistics stays in Python.
 
 ## What the package promises
 
-**Fits are checked to equal hmmlearn 0.3.3's, bit for bit, apart from the
-differences listed in `DIFFERENCES.md`.** `scripts/bit_equality.py` fits every
-model class, covariance type and implementation with both packages, in two
-environments with the same versions, on synthetic data generated inside the
-script from a fixed seed, with one thread, and compares every fitted array,
-the log-likelihood, both decodes and a drawn sample as bytes, not within a
-tolerance. `DIFFERENCES.md` names the data, the versions, the platform and the
-result; the claim covers that check and nothing beyond it. Both CI cells
-(`ci.yml`) run it on every pull request and every week, each with the
-reference installed at the same versions as the package.
+**Each release's fits are checked to equal the previous release's, bit for
+bit; a difference is named in `CHANGES.rst` and `DIFFERENCES.md`.**
+`scripts/bit_equality.py` fits every model class, covariance type and
+implementation with this package and with a reference, in two environments
+with the same versions, on synthetic data generated inside the script from a
+fixed seed, with one thread, and compares every fitted array, the
+log-likelihood, both decodes and a drawn sample as bytes, not within a
+tolerance. The reference is the previous release, built from its commit
+(`ref_tag` in `scripts/ci_bit_equality.sh`); a change that moves a fit fails
+the check. Up to 0.6.0 the reference was hmmlearn 0.3.3; until 1.0 that
+comparison still runs, with the exceptions `DIFFERENCES.md` names, as a
+report that does not fail the cell.
+`DIFFERENCES.md` names the data and, for the comparison with hmmlearn 0.3.3,
+the versions, the platform and the results up to 0.6.0; the claim covers
+those checks and nothing beyond them. Both CI cells (`ci.yml`) run both
+comparisons on every pull request and every week, each with the reference
+installed at the same versions as the package.
 
 ### Step 1 and step 2
 
 The fork changes fits in two steps.
 
-**Step 1** is the fork as first published: hmmlearn 0.3.3 under a new name,
+**Step 1** is the fork up to 0.6.0: hmmlearn 0.3.3 under a new name,
 with newer minimum versions, wheels, CI, and the changes listed in
 `DIFFERENCES.md`. Four of them change a fit with every option at its
 default. One replaces a result that hmmlearn 0.3.3 computed wrongly or failed
@@ -536,11 +543,12 @@ that state's negative numerators to 0 and divides by the sum of the others; the
 check has no such fit, and no exception for it. A fit that ends with a
 parameter its last M-step left NaN or infinite raises `ValueError` naming it,
 where hmmlearn 0.3.3 returned the model: no fitted value changes, and the check
-has no such fit. In the check above, every other fit equals 0.3.3's.
+has no such fit. In the comparison with hmmlearn 0.3.3, every other fit
+equals 0.3.3's.
 
-**Step 2** holds the later changes that move a fit hmmlearn 0.3.3 computes
-correctly and repeatably. Each one comes behind an option whose default keeps
-0.3.3's result, is listed in `DIFFERENCES.md` with an exception of its own in
-the check, is named in `CHANGES.rst`, and ships in a minor release
-(`RELEASING.md`). Equality is always checked against hmmlearn 0.3.3, with every
-option at its default.
+**Step 2** begins after 0.6.0. A change may move a fit, with an option or
+without one; each is named in `CHANGES.rst` and `DIFFERENCES.md` and ships in
+a minor release, or in a patch release when it only makes a fit that depended
+on memory placement come out the same on every run (`RELEASING.md`).
+Equality is checked against the previous release, and against hmmlearn 0.3.3
+as a report until 1.0.

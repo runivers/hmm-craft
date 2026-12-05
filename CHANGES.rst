@@ -4,6 +4,12 @@ hmm-craft Changelog
 The changes of hmm-craft, a fork of hmmlearn, come first. The entries from
 "Version 0.3.3" down are hmmlearn's own history, kept as written.
 
+Unreleased
+~~~~~~~~~~
+
+- Changed: fits are checked to equal the previous release's, not hmmlearn 0.3.3's, which stays a
+  report until 1.0; a fit may change without an option, named here and in DIFFERENCES.md.
+
 Version 0.6.0
 ~~~~~~~~~~~~~
 

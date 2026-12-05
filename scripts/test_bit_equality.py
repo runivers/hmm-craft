@@ -52,6 +52,15 @@ ALL_BUT_E13 = tuple(e for e in be.EXCEPTIONS if e != "E13")
 ALL_BUT_E14 = tuple(e for e in be.EXCEPTIONS if e != "E14")
 
 
+def _release_environment(version):
+    """``ENVIRONMENT`` as a dump of this package at ``version`` records it."""
+    return dict(
+        copy.deepcopy(ENVIRONMENT),
+        package="hmmcraft",
+        package_version=version,
+    )
+
+
 def _posteriors():
     rs = np.random.RandomState(0)
     return rs.dirichlet(np.ones(NC), size=sum(LENGTHS))
@@ -595,6 +604,65 @@ def test_different_case_lists_refuse(tmp_path):
     assert run(tmp_path, [ref, other], [fork]).code == 2
 
 
+def test_identical_dumps_of_two_releases_are_bit_equal(tmp_path):
+    """Two dumps of this package, a release and a later build, compare as
+    any two dumps do: equal bytes give exit 0 with no exception fired, and
+    the result names both packages and versions."""
+    ref, fork = pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment("0.6.0.post3+g0123abc"),
+    )
+    assert result.code == 0
+    assert not result.fired
+    text = be.format_result(result)
+    assert text.startswith("reference: hmmcraft 0.6.0, ")
+    assert "\nfork: hmmcraft 0.6.0.post3+g0123abc, " in text
+    assert text.endswith("result: bit-equal (exit 0)")
+
+
+def test_one_ulp_fails_against_a_release_of_this_package(tmp_path):
+    """Against a release of this package, with no exception, one ulp in one
+    array is a difference."""
+    ref, fork = pair()
+    value = fork["arrays"]["means_"]
+    value[1, 0] = np.nextafter(value[1, 0], np.inf)
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment("0.6.0.post3+g0123abc"),
+    )
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+
+
+@pytest.mark.parametrize(
+    "allow", [("E6",), tuple(be.EXCEPTIONS)], ids=["one", "every"]
+)
+def test_a_release_reference_refuses_every_exception(tmp_path, allow):
+    """The exceptions are differences from hmmlearn 0.3.3: against a
+    reference made by this package, ``--allow`` is refused (exit 2, no case
+    compared); the same dumps with no exception compare."""
+    ref, fork = pair()
+    ref_dir = make_dump(tmp_path / "ref", [ref], _release_environment("0.6.0"))
+    fork_dir = make_dump(
+        tmp_path / "fork", [fork], _release_environment("0.6.0.post1")
+    )
+    result = be.compare_dumps(ref_dir, fork_dir, allow)
+    assert result.code == 2
+    assert result.n_cases == 0
+    (reason,) = result.refused
+    assert "hmmlearn 0.3.3" in reason
+    argv = ["compare", str(ref_dir), str(fork_dir)]
+    assert be.main([*argv, "--allow", ",".join(allow)]) == 2
+    assert be.main(argv) == 0
+
+
 def test_dump_refuses_to_run_with_threads_unpinned(tmp_path, monkeypatch):
     for name in be.THREAD_VARIABLES:
         monkeypatch.setenv(name, "1")
@@ -602,6 +670,47 @@ def test_dump_refuses_to_run_with_threads_unpinned(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="refusing to run"):
         be.dump("hmmcraft", tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def _pin_threads_but_one(monkeypatch):
+    """Thread variables that make ``dump`` stop before it imports a
+    package."""
+    for name in be.THREAD_VARIABLES:
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "2")
+
+
+@pytest.mark.parametrize("source", ["hmmcraft", "empty"])
+def test_load_pickles_refuses_a_dump_hmmlearn_did_not_make(
+    tmp_path, monkeypatch, source
+):
+    """Only a dump made with ``--package hmmlearn`` writes pickled models:
+    ``--load-pickles`` given any other directory exits 2 and writes
+    nothing."""
+    _pin_threads_but_one(monkeypatch)
+    ref = tmp_path / "ref"
+    if source == "hmmcraft":
+        make_dump(ref, [fit_case("c")], _release_environment("0.6.0"))
+    else:
+        ref.mkdir()
+    out = tmp_path / "out"
+    argv = ["dump", "--package", "hmmcraft", "--out", str(out)]
+    with pytest.raises(SystemExit) as info:
+        be.main([*argv, "--load-pickles", str(ref)])
+    assert info.value.code == 2
+    assert not out.exists()
+
+
+def test_load_pickles_takes_a_hmmlearn_dump(tmp_path, monkeypatch):
+    """A dump hmmlearn made passes the ``--load-pickles`` guard: the run
+    goes on to the thread check."""
+    _pin_threads_but_one(monkeypatch)
+    ref = make_dump(tmp_path / "ref", [fit_case("c")])
+    out = tmp_path / "out"
+    argv = ["dump", "--package", "hmmcraft", "--out", str(out)]
+    with pytest.raises(SystemExit, match="refusing to run"):
+        be.main([*argv, "--load-pickles", str(ref)])
+    assert not out.exists()
 
 
 @pytest.mark.parametrize(
@@ -1508,10 +1617,39 @@ def _same_state(a, b):
     return np.array_equal(a, b) if isinstance(a, np.ndarray) else a == b
 
 
-def test_ci_script_allows_every_exception():
-    script = (be.Path(be.__file__).parent / "ci_bit_equality.sh").read_text()
+def _script(name):
+    return (be.Path(be.__file__).parent / name).read_text()
+
+
+def test_report_script_allows_every_exception():
+    """The comparison with hmmlearn 0.3.3 allows every exception."""
+    script = _script("ci_hmmlearn_report.sh")
     (line,) = [x for x in script.splitlines() if x.startswith("allow=")]
     assert line.split("=", 1)[1].split(",") == list(be.EXCEPTIONS)
+
+
+def test_ci_script_compares_with_no_exception_and_no_pickle():
+    """The blocking comparison, against a release of this package, allows
+    no exception and loads no pickled model."""
+    commands = [
+        line
+        for line in _script("ci_bit_equality.sh").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    assert not [line for line in commands if "--allow" in line]
+    assert not [line for line in commands if "--load-pickles" in line]
+
+
+def test_contraction_script_reads_the_report_script():
+    """``measure_contraction.sh`` reads the hmmlearn tag, its commit and the
+    exceptions from the report script, which names each once."""
+    contraction = _script("measure_contraction.sh").splitlines()
+    (gate,) = [x for x in contraction if x.startswith("gate=")]
+    assert gate == "gate=$root/scripts/ci_hmmlearn_report.sh"
+    report = _script("ci_hmmlearn_report.sh").splitlines()
+    for name in ("tag=", "tag_commit=", "allow="):
+        assert len([x for x in report if x.startswith(name)]) == 1
+    assert [x for x in report if x.startswith("tag=")] == ["tag=0.3.3"]
 
 
 # E14: a sequence of probability zero with implementation="scaling" ---------

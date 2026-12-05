@@ -142,16 +142,16 @@ What differs from hmmlearn 0.3.3
   ones, gave its kernel a sequence without samples, and it then indexed outside
   its arrays.
 
-Apart from these, the fits of this package are checked to equal hmmlearn
-0.3.3's to the bit, on the synthetic data, with the versions, the seeds and the
-single thread given in the result table of ``DIFFERENCES.md``; nothing is
-claimed beyond that check. A change to a fit that hmmlearn 0.3.3 computes
-correctly and repeatably is made only behind an option whose default is
-hmmlearn 0.3.3's behaviour. The k-means start above is the exception: with
-two or more threads it changes without an option, whether or not hmmlearn
-0.3.3 computes it repeatably there. ``DIFFERENCES.md`` lists each difference
-and describes the check that compares the two packages. Every change is
-listed in ``CHANGES.rst``.
+Up to 0.6.0, apart from these, the fits of this package were checked to equal
+hmmlearn 0.3.3's to the bit, on the synthetic data, with the versions, the
+seeds and the single thread given in the result table of ``DIFFERENCES.md``.
+0.6.0 is the last release held to hmmlearn 0.3.3. After 0.6.0, each release
+is checked to equal the release before it to the bit, on the same data and
+seeds with one thread, and every difference from it is named in
+``CHANGES.rst`` and ``DIFFERENCES.md``. Nothing is claimed beyond these
+checks. Until 1.0 the comparison with hmmlearn 0.3.3 still runs beside that
+check, as a report that does not block a change. ``DIFFERENCES.md`` describes
+both comparisons. Every change is listed in ``CHANGES.rst``.
 
 Installation
 ============

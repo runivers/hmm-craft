@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run the suite and the bit-equality check against hmmlearn 0.3.3 in two
-# fresh environments, as CI does.
+# Run the suite and the bit-equality check against a release of this package
+# in two fresh environments, as CI does.
 #
 # usage: scripts/ci_bit_equality.sh floor|latest WORKDIR
 #
@@ -10,24 +10,29 @@
 # latest: the newest binary wheels of numpy, scipy, scikit-learn and
 #         threadpoolctl.
 #
-# The reference is built from the upstream tag, with the same compiler and
-# build settings as the package, so a difference comes from the change and not
-# from the build. Both environments get the same Python and the same numpy,
-# scipy, scikit-learn and threadpoolctl; `compare` refuses to compare
+# The reference is the release that ref_tag names, taken from this
+# repository's history at ref_commit (the tag, when the clone has it, must
+# point there) and built with the same compiler and build settings as the
+# package, so a difference comes from the change and not from the build. The
+# comparison allows no exception: every difference fails. No pickled model is
+# loaded: a model saved by one minor release is not promised to load in
+# another (RELEASING.md). Both environments get the same Python and the same
+# numpy, scipy, scikit-learn and threadpoolctl; `compare` refuses to compare
 # otherwise. One thread, one seed. PYTHON names the interpreter (default
 # python3); MKVENV is the command that makes an environment with pip in it
-# (default "$PYTHON -m venv"); UPSTREAM overrides the repository the reference
-# tag is cloned from.
+# (default "$PYTHON -m venv").
+#
+# The comparison with hmmlearn 0.3.3 is scripts/ci_hmmlearn_report.sh
+# WORKDIR, run after this script on the same WORKDIR.
 set -eu
 
 cell=${1:?usage: ci_bit_equality.sh floor|latest WORKDIR}
 work=${2:?usage: ci_bit_equality.sh floor|latest WORKDIR}
 python=${PYTHON:-python3}
 mkvenv=${MKVENV:-"$python -m venv"}
-upstream=${UPSTREAM:-https://github.com/hmmlearn/hmmlearn}
-tag=0.3.3
-tag_commit=67c5a95009afe95317923c9fbe75f47962037f48
-allow=E1,E2,E3,E4,E5,E6,E7,E8,E9,E10,E11,E12,E13,E14
+ref_tag=v0.6.0
+ref_commit=6089cf08aa8851a40394f1aec2dbe8f5eeb61004
+ref_version=${ref_tag#v}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 case $cell in floor | latest) ;; *) echo "unknown cell: $cell" >&2; exit 2 ;; esac
@@ -39,8 +44,9 @@ case $work in /*) ;; *) work=$PWD/$work ;; esac
 # has run on, the probe below has found values whose strided log, output
 # right after the input, differs from the log in place, and none with the
 # targets below turned off. The difference is consistent with this cell's
-# failures at random: hmmlearn 0.3.3 would then have no single result to
-# compare with.
+# failures at random: a reference would then have no single result to
+# compare with. scripts/ci_hmmlearn_report.sh takes the same setting from
+# cell.env.
 # Off in the floor cell only: the latest cell's numpy has the fix and names its
 # targets otherwise. Drop this, the guard and the probe's second run once the
 # floor is numpy 2.0.2 or later.
@@ -57,14 +63,32 @@ export HMMCRAFT_SEED=0 PIP_DISABLE_PIP_VERSION_CHECK=1
 
 rm -rf "$work"
 mkdir -p "$work"
+# The cell, for scripts/ci_hmmlearn_report.sh: a new process inherits
+# nothing of this one's environment.
+{
+    echo "cell=$cell"
+    if [ "$cell" = floor ]; then
+        echo "NPY_DISABLE_CPU_FEATURES=\"$avx512\""
+    fi
+} > "$work/cell.env"
 
-echo "== reference source: $upstream at $tag"
-git clone -q -c advice.detachedHead=false --depth 1 --branch "$tag" "$upstream" "$work/hmmlearn-$tag"
-got=$(git -C "$work/hmmlearn-$tag" rev-parse HEAD)
-if [ "$got" != "$tag_commit" ]; then
-    echo "tag $tag is $got, expected $tag_commit" >&2
+echo "== reference source: $ref_tag at $ref_commit"
+if ! git -C "$root" cat-file -e "$ref_commit^{commit}" 2>/dev/null; then
+    echo "commit $ref_commit ($ref_tag) is not in this clone; fetch it:" >&2
+    echo "    git -C \"$root\" fetch origin tag $ref_tag" >&2
     exit 1
 fi
+if got=$(git -C "$root" rev-parse -q --verify "refs/tags/$ref_tag^{commit}")
+then
+    if [ "$got" != "$ref_commit" ]; then
+        echo "tag $ref_tag is $got, expected $ref_commit" >&2
+        exit 1
+    fi
+fi
+# POSIX sh has no pipefail: the archive goes to a file, then is extracted.
+mkdir "$work/hmm-craft-$ref_tag"
+git -C "$root" archive -o "$work/hmm-craft-$ref_tag.tar" "$ref_commit"
+tar -xf "$work/hmm-craft-$ref_tag.tar" -C "$work/hmm-craft-$ref_tag"
 
 for env in fork ref; do
     $mkvenv "$work/$env"
@@ -135,15 +159,23 @@ fi
 "$work/fork/bin/python" -I "$root/scripts/probe_log_loops.py"
 
 echo "== build and install"
-SETUPTOOLS_SCM_PRETEND_VERSION=$tag "$work/ref/bin/python" -m pip install -q \
-    --no-build-isolation --no-deps "$work/hmmlearn-$tag"
+# Built in the extracted tree, so the repository gets no build/ from it.
+SETUPTOOLS_SCM_PRETEND_VERSION=$ref_version "$work/ref/bin/python" -m pip \
+    install -q --no-build-isolation --no-deps "$work/hmm-craft-$ref_tag"
 (cd "$root" && rm -rf build src/hmm_craft.egg-info)
 "$work/fork/bin/python" -m pip install -q --no-build-isolation --no-deps "$root"
 (cd "$root" && rm -rf build src/hmm_craft.egg-info)
-"$work/fork/bin/python" -I -c \
-    "import importlib.metadata as m; print('hmm-craft', m.version('hmm-craft'))"
-"$work/ref/bin/python" -I -c \
-    "import importlib.metadata as m; print('hmmlearn', m.version('hmmlearn'))"
+version="import importlib.metadata as m; print(m.version('hmm-craft'))"
+fork_version=$("$work/fork/bin/python" -I -c "$version")
+echo "fork: hmm-craft $fork_version"
+got=$("$work/ref/bin/python" -I -c "$version")
+echo "reference: hmm-craft $got"
+# The reference must be the release, not a build that ignored the version.
+if [ "$got" != "$ref_version" ]; then
+    echo "the reference environment holds hmm-craft $got," \
+        "expected $ref_version" >&2
+    exit 1
+fi
 
 cd "$root"
 echo "== suite"
@@ -159,22 +191,21 @@ echo "== the checks' own tests, and the floor declaration"
     scripts/test_check_python_coverage.py \
     scripts/test_check_windows_runtime.py scripts/test_release_twins.py
 
-echo "== bit equality"
+echo "== bit equality against hmm-craft $ref_tag"
 "$work/ref/bin/python" -I scripts/bit_equality.py dump \
-    --package hmmlearn --out "$work/dump_ref"
+    --package hmmcraft --out "$work/dump_ref"
 "$work/fork/bin/python" -I scripts/bit_equality.py dump \
-    --package hmmcraft --out "$work/dump_fork" --load-pickles "$work/dump_ref"
+    --package hmmcraft --out "$work/dump_fork"
 "$work/fork/bin/python" -I scripts/bit_equality.py compare \
-    "$work/dump_ref" "$work/dump_fork" --allow "$allow"
+    "$work/dump_ref" "$work/dump_fork"
 
 # n_threads changes no fit: the fork's dumps with n_threads at 2 and 4 hold the
 # bytes of its one-thread dump (fit runs no more threads than the runner's
-# processors). The comparison with hmmlearn stays at one.
+# processors). The comparison with the reference stays at one.
 echo "== n_threads"
 for n in 2 4; do
     "$work/fork/bin/python" -I scripts/bit_equality.py dump \
-        --package hmmcraft --out "$work/dump_fork_t$n" \
-        --load-pickles "$work/dump_ref" --n-threads "$n"
+        --package hmmcraft --out "$work/dump_fork_t$n" --n-threads "$n"
     diff -r "$work/dump_fork/cases" "$work/dump_fork_t$n/cases"
     echo "n_threads=$n: cases equal to the one-thread dump"
 done
