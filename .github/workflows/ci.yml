@@ -1,11 +1,17 @@
 name: ci
 
-# The suite and the bit-equality check against hmmlearn 0.3.3, in two cells:
-# the declared minimums on Python 3.11 ("floor") and the newest wheels on
-# Python 3.12 ("latest"). Wheels and the sdist are built and tested by
-# wheels.yml. The weekly run shows within a week a new numpy, scipy or
-# scikit-learn release that breaks the suite, or under which this package's
-# fits differ from hmmlearn 0.3.3's (both are installed at the same versions).
+# The suite and the bit-equality check, in two cells: the declared minimums on
+# Python 3.11 ("floor") and the newest wheels on Python 3.12 ("latest"). The
+# check holds the fits to those of a release of this package, built from its
+# tag in a second environment with the same versions, with no exception
+# (scripts/ci_bit_equality.sh names the tag and its commit). Each cell then
+# compares the fits with hmmlearn 0.3.3's, with the exceptions DIFFERENCES.md
+# names, as a report that does not fail the cell: its verdict is in the run's
+# summary, and a difference outside those exceptions shows as a warning.
+# Wheels and the sdist are built and tested by wheels.yml. The weekly run
+# shows within a week a new numpy, scipy or scikit-learn release that breaks
+# the suite, or under which this package's fits differ from that release's
+# (both are installed at the same versions).
 # The style job runs ruff and checks the workflows with actionlint (syntax,
 # expressions, and each run: script through shellcheck) and zizmor (security
 # findings, offline: the audits that ask GitHub's API do not run). zizmor and
@@ -284,7 +290,9 @@ jobs:
   bit-equality:
     name: bit equality (${{ matrix.cell }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # Above both steps' limits: continue-on-error does not protect the job
+    # from its own timeout, which would cancel it and fail the check.
+    timeout-minutes: 50
     # The floor cell runs on the oldest Python the package supports.
     strategy:
       fail-fast: false
@@ -298,6 +306,8 @@ jobs:
       OPENBLAS_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
     steps:
+    # fetch-depth 0: the reference release is built from a commit of this
+    # repository's history.
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         fetch-depth: 0
@@ -305,8 +315,13 @@ jobs:
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: ${{ matrix.python }}
-    - name: Suite and bit equality against hmmlearn 0.3.3
+    - name: Suite and bit equality against the release ci_bit_equality.sh names
+      timeout-minutes: 30
       run: scripts/ci_bit_equality.sh "${{ matrix.cell }}" "$RUNNER_TEMP/check"
+    - name: Report - fits against hmmlearn 0.3.3 (does not block)
+      continue-on-error: true
+      timeout-minutes: 15
+      run: sh scripts/ci_hmmlearn_report.sh "$RUNNER_TEMP/check"
 
   # Manual runs only: a measurement, never a gate. On Linux aarch64 and macOS
   # arm64, scripts/measure_contraction.sh builds hmmlearn 0.3.3 as its

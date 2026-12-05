@@ -1,11 +1,16 @@
 """
-Check that a fit of this package is bit-equal to hmmlearn 0.3.3's.
+Check that a fit of this package is bit-equal to a reference's.
 
-The two packages cannot be imported together, so the check has two steps, run
-in two Python environments that have the same Python, numpy, scipy,
-scikit-learn and threadpoolctl versions:
+The reference is a release of this package or hmmlearn 0.3.3. The two cannot
+be imported together, so the check has two steps, run in two Python
+environments that have the same Python, numpy, scipy, scikit-learn and
+threadpoolctl versions. The reference is dumped in its own environment:
 
+    python -I scripts/bit_equality.py dump --package hmmcraft --out REF
     python -I scripts/bit_equality.py dump --package hmmlearn --out REF
+
+then this package in the other, and the two dumps are compared:
+
     python -I scripts/bit_equality.py dump --package hmmcraft --out FORK \
         [--load-pickles REF] [--n-threads N]
     python -I scripts/bit_equality.py compare REF FORK [--allow E1,E2]
@@ -28,6 +33,12 @@ checks the two dumps byte for byte. A difference is accepted only where the
 table ``EXCEPTIONS`` names it, only if listed by ``--allow``, and only if it
 has exactly the shape that entry describes. Exit status of ``compare``: 0
 equal, 1 a difference, 2 the two dumps cannot be compared.
+
+The exceptions of ``EXCEPTIONS`` are differences from hmmlearn 0.3.3:
+``compare`` refuses ``--allow`` against a reference made by this package.
+Only hmmlearn's dump writes the pickled models, and ``--load-pickles`` takes
+only such a dump: a model pickled by one minor release of this package is not
+promised to load in another (``RELEASING.md``).
 
 ``--n-threads N`` fits this package's models with ``n_threads=N`` (default
 1, the value the comparison with hmmlearn uses; hmmlearn has no such
@@ -1196,7 +1207,7 @@ def _recording_class(cls, stat_key):
     return Recorder
 
 
-def _is_reference(modules):
+def _is_hmmlearn(modules):
     return modules["vhmm"].__name__.split(".")[0] == "hmmlearn"
 
 
@@ -1215,7 +1226,7 @@ def _fit(modules, model, case, X, lengths):
     that of a ``tied-then-full`` case is fitted, given
     ``covariance_type="full"`` and fitted again.
     """
-    assign = case.get("family") == "letters" and _is_reference(modules)
+    assign = case.get("family") == "letters" and _is_hmmlearn(modules)
     letters = case["params"] or ""
     if assign and "t" not in letters:
         model.transmat_ = np.full(
@@ -2682,6 +2693,13 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
     result.ref_environment = ref[0]["environment"]
     result.fork_environment = fork[0]["environment"]
     result.refused = _refusals(ref, fork)
+    reference = result.ref_environment
+    if allow and reference.get("package") != "hmmlearn":
+        result.refused.append(
+            "the exceptions are differences from hmmlearn 0.3.3; the "
+            f"reference is {reference.get('package')} "
+            f"{reference.get('package_version')}: compare it with no --allow"
+        )
     if result.refused:
         return result
     allow = set(allow)
@@ -2797,6 +2815,24 @@ def format_result(result):
 # ---------------------------------------------------------------------------
 
 
+def _load_pickles_refusal(ref_dir):
+    """
+    Why ``--load-pickles ref_dir`` cannot run, or ``None`` if it can: only a
+    dump made with ``--package hmmlearn`` writes pickled models.
+    """
+    manifest = Path(ref_dir) / "manifest.json"
+    if not manifest.is_file():
+        return f"--load-pickles takes a dump; {ref_dir} has no manifest.json"
+    environment = json.loads(manifest.read_text())["environment"]
+    if environment.get("package") == "hmmlearn":
+        return None
+    return (
+        "--load-pickles takes a dump made with --package hmmlearn, the only "
+        f"one that writes pickles; {ref_dir} was made with "
+        f"{environment.get('package')} {environment.get('package_version')}"
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2815,6 +2851,10 @@ def main(argv=None):
             parser.error("--n-threads must be at least 1")
         if args.package == "hmmlearn" and args.n_threads != 1:
             parser.error("hmmlearn has no n_threads: --n-threads must be 1")
+        if args.load_pickles is not None:
+            refusal = _load_pickles_refusal(args.load_pickles)
+            if refusal:
+                parser.error(refusal)
         return dump(args.package, args.out, args.load_pickles, args.n_threads)
     allow = [a for a in args.allow.split(",") if a]
     unknown = [a for a in allow if a not in EXCEPTIONS]

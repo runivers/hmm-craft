@@ -14,12 +14,12 @@
 # and three comparisons of scripts/bit_equality.py dumps:
 #   A  REF against REF_OFF, no exception allowed: what the option changes in
 #      hmmlearn 0.3.3's results on this machine
-#   B  REF against FORK, the gate's exceptions: this package against
-#      hmmlearn 0.3.3 as upstream builds it, the option on neither side, so
-#      a difference here does not come from the option
-#   C  REF_OFF against FORK, the gate's exceptions: the option on one side
-#      only, so C is expected to differ where A does, outside the arrays
-#      those exceptions cover
+#   B  REF against FORK, the 0.3.3 report's exceptions: this package
+#      against hmmlearn 0.3.3 as upstream builds it, the option on neither
+#      side, so a difference here does not come from the option
+#   C  REF_OFF against FORK, the 0.3.3 report's exceptions: the option on
+#      one side only, so C is expected to differ where A does, outside the
+#      arrays those exceptions cover
 # scripts/probe_contraction.py then reports, per build, whether the kernel
 # fuses a product into a sum, and what numpy does. It reports the same for the
 # kernels of two published wheels for this platform, installed in a fourth
@@ -33,9 +33,10 @@
 # environment reaches all three builds. Each build starts from a tree without
 # build/, or setuptools reuses the object file of the build before it.
 #
-# The tag, its commit and the exception list are read from ci_bit_equality.sh.
-# PYTHON, MKVENV and UPSTREAM as there. No step stops the script. Everything
-# is kept under WORKDIR/out; WORKDIR/out/summary.txt says how to read it.
+# The tag, its commit and the exception list are read from
+# ci_hmmlearn_report.sh. PYTHON, MKVENV and UPSTREAM as there. No step stops
+# the script. Everything is kept under WORKDIR/out; WORKDIR/out/summary.txt
+# says how to read it.
 # Exit status: 0 when every step gave a result (a comparison that finds
 # differences is a result), 1 when one did not, 2 for a wrong call.
 set -u
@@ -51,7 +52,7 @@ cppflags=${CPPFLAGS:-}
 published=0.4.1
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gate=$root/scripts/ci_bit_equality.sh
+gate=$root/scripts/ci_hmmlearn_report.sh
 tag=$(sed -n 's/^tag=//p' "$gate")
 tag_commit=$(sed -n 's/^tag_commit=//p' "$gate")
 allow=$(sed -n 's/^allow=//p' "$gate")
@@ -321,9 +322,9 @@ summary() {
     echo "A 0: the option changes none of hmmlearn 0.3.3's results in this"
     echo "check on this machine, and C is expected to be 0 as well. A 1: it"
     echo "changes them; C then differs as well, unless every difference is"
-    echo "in an array the gate's exceptions cover, and B is still expected to"
-    echo "be 0. B 1: this package differs from hmmlearn 0.3.3 for a reason"
-    echo "other than the option."
+    echo "in an array the 0.3.3 report's exceptions cover, and B is still"
+    echo "expected to be 0. B 1: this package differs from hmmlearn 0.3.3 for"
+    echo "a reason other than the option."
     echo
     echo "numpy (probe_contraction.py): probe_numpy.log"
     grep -E '^(einsum|feature sums): ' "$out/probe_numpy.log" | sed 's/^/  /'
