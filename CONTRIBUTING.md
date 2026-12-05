@@ -21,10 +21,11 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
 ## Sending a pull request
 
 1. Describe the change and say whether it changes the result of a fit. Fits are
-   checked to equal hmmlearn 0.3.3's to the bit, apart from the differences
-   listed in `DIFFERENCES.md`. A change to a fit outside that list is accepted
-   only behind an option whose default is hmmlearn 0.3.3's behaviour. Add a
-   test that fails without the change.
+   checked to equal the previous release's to the bit, on the cases that
+   `DIFFERENCES.md` describes, and a change that moves one fails that check.
+   Such a change goes in only when it is named in `CHANGES.rst` and
+   `DIFFERENCES.md`; say so in the pull request. Add a test that fails without
+   the change.
 
    A pull request that changes `src/hmmcraft/` (its tests excepted) or `ext/`
    adds a line under "Unreleased" in `CHANGES.rst`; a CI check fails without
