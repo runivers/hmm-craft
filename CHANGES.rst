@@ -4,13 +4,15 @@ hmm-craft Changelog
 The changes of hmm-craft, a fork of hmmlearn, come first. The entries from
 "Version 0.3.3" down are hmmlearn's own history, kept as written.
 
-Unreleased
-~~~~~~~~~~
+Version 0.6.0
+~~~~~~~~~~~~~
 
-- Fixed: ``fit`` keeps a ``GaussianHMM`` state's mean and covariance and a ``GMMHMM`` component's
-  covariance with no posterior mass, and gives no ``GMMHMM`` weight below 0; see DIFFERENCES.md.
-- Fixed: with scipy 1.18, float16 and finite long double give the same results and no warning; a
-  float64 ``MultinomialHMM`` row off 1 works; ``GMMHMM`` ``aic``/``bic`` change; see DIFFERENCES.md.
+Released on December 5, 2026.
+
+- Fixed: ``fit`` keeps a ``GaussianHMM`` mean and covariance and a ``GMMHMM`` covariance whose
+  update is 0 / 0 (no posterior mass), clips a negative ``GMMHMM`` weight at 0; see DIFFERENCES.md.
+- Fixed: ``GMMHMM`` ``aic``/``bic`` change; with scipy 1.18, float16 and long double in float64's
+  range: same results, no warning; a float64 ``MultinomialHMM`` row off 1 works; see DIFFERENCES.md.
 - Fixed: variational models predict whatever ``params`` and ``n_iter`` say; ``covars_`` takes the
   matrices it returns; ``GMMHMM`` ``full``/``tied`` ``covars_`` in 8-byte long double work.
 - Fixed: ``VariationalGaussianHMM`` ``full``, ``diag`` and ``spherical`` fits without ``"m"`` in
@@ -20,7 +22,7 @@ Unreleased
 - Fixed: each Windows wheel carries a C++ runtime (``msvcp140.dll``) at least as new as the build
   tools of its modules, as Microsoft requires; the 0.5.0 wheels carry an older one.
 - Fixed: with scipy 1.17, a ``MultinomialHMM`` row off 1 that reaches scipy as given brings scipy's
-  ``FutureWarning`` as many times as with hmmlearn 0.3.3; scores do not change.
+  ``FutureWarning`` as many times as with hmmlearn 0.3.3.
 - Changed: ``fit`` raises ``ValueError`` naming an undocumented ``GaussianHMM`` prior or variational
   start or transition array, an asymmetric ``GMMHMM`` ``covars_prior`` or a kept infinite posterior.
 - Changed: ``PoissonHMM`` fits with a non-zero ``lambdas_prior`` or ``lambdas_weight`` change, an
@@ -32,12 +34,12 @@ Unreleased
   E-step, not at every sequence; same results in DIFFERENCES.md's check.
 - Changed: ``fit`` writes no parameter but ``n_features``; ``n_iter``/``tol``/``verbose`` set later
   replace its monitor's, not an assigned one: such fits change; unequal spherical ``covars_`` raise.
-- Changed: prediction logs a sequence of probability zero (results unchanged), ``"scaling"``'s error
-  says so; MAP ``decode`` logs a ``"scaling"`` fallback once per call, not per sequence.
+- Changed: ``decode``/``predict``/``predict_proba``/``score_samples`` log a sequence of probability
+  zero (results unchanged); ``"scaling"``'s error says so; MAP ``decode`` logs its fallback once.
 - Changed: ``n_threads`` is an upper bound: ``fit`` uses no more threads than the processor count
   Python reports, so a larger value no longer costs memory; same fits in DIFFERENCES.md's check.
 - Added: ``kmeans_params`` on ``GaussianHMM``, ``GMMHMM``, ``VariationalGaussianHMM``: options for
-  their k-means start; a fit that sets it changes; the default, ``None``, keeps the start.
+  their k-means start; options other than its defaults change the fit; ``None`` or ``{}`` keep it.
 - Added: ``filtered`` on ``predict_proba``: ``True`` gives the state probabilities given the samples
   up to each sample only (filtering), not the whole sequence; the default, ``False``, is unchanged.
 - Added: Python 3.11 is supported, with CPython 3.11 wheels for Linux (x86_64, aarch64), macOS
