@@ -34,8 +34,13 @@ table ``EXCEPTIONS`` names it, only if listed by ``--allow``, and only if it
 has exactly the shape that entry describes. Exit status of ``compare``: 0
 equal, 1 a difference, 2 the two dumps cannot be compared.
 
-The exceptions of ``EXCEPTIONS`` are differences from hmmlearn 0.3.3:
-``compare`` refuses ``--allow`` against a reference made by this package.
+Each entry of ``EXCEPTIONS`` names the reference it is a difference from
+(hmmlearn 0.3.3, or a release of this package): ``compare`` refuses
+``--allow`` naming an entry of another reference than the dump it is given.
+A fit case may name the release of this package it was added in (``since``):
+a dump of hmmlearn, or of an older release (a version of three numbers),
+leaves it out and records it, and ``compare`` reports it apart from the
+differences, without comparing it.
 Only hmmlearn's dump writes the pickled models, and ``--load-pickles`` takes
 only such a dump: a model pickled by one minor release of this package is not
 promised to load in another (``RELEASING.md``).
@@ -89,46 +94,61 @@ THREAD_VARIABLES = (
 )
 DISTRIBUTIONS = {"hmmlearn": "hmmlearn", "hmmcraft": "hmm-craft"}
 
-# id -> (item, what it excuses). The rules are in ``_RULES`` below.
+# An entry of ``EXCEPTIONS``: the reference it is a difference from, written
+# as ``compare`` prints a dump's package and version, the item that made the
+# change, and what it excuses.
+Named = namedtuple("Named", "reference item what")
+HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
+
+# id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
+# never given twice; the last given is E14.
 EXCEPTIONS = {
-    "E1": (
+    "E1": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 589",
         "covars_ of a spherical GaussianHMM has one matrix per state",
     ),
-    "E2": (
+    "E2": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 589",
         (
             "sample() of a spherical GaussianHMM uses the variance of the "
             "state drawn"
         ),
     ),
-    "E3": (
+    "E3": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn issue 188",
         "the log-probability of decode(algorithm='map')",
     ),
-    "E4": (
+    "E4": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 573",
         "a GaussianHMM that updates covariances but not means fits",
     ),
-    "E5": (
+    "E5": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 584",
         "normalize(axis=0) of a zero-sum slice is 0, not NaN",
     ),
-    "E6": (
+    "E6": Named(
+        HMMLEARN_REFERENCE,
         "fork additions",
         (
             "state_occupancy_ and the covars_floor, kmeans_params and "
             "n_threads parameters"
         ),
     ),
-    "E7": (
+    "E7": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 40",
         (
             "a sequence that underflows with implementation='scaling' is "
             "computed with the log functions"
         ),
     ),
-    "E8": (
+    "E8": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 38",
         (
             "a PoissonHMM fit with a non-zero lambdas_prior or "
@@ -136,36 +156,42 @@ EXCEPTIONS = {
             "own mass"
         ),
     ),
-    "E9": (
+    "E9": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 43",
         (
             "the GMMHMM start draws the means of a cluster smaller than "
             "n_mix from random_state, not numpy's global generator"
         ),
     ),
-    "E10": (
+    "E10": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 45",
         (
             "aic and bic of a GMMHMM count the free mixture weights of "
             "every state, not of one"
         ),
     ),
-    "E11": (
+    "E11": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 35",
         (
             "n_iter, tol and verbose set after construction reach the "
             "monitor the constructor built"
         ),
     ),
-    "E12": (
+    "E12": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 36",
         "fit leaves random_state and n_trials as passed",
     ),
-    "E13": (
+    "E13": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 36",
         "fit leaves the GMMHMM priors as passed",
     ),
-    "E14": (
+    "E14": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 46",
         (
             "a sequence of probability zero with implementation='scaling' "
@@ -594,6 +620,7 @@ def _added_case(
     twin=None,
     n_trials=N_TRIALS,
     n_mix=None,
+    since=None,
 ):
     stat_key = _CLASSES[cls][1]
     name = _case_name(cls, data, cov, start, impl, params, tol)
@@ -627,6 +654,8 @@ def _added_case(
         case["n_trials"] = n_trials
     if n_mix is not None:
         case["n_mix"] = n_mix
+    if since is not None:
+        case["since"] = since
     return case
 
 
@@ -1517,10 +1546,11 @@ def _dump_utility(package, case):
 # ---------------------------------------------------------------------------
 
 
-def write_dump(out, environment, data_sha256, cases):
+def write_dump(out, environment, data_sha256, cases, left_out=None):
     """
-    Write ``cases`` (dicts ``meta``, ``arrays``, ``errors``, ``params``) and
-    ``environment`` under the directory ``out``.
+    Write ``cases`` (dicts ``meta``, ``arrays``, ``errors``, ``params``),
+    ``environment`` and ``left_out`` (the cases not run, ``{name: since}``)
+    under the directory ``out``.
     """
     out = Path(out)
     (out / "cases").mkdir(parents=True, exist_ok=True)
@@ -1539,6 +1569,7 @@ def write_dump(out, environment, data_sha256, cases):
         "environment": environment,
         "data_sha256": data_sha256,
         "cases": entries,
+        "left_out": left_out or {},
     }
     (out / "manifest.json").write_text(
         json.dumps(
@@ -1615,6 +1646,48 @@ def _environment(package, modules):
     }
 
 
+def _release(version):
+    """The tuple of a version of three decimal numbers, or ``None``."""
+    parts = version.split(".")
+    if len(parts) != 3 or not all(p.isdecimal() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def runs_case(since, package, version):
+    """
+    Whether a dump of ``package`` at ``version`` runs a case added in
+    ``since``.
+
+    A case with no ``since`` always runs. ``since`` names a release of this
+    package, so hmmlearn runs none of them. A release of this package (a
+    version of three numbers, as a build from its tag records it) runs the
+    cases added in it or before; any other version is a build between two
+    releases, which runs every case of its own script.
+    """
+    if since is None:
+        return True
+    if package == "hmmlearn":
+        return False
+    release = _release(version)
+    return release is None or release >= _release(since)
+
+
+def _split_by_release(fits, package, version):
+    """
+    Split ``(index, case)`` pairs into those ``package`` at ``version`` runs
+    and ``{name: since}`` of those it leaves out.
+    """
+    kept, left_out = [], {}
+    for index, case in fits:
+        since = case.get("since")
+        if runs_case(since, package, version):
+            kept.append((index, case))
+        else:
+            left_out[case["name"]] = since
+    return kept, left_out
+
+
 def dump(package, out, load_pickles=None, n_threads=1):
     """
     Fit every case with ``package``, its models with ``n_threads`` (at most
@@ -1642,6 +1715,11 @@ def dump(package, out, load_pickles=None, n_threads=1):
     ]
     with threadpoolctl.threadpool_limits(limits=1):
         environment = _environment(package, modules)
+        # Each case keeps its index in the full list: hmmlearn's pickle files
+        # are named by it.
+        fits, left_out = _split_by_release(
+            fits, package, environment["package_version"]
+        )
         for index, case in fits:
             if _section(case) == "main":
                 results.append(
@@ -1695,12 +1773,13 @@ def dump(package, out, load_pickles=None, n_threads=1):
     for case in build_utility_cases():
         data_sha256[case["name"]] = _digest(case["input"])
     environment["pickles_loaded"] = load_pickles is not None
-    write_dump(out, environment, data_sha256, results)
+    write_dump(out, environment, data_sha256, results, left_out)
     n_fits = sum(r["meta"]["kind"] == "fit" for r in results)
     n_underflow = sum(r["meta"]["kind"] == "underflow" for r in results)
     print(
         f"wrote {len(results)} cases ({n_fits} fits, {n_underflow} "
         f"underflow cases) to {out}"
+        + (f", left out {len(left_out)}" if left_out else "")
     )
     return 0
 
@@ -1811,6 +1890,8 @@ class Result:
         self.swapped = Counter()
         self.n_cases = 0
         self.n_arrays = 0
+        # (side, since, name) of each case one dump or both left out.
+        self.left_out = []
         self.ref_environment = None
         self.fork_environment = None
 
@@ -1887,22 +1968,54 @@ def _refusals(ref, fork):
     fork_cases = {
         n: c for n, c in fork[1].items() if not n.startswith(_PICKLED)
     }
-    if set(ref_cases) != set(fork_cases):
-        reasons.append(
-            "the case lists differ: "
-            f"{sorted(set(ref_cases) ^ set(fork_cases))[:5]}"
-        )
-    else:
-        for name in ref_cases:
-            if ref_cases[name]["meta"] != fork_cases[name]["meta"]:
-                reasons.append(f"the recipe of case {name} differs")
-                break
+    unexplained, _ = _one_sided(ref, fork)
+    if unexplained:
+        reasons.append(f"the case lists differ: {unexplained[:5]}")
+    for name in ref_cases:
+        if name in fork_cases and (
+            ref_cases[name]["meta"] != fork_cases[name]["meta"]
+        ):
+            reasons.append(f"the recipe of case {name} differs")
+            break
     reasons.extend(
         f"{name} has no reference case"
         for name in fork[1]
         if name.startswith(_PICKLED) and name[len(_PICKLED) :] not in ref[1]
     )
     return reasons
+
+
+def _one_sided(ref, fork):
+    """
+    ``(unexplained, left_out)`` for the cases of one dump only.
+
+    A case of one dump only is explained when the other dump recorded leaving
+    it out for the ``since`` the case carries; ``left_out`` lists each such
+    case, and each case both dumps left out, as ``(side, since, name)``, the
+    side being the dump that left it out (``"both"``). ``unexplained`` is the
+    sorted list of the other names.
+    """
+    ref_left = ref[0].get("left_out", {})
+    fork_left = fork[0].get("left_out", {})
+    unexplained, left_out = [], []
+    for side, cases, other, other_left in (
+        ("reference", fork[1], ref[1], ref_left),
+        ("fork", ref[1], fork[1], fork_left),
+    ):
+        for name, case in cases.items():
+            if name.startswith(_PICKLED) or name in other:
+                continue
+            since = case["meta"].get("since")
+            if since is not None and other_left.get(name) == since:
+                left_out.append((side, since, name))
+            else:
+                unexplained.append(name)
+    left_out.extend(
+        ("both", since, name)
+        for name, since in ref_left.items()
+        if fork_left.get(name) == since
+    )
+    return sorted(unexplained), sorted(left_out)
 
 
 def _map_sum(posteriors, lengths, logged):
@@ -2682,6 +2795,32 @@ def _same_arrays(a, b):
     return set(a) == set(b) and all(_same(a[k], b[k]) for k in a)
 
 
+def _allow_refusal(reference, allow):
+    """
+    Why ``allow`` cannot be used against the dump whose environment is
+    ``reference``, or ``None``: every entry it names must be a difference
+    from that dump's package and version.
+    """
+    name = f"{reference.get('package')} {reference.get('package_version')}"
+    others = {}
+    for exception in allow:
+        entry = EXCEPTIONS.get(exception)
+        if entry is not None and entry.reference != name:
+            others.setdefault(entry.reference, []).append(exception)
+    if not others:
+        return None
+    named = "; ".join(
+        ", ".join(ids)
+        + (" is a difference" if len(ids) == 1 else " are differences")
+        + f" from {other}"
+        for other, ids in others.items()
+    )
+    return (
+        f"{named}; the reference is {name}: allow only the exceptions "
+        "named against it"
+    )
+
+
 def compare_dumps(ref_dir, fork_dir, allow=()):
     """
     Compare two dumps and return a ``Result``.
@@ -2693,18 +2832,18 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
     result.ref_environment = ref[0]["environment"]
     result.fork_environment = fork[0]["environment"]
     result.refused = _refusals(ref, fork)
-    reference = result.ref_environment
-    if allow and reference.get("package") != "hmmlearn":
-        result.refused.append(
-            "the exceptions are differences from hmmlearn 0.3.3; the "
-            f"reference is {reference.get('package')} "
-            f"{reference.get('package_version')}: compare it with no --allow"
-        )
+    refusal = _allow_refusal(result.ref_environment, allow)
+    if refusal:
+        result.refused.append(refusal)
     if result.refused:
         return result
+    _, result.left_out = _one_sided(ref, fork)
     allow = set(allow)
     for name, fork_case in fork[1].items():
-        ref_case = ref[1][name.removeprefix(_PICKLED)]
+        ref_case = ref[1].get(name.removeprefix(_PICKLED))
+        if ref_case is None:
+            # Left out of the reference: reported, not compared.
+            continue
         exception, twin = _twin(fork_case, ref[1], allow)
         before = len(result.differences)
         case = _Case(name, twin or ref_case, fork_case, allow, result)
@@ -2747,6 +2886,29 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
     return result
 
 
+def _left_out_lines(result):
+    """One line per side and ``since`` of the cases a dump left out."""
+    groups = {}
+    for side, since, name in result.left_out:
+        groups.setdefault((side, since), []).append(name)
+    lines = []
+    for (side, since), names in sorted(groups.items()):
+        if side == "both":
+            where = "both dumps"
+        else:
+            env = (
+                result.ref_environment
+                if side == "reference"
+                else result.fork_environment
+            )
+            where = f"the {side} ({env['package']} {env['package_version']})"
+        lines.append(
+            f"left out of {where}: {len(names)} case(s) since {since}, "
+            f"e.g. {names[0]}"
+        )
+    return lines
+
+
 def format_result(result):
     """The text ``compare`` prints."""
     lines = []
@@ -2767,8 +2929,9 @@ def format_result(result):
             f"compared {result.n_cases} cases, {result.n_arrays} arrays "
             "byte for byte"
         )
+        lines.extend(_left_out_lines(result))
         for exception in sorted(set(result.fired) | set(result.swapped)):
-            item, what = EXCEPTIONS[exception]
+            _, item, what = EXCEPTIONS[exception]
             count = result.fired[exception]
             done = []
             if exception == "E11":

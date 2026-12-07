@@ -121,12 +121,16 @@ def fit_case(name, cov="diag", params="stmc", cls="GaussianHMM", nf=NF):
     }
 
 
-def make_dump(path, cases, environment=None, data_sha256=None):
+def make_dump(path, cases, environment=None, data_sha256=None, left_out=None):
+    # ``left_out`` is passed only when set, so a dump of no left-out case is
+    # written as ``write_dump``'s default writes it.
+    extra = {} if left_out is None else {"left_out": left_out}
     be.write_dump(
         path,
         environment or copy.deepcopy(ENVIRONMENT),
         data_sha256 or DATA_SHA256,
         cases,
+        **extra,
     )
     return path
 
@@ -137,12 +141,14 @@ def run(tmp_path, ref_cases, fork_cases, allow=(), **kwargs):
         ref_cases,
         kwargs.get("ref_env"),
         kwargs.get("ref_data"),
+        kwargs.get("ref_left_out"),
     )
     fork = make_dump(
         tmp_path / "fork",
         fork_cases,
         kwargs.get("fork_env"),
         kwargs.get("fork_data"),
+        kwargs.get("fork_left_out"),
     )
     return be.compare_dumps(ref, fork, allow)
 
@@ -642,12 +648,22 @@ def test_one_ulp_fails_against_a_release_of_this_package(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "allow", [("E6",), tuple(be.EXCEPTIONS)], ids=["one", "every"]
+    "allow",
+    [
+        ("E6",),
+        tuple(
+            e
+            for e, n in be.EXCEPTIONS.items()
+            if n.reference == be.HMMLEARN_REFERENCE
+        ),
+    ],
+    ids=["one", "every"],
 )
 def test_a_release_reference_refuses_every_exception(tmp_path, allow):
-    """The exceptions are differences from hmmlearn 0.3.3: against a
-    reference made by this package, ``--allow`` is refused (exit 2, no case
-    compared); the same dumps with no exception compare."""
+    """The exceptions named against hmmlearn 0.3.3, against a reference made
+    by this package: ``--allow`` is refused (exit 2, no case compared) with
+    one reason naming them and the reference; the same dumps with no
+    exception compare."""
     ref, fork = pair()
     ref_dir = make_dump(tmp_path / "ref", [ref], _release_environment("0.6.0"))
     fork_dir = make_dump(
@@ -658,9 +674,325 @@ def test_a_release_reference_refuses_every_exception(tmp_path, allow):
     assert result.n_cases == 0
     (reason,) = result.refused
     assert "hmmlearn 0.3.3" in reason
+    assert "the reference is hmmcraft 0.6.0" in reason
+    assert reason.startswith(", ".join(allow) + " ")
     argv = ["compare", str(ref_dir), str(fork_dir)]
     assert be.main([*argv, "--allow", ",".join(allow)]) == 2
     assert be.main(argv) == 0
+
+
+# Exceptions named against a release, cases added in a release ---------------
+
+HMMLEARN = "hmmlearn 0.3.3"
+HMMLEARN_IDS = tuple(f"E{n}" for n in range(1, 15))
+FORK_BUILD = "0.6.0.post3+g0123abc"
+
+
+def _rule_e99(case, key):
+    """The test entry's rule: ``means_`` moved by one ulp at ``[1, 0]``."""
+    if key != "means_":
+        return False
+    a, b = case.ref["arrays"][key], case.fork["arrays"][key]
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    moved = a != b
+    if moved.sum() != 1 or not moved[1, 0]:
+        return False
+    if np.nextafter(a[1, 0], b[1, 0]) != b[1, 0]:
+        return False
+    case.excuse("E99", key)
+    return True
+
+
+@pytest.fixture
+def release_entry(monkeypatch):
+    """An entry ``E99`` named against hmmcraft 0.6.0, with its rule."""
+    entry = be.Named("hmmcraft 0.6.0", "test", "means_ moved by one ulp")
+    monkeypatch.setitem(be.EXCEPTIONS, "E99", entry)
+    monkeypatch.setattr(be, "_KEY_RULES", (*be._KEY_RULES, ("E99", _rule_e99)))
+
+
+def _one_ulp(case, key, index):
+    value = case["arrays"][key]
+    value[index] = np.nextafter(value[index], np.inf)
+
+
+@pytest.mark.parametrize(
+    "since, package, version, runs",
+    [
+        (None, "hmmcraft", "0.6.0", True),
+        ("0.7.0", "hmmlearn", "0.3.3", False),
+        ("0.7.0", "hmmcraft", "0.6.0", False),
+        ("0.10.0", "hmmcraft", "0.9.0", False),
+        ("0.7.0", "hmmcraft", "0.7.0", True),
+        ("0.7.0", "hmmcraft", "0.10.0", True),
+        ("0.6.0", "hmmcraft", "0.6.0", True),
+        ("0.7.0", "hmmcraft", "0.6.0.post3+g0123abc", True),
+        ("0.7.0", "hmmcraft", "0.6.0.post3+g0123abc.d20260101", True),
+        ("0.7.0", "hmmcraft", "0+unknown", True),
+    ],
+)
+def test_runs_case_by_release(since, package, version, runs):
+    """A case added in ``since`` runs in a dump of this package at a release
+    no older than it, never in hmmlearn's, and always in a build between two
+    releases, whose recorded version is not three numbers."""
+    assert be.runs_case(since, package, version) is runs
+
+
+def test_split_by_release_keeps_the_index():
+    """The cases a release lacks are left out with their ``since``; the
+    others keep the index they had in the full list."""
+    cases = [
+        fit_case("a")["meta"],
+        fit_case("b")["meta"],
+        fit_case("c")["meta"],
+    ]
+    cases[1]["since"] = "0.7.0"
+    fits = list(enumerate(cases))
+    kept, left_out = be._split_by_release(fits, "hmmcraft", "0.6.0")
+    assert [(i, c["name"]) for i, c in kept] == [(0, "a"), (2, "c")]
+    assert left_out == {"b": "0.7.0"}
+    kept, left_out = be._split_by_release(fits, "hmmcraft", FORK_BUILD)
+    assert [i for i, _ in kept] == [0, 1, 2]
+    assert left_out == {}
+    kept, left_out = be._split_by_release(fits, "hmmlearn", "0.3.3")
+    assert [i for i, _ in kept] == [0, 2]
+    assert left_out == {"b": "0.7.0"}
+
+
+def test_a_release_entry_excuses_its_shape_and_nothing_else(
+    tmp_path, release_entry
+):
+    """An entry named against the reference excuses its own shape of
+    difference, only when allowed, and nothing beside it."""
+    envs = {
+        "ref_env": _release_environment("0.6.0"),
+        "fork_env": _release_environment(FORK_BUILD),
+    }
+    ref, fork = pair()
+    _one_ulp(fork, "means_", (1, 0))
+    result = run(tmp_path / "on", [ref], [fork], allow=("E99",), **envs)
+    assert result.code == 0, result.differences
+    assert result.fired["E99"] == 1
+    assert be.format_result(result).endswith(
+        "result: equal apart from the named exceptions (exit 0)"
+    )
+    result = run(tmp_path / "off", [ref], [fork], **envs)
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+    _one_ulp(fork, "transmat_", (0, 1))
+    result = run(tmp_path / "beside", [ref], [fork], allow=("E99",), **envs)
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [
+        ("c", "transmat_")
+    ]
+    ref, fork = pair()
+    _one_ulp(fork, "means_", (0, 1))
+    result = run(tmp_path / "elsewhere", [ref], [fork], allow=("E99",), **envs)
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+
+
+@pytest.mark.parametrize(
+    "allow, version, named, other",
+    [
+        (("E99",), HMMLEARN, "E99", "hmmcraft 0.6.0"),
+        (("E99",), "hmmcraft 0.5.0", "E99", "hmmcraft 0.6.0"),
+        (("E99",), "hmmcraft 0.6.0.post1", "E99", "hmmcraft 0.6.0"),
+        (("E6", "E99"), "hmmcraft 0.6.0", "E6", HMMLEARN),
+    ],
+    ids=["E99-hmmlearn", "E99-older", "E99-build", "both"],
+)
+def test_an_entry_is_refused_against_another_reference(
+    tmp_path, release_entry, allow, version, named, other
+):
+    """``--allow`` naming an entry of another reference is refused (exit 2,
+    no case compared), with one reason naming that entry and its reference
+    and no entry of the dump's own reference."""
+    package, package_version = version.split(" ")
+    env = dict(
+        copy.deepcopy(ENVIRONMENT),
+        package=package,
+        package_version=package_version,
+    )
+    ref, fork = pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=allow,
+        ref_env=env,
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    (reason,) = result.refused
+    assert named in reason
+    assert other in reason
+    assert version in reason
+    if len(allow) > 1:
+        assert "E99" not in reason
+
+
+def _new_case(since="0.7.0", name="new"):
+    case = fit_case(name)
+    case["meta"]["since"] = since
+    return case
+
+
+@pytest.mark.parametrize(
+    "ref_env, allow",
+    [(None, HMMLEARN_IDS), (_release_environment("0.6.0"), ())],
+    ids=["hmmlearn", "release"],
+)
+def test_a_case_left_out_by_the_reference_is_reported(
+    tmp_path, ref_env, allow
+):
+    """A case the reference left out for its ``since`` is reported once,
+    apart from the differences, and not compared; the verdict holds."""
+    ref, fork = pair()
+    if ref_env is None:
+        # Against hmmlearn, E6 wants this package's state occupancy.
+        fork = with_occupancy(fork)
+    result = run(
+        tmp_path,
+        [ref],
+        [fork, _new_case()],
+        allow=allow,
+        ref_env=ref_env,
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0"},
+    )
+    assert result.code == 0, result.refused
+    assert result.n_cases == 1
+    assert result.left_out == [("reference", "0.7.0", "new")]
+    text = be.format_result(result)
+    label = HMMLEARN if ref_env is None else "hmmcraft 0.6.0"
+    line = (
+        f"left out of the reference ({label}): 1 case(s) since 0.7.0, e.g. new"
+    )
+    assert text.splitlines().count(line) == 1
+    plain = run(
+        tmp_path / "plain",
+        [ref],
+        [fork],
+        allow=allow,
+        ref_env=ref_env,
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert text.splitlines()[-1] == be.format_result(plain).splitlines()[-1]
+
+
+def test_a_moved_array_fails_beside_a_left_out_case(tmp_path):
+    """A left-out case excuses nothing in the cases compared."""
+    ref, fork = pair()
+    _one_ulp(fork, "means_", (1, 0))
+    result = run(
+        tmp_path,
+        [ref],
+        [fork, _new_case()],
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0"},
+    )
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+    text = be.format_result(result)
+    assert (
+        "left out of the reference (hmmcraft 0.6.0): 1 case(s) since 0.7.0, "
+        "e.g. new"
+    ) in text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "stray_since, ref_left_out",
+    [
+        (None, {}),
+        ("0.6.0", {}),
+        ("0.7.0", {"stray": "0.8.0"}),
+        ("reference-only", {}),
+    ],
+    ids=["no-since", "ran-by-reference", "other-since", "reference-only"],
+)
+def test_a_case_on_one_side_only_is_refused_unless_left_out(
+    tmp_path, stray_since, ref_left_out
+):
+    """A case on one side only, which the other dump did not record leaving
+    out for the ``since`` the case carries, makes the dumps not comparable;
+    the reason names it and no case that was left out."""
+    ref, fork = pair()
+    ref_cases, fork_cases = [ref], [fork, _new_case()]
+    if stray_since == "reference-only":
+        ref_cases.append(fit_case("stray"))
+    else:
+        stray = fit_case("stray")
+        if stray_since is not None:
+            stray["meta"]["since"] = stray_since
+        fork_cases.append(stray)
+    result = run(
+        tmp_path,
+        ref_cases,
+        fork_cases,
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0", **ref_left_out},
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    (reason,) = result.refused
+    assert "the case lists differ" in reason
+    assert "stray" in reason
+    assert "new" not in reason
+
+
+def test_a_case_left_out_of_both_dumps_is_reported(tmp_path):
+    """Two dumps that both left a case out compare, and say so."""
+    ref, fork = pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        ref_left_out={"new": "0.7.0"},
+        fork_left_out={"new": "0.7.0"},
+    )
+    assert result.code == 0, result.refused
+    assert result.left_out == [("both", "0.7.0", "new")]
+    assert (
+        "left out of both dumps: 1 case(s) since 0.7.0, e.g. new"
+        in be.format_result(result).splitlines()
+    )
+
+
+@pytest.mark.parametrize("left_out", [False, True], ids=["same", "left-out"])
+def test_a_common_case_with_another_recipe_refuses(tmp_path, left_out):
+    """A case both dumps ran with different recipes makes them not
+    comparable, whether or not a case was left out beside it."""
+    ref, fork = pair()
+    fork["meta"]["params"] = "stm"
+    fork_cases = [fork, _new_case()] if left_out else [fork]
+    result = run(
+        tmp_path,
+        [ref],
+        fork_cases,
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0"} if left_out else None,
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    assert result.refused == ["the recipe of case c differs"]
+
+
+def test_since_names_a_release_and_only_fit_cases_carry_it():
+    """A ``since`` is a release of three numbers, on fit cases only: an
+    underflow or a utility case is dumped whatever the release."""
+    for case in be.build_cases():
+        if "since" in case:
+            parts = case["since"].split(".")
+            assert len(parts) == 3, case["name"]
+            assert all(p.isdecimal() for p in parts), case["name"]
+    for case in be.build_underflow_cases() + be.build_utility_cases():
+        assert "since" not in case, case["name"]
 
 
 def test_dump_refuses_to_run_with_threads_unpinned(tmp_path, monkeypatch):
@@ -765,7 +1097,8 @@ def test_cli_exit_status_follows_the_result(tmp_path, capsys):
     assert be.main(["compare", str(ref_dir), str(fork_dir)]) == 1
     out = capsys.readouterr().out
     assert "means_" in out
-    unknown = f"E{len(be.EXCEPTIONS) + 1}"
+    # An id never given: ids are not reused once an entry is deleted.
+    unknown = "E0"
     assert unknown not in be.EXCEPTIONS
     with pytest.raises(SystemExit):
         be.main(["compare", str(ref_dir), str(fork_dir), "--allow", unknown])
@@ -1621,23 +1954,49 @@ def _script(name):
     return (be.Path(be.__file__).parent / name).read_text()
 
 
+def _named_against(reference):
+    return [e for e, n in be.EXCEPTIONS.items() if n.reference == reference]
+
+
+def _ci_reference():
+    """``hmmcraft <version>`` of the release ``ci_bit_equality.sh`` names."""
+    lines = _script("ci_bit_equality.sh").splitlines()
+    (tag,) = [x for x in lines if x.startswith("ref_tag=")]
+    return "hmmcraft " + tag.split("=", 1)[1].removeprefix("v")
+
+
 def test_report_script_allows_every_exception():
-    """The comparison with hmmlearn 0.3.3 allows every exception."""
+    """The comparison with hmmlearn 0.3.3 allows every exception named
+    against it."""
     script = _script("ci_hmmlearn_report.sh")
     (line,) = [x for x in script.splitlines() if x.startswith("allow=")]
-    assert line.split("=", 1)[1].split(",") == list(be.EXCEPTIONS)
+    assert line.split("=", 1)[1].split(",") == _named_against(HMMLEARN)
 
 
-def test_ci_script_compares_with_no_exception_and_no_pickle():
+def test_ci_script_allows_the_entries_of_its_reference():
     """The blocking comparison, against a release of this package, allows
-    no exception and loads no pickled model."""
+    exactly the exceptions named against that release, and loads no
+    pickled model."""
     commands = [
         line
         for line in _script("ci_bit_equality.sh").splitlines()
         if not line.lstrip().startswith("#")
     ]
-    assert not [line for line in commands if "--allow" in line]
-    assert not [line for line in commands if "--load-pickles" in line]
+    (line,) = [x for x in commands if x.startswith("allow=")]
+    allow = [a for a in line.split("=", 1)[1].split(",") if a]
+    assert allow == _named_against(_ci_reference())
+    assert [x for x in commands if "--allow" in x] == [
+        '    "$work/dump_ref" "$work/dump_fork" --allow "$allow"'
+    ]
+    assert not [x for x in commands if "--load-pickles" in x]
+
+
+def test_every_entry_names_hmmlearn_or_the_ci_reference():
+    """Each entry is a difference from hmmlearn 0.3.3 or from the release
+    the blocking comparison uses: moving that reference leaves an entry of
+    the release before failing here until it is removed."""
+    references = {n.reference for n in be.EXCEPTIONS.values()}
+    assert references <= {HMMLEARN, _ci_reference()}
 
 
 def test_contraction_script_reads_the_report_script():

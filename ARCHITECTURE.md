@@ -492,9 +492,12 @@ fixed seed, with one thread, and compares every fitted array, the
 log-likelihood, both decodes and a drawn sample as bytes, not within a
 tolerance. The reference is the previous release, built from its commit
 (`ref_tag` in `scripts/ci_bit_equality.sh`); a change that moves a fit fails
-the check. Up to 0.6.0 the reference was hmmlearn 0.3.3; until 1.0 that
-comparison still runs, with the exceptions `DIFFERENCES.md` names, as a
-report that does not fail the cell.
+the check, unless an exception named against that release describes its
+shape. A case added for an option an older release lacks names the release it
+starts in: the older release's dump leaves it out, and `compare` reports it
+apart from the differences. Up to 0.6.0 the reference was hmmlearn 0.3.3;
+until 1.0 that comparison still runs, with the exceptions `DIFFERENCES.md`
+names, as a report that does not fail the cell.
 `DIFFERENCES.md` names the data and, for the comparison with hmmlearn 0.3.3,
 the versions, the platform and the results up to 0.6.0; the claim covers
 those checks and nothing beyond them. Both CI cells (`ci.yml`) run both

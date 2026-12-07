@@ -59,9 +59,10 @@ same variances as before.
 `scripts/bit_equality.py` fits a fixed list of models with a reference and
 with this package, each in its own environment, and compares the two sets of
 results byte for byte. The check that blocks a change takes the previous
-release of this package as its reference and allows no exception. Beside it,
-until 1.0, the same cases are compared with hmmlearn 0.3.3, with the
-exceptions E1 to E14 below, as a report that does not block.
+release of this package as its reference and allows only the exceptions
+named against that release, none now. Beside it, until 1.0, the same cases
+are compared with hmmlearn 0.3.3, with the exceptions E1 to E14 below, as a
+report that does not block.
 `scripts/test_bit_equality.py` tests the comparison itself: it must fail on a
 one-ulp change, a flipped state, a changed shape or a missing key, and each
 exception below must excuse its own difference and nothing else.
@@ -188,9 +189,25 @@ exception below must excuse its own difference and nothing else.
   on fixed arrays.
 * **Exceptions.** A difference is accepted only if its exception is passed to
   `--allow` and it has exactly the shape the exception describes. Anything
-  else is a difference. The exceptions E1 to E14 below are differences from
-  hmmlearn 0.3.3, and only the report passes them: `compare` refuses
-  `--allow` against a release of this package.
+  else is a difference. Each exception names the release it is a difference
+  from, and `compare` refuses `--allow` with an exception named against a
+  release other than the reference it is given. The exceptions E1 to E14
+  below are differences from hmmlearn 0.3.3, and only the report passes them.
+  The check against the previous release passes the exceptions named against
+  that release (`allow` in `scripts/ci_bit_equality.sh`), none now; the
+  release step that moves the reference removes them (`RELEASING.md`).
+* **Cases a release cannot run.** A case may name the release of this package
+  it was added in, when it uses an option an older release lacks. A dump of
+  hmmlearn, or of an older release of this package (a version of three
+  numbers, as a build from its tag records it), leaves that case out and
+  records it; a build between two releases runs every case. `compare` reports
+  such a case once, apart from the differences, without comparing it. A case
+  missing from one dump for any other reason makes the two dumps not
+  comparable. No case names a release now.
+
+### Exceptions of the comparison with the previous release
+
+None now.
 
 ### Exceptions of the comparison with hmmlearn 0.3.3
 
