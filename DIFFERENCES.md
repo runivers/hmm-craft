@@ -216,7 +216,7 @@ None now.
 | E1 | spherical `covars_` | the shape of `_covars_` and `covars_` of a spherical `GaussianHMM`; every value equal to 0.3.3's |
 | E2 | spherical `sample()` | rows drawn in a state other than the first, when there is more than one feature; the states and the first state's rows equal |
 | E3 | MAP decode | the log-probability, equal to the log of the posteriors 0.3.3 summed, recomputed from `predict_proba` |
-| E4 | covariances without means | `params` with `"c"` and not `"m"`: not compared, the fit must not raise and every array must be finite; the parameters this package adds are still compared (E6) |
+| E4 | covariances without means | `params` with `"c"` and not `"m"`: not compared, the fit must not raise and every array must be finite; the parameters this package adds (E6) and the state of numpy's global generator after the fit are still compared |
 | E5 | `normalize` axis 0 | zero-sum slices: NaN before, 0 now |
 | E6 | additions | `state_occupancy_`, the parameter `covars_floor` with value `None`, the parameter `kmeans_params` with value `None` and the parameter `n_threads` with value 1 |
 | E7 | scaling underflow | the underflow cases: 0.3.3 raises the underflow error and this package returns; a prediction on one sequence is finite and equal byte for byte to 0.3.3's result with `implementation="log"` (the MAP log-probability as E3 recomputes it); a fit must not raise and every array must be finite; the state of numpy's global generator after the fit is still compared |

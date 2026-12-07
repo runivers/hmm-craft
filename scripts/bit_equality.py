@@ -2151,9 +2151,15 @@ class _Case:
         if bad:
             self.problem("E4", f"non-finite in the fork: {bad}")
             return False
+        # The state of numpy's global generator is not a result of the fit:
+        # it stays compared, as the parameters this package adds do.
         for key in list(self.pending):
-            if key not in FORK_ONLY_ARRAYS and not key.startswith(
-                ("params:covars_floor", "params:kmeans_params")
+            if (
+                key not in FORK_ONLY_ARRAYS
+                and key not in _GLOBAL_RANDOM_KEYS
+                and not key.startswith(
+                    ("params:covars_floor", "params:kmeans_params")
+                )
             ):
                 self.pending.pop(key)
         self.result.fire("E4", self.name)

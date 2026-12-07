@@ -444,6 +444,21 @@ def test_e4_leaves_a_fork_parameter_to_e6(tmp_path, name, default, other):
     assert [d.key for d in result.differences] == ["params:" + name]
 
 
+def test_e4_leaves_the_global_generator_compared(tmp_path):
+    """E4 excuses the fitted arrays, not the state of numpy's global
+    generator: a fit that moved it is reported with every exception
+    allowed."""
+    ref, fork = pair(params="stc")
+    ref["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
+    with_occupancy(fork)
+    fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
+    fork["arrays"].update(_global_state(be.GLOBAL_SEED, 8))
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == GLOBAL_KEYS
+    assert result.fired["E4"] == 1
+
+
 def test_e4_stays_silent_when_the_two_fits_are_equal(tmp_path):
     ref, fork = pair(params="stc")
     result = run(tmp_path, [ref], [fork], allow=("E4",))
@@ -2384,6 +2399,15 @@ def _break_e9(ref, fork, change):
         value[0, 0] = np.nextafter(value[0, 0], np.inf)
     elif change == "model-random-state":
         fork["arrays"]["random_state_pos"] = np.asarray(5)
+    elif change == "one-key-moved":
+        # Both sides keep the seeded position: only the key is compared.
+        ref["arrays"]["global_random_pos"] = fork["arrays"][
+            "global_random_pos"
+        ]
+        moved = _global_state(be.GLOBAL_SEED + 1, 8)["global_random_key"]
+        fork["arrays"]["global_random_key"] = moved
+    elif change == "fork-lacks-key":
+        del fork["arrays"]["global_random_pos"]
 
 
 @pytest.mark.parametrize(
@@ -2406,6 +2430,18 @@ def _break_e9(ref, fork, change):
             {"random_state_pos"},
             2,
             id="model-random-state",
+        ),
+        pytest.param(
+            "one-key-moved",
+            {"E9", "global_random_key"},
+            0,
+            id="one-key-moved",
+        ),
+        pytest.param(
+            "fork-lacks-key",
+            {"E9", "global_random_pos"},
+            1,
+            id="fork-lacks-key",
         ),
     ],
 )
