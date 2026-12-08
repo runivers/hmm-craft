@@ -1,13 +1,18 @@
 name: release
 
-# Publishes to PyPI by trusted publishing: no stored credential exists in this
-# repository. A tag "v<version>" builds the 25 wheels and the sdist through
-# wheels.yml; the publish job then waits for the maintainer's approval of the
+# Publishes to PyPI by trusted publishing, then makes the GitHub release; no
+# stored credential exists in this repository. A tag "v<version>" builds the
+# 25 wheels and the sdist through wheels.yml, and the notes job takes the
+# version's notes from CHANGES.rst, so a tag without its section fails before
+# any upload. The publish job waits for the maintainer's approval of the
 # "pypi" environment before it uploads. It downloads only the artifacts whose
 # ids wheels.yml reports, as wheels.yml's twine job does: an artifact replaced
 # after its build job ran has another id and is not downloaded, and the count
 # of 25 wheels and one sdist fails. setuptools-scm takes the version from the
-# tag, and the publish job checks that every file carries it.
+# tag, and the publish job checks that every file carries it. The
+# github-release job, the only one that can write to the repository, then
+# downloads the same artifacts, writes SHA256SUMS and creates the release of
+# the tag with those files and the notes.
 
 on:
   push:
@@ -24,8 +29,22 @@ jobs:
     with:
       full: true
 
+  notes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+    - name: The release notes of the tag's version, from CHANGES.rst
+      env:
+        TAG: ${{ github.ref_name }}
+      run: python3 -I scripts/release_notes.py "${TAG#v}"
+
   publish:
-    needs: build
+    needs: [build, notes]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
@@ -89,3 +108,68 @@ jobs:
     - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
       with:
         packages-dir: dist/
+
+  github-release:
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write  # to create the release and attach its files
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+    # The ids publish checked and downloaded, in the same run: these are the
+    # files on PyPI. A wrong id fails the count below.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        artifact-ids: >-
+          ${{ needs.build.outputs.id-linux-x86_64 }},
+          ${{ needs.build.outputs.id-linux-aarch64 }},
+          ${{ needs.build.outputs.id-macos-arm64 }},
+          ${{ needs.build.outputs.id-macos-x86_64 }},
+          ${{ needs.build.outputs.id-windows-amd64 }},
+          ${{ needs.build.outputs.id-sdist }}
+        path: dist
+        merge-multiple: true
+    - name: Check the files and write SHA256SUMS
+      env:
+        TAG: ${{ github.ref_name }}
+      # Bare file names in C order, one line per file, as sha256sum writes
+      # them; checked once written.
+      run: |
+        version="${TAG#v}"
+        find dist -type f -print
+        test "$(find dist -type f -name '*.whl' | wc -l)" -eq 25
+        test "$(find dist -type f -name '*.tar.gz' | wc -l)" -eq 1
+        for f in dist/*; do
+          case "$(basename "$f")" in
+            "hmm_craft-$version-"*.whl | "hmm_craft-$version.tar.gz") ;;
+            *) echo "$f does not carry version $version" >&2; exit 1 ;;
+          esac
+        done
+        cd dist
+        mapfile -t names < <(find . -maxdepth 1 -type f -printf '%f\n' |
+          LC_ALL=C sort)
+        sha256sum -- "${names[@]}" > SHA256SUMS
+        test "$(wc -l < SHA256SUMS)" -eq 26
+        sha256sum --check --strict SHA256SUMS
+    - name: The release notes, from CHANGES.rst
+      env:
+        TAG: ${{ github.ref_name }}
+      # Outside dist, so that only the files above are attached.
+      run: |
+        python3 -I scripts/release_notes.py "${TAG#v}" \
+          > "$RUNNER_TEMP/notes.md"
+    - name: Create the GitHub release of the tag
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      # Published, not a draft. gh refuses a tag that is not on GitHub
+      # (--verify-tag) and a tag that already has a release, which is never
+      # edited here.
+      run: |
+        gh --version
+        gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          --title "hmm-craft ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" \
+          dist/*

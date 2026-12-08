@@ -4,6 +4,8 @@ message: >-
   hmm-craft is a fork of hmmlearn, whose authors are listed first.
 title: hmm-craft
 type: software
+version: "0.6.0"
+date-released: "2026-12-05"
 abstract: >-
   A fork of hmmlearn: hidden Markov models with a scikit-learn like API.
 authors:

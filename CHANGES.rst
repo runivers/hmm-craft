@@ -9,6 +9,7 @@ Unreleased
 
 - Changed: fits are checked to equal the previous release's, not hmmlearn 0.3.3's, which stays a
   report until 1.0; a fit may change without an option, named here and in DIFFERENCES.md.
+- Documented: CITATION.cff gives the version and its release date.
 
 Version 0.6.0
 ~~~~~~~~~~~~~
