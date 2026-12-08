@@ -430,8 +430,8 @@ class TestPoissonHMM:
             aic.append(h.aic(X))
             bic.append(h.bic(X))
 
-        assert np.all(aic) > 0
-        assert np.all(bic) > 0
+        assert np.all(np.asarray(aic) > 0)
+        assert np.all(np.asarray(bic) > 0)
         # AIC / BIC pick the right model occasionally
         # assert ns[np.argmin(aic)] == 2
         # assert ns[np.argmin(bic)] == 2

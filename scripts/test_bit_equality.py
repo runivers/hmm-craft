@@ -2572,6 +2572,10 @@ def _break_e10(ref, fork, change):
     elif change == "no-n-mix":
         for side in (ref, fork):
             del side["params"]["n_mix"]
+    elif change.startswith("reference-no-"):
+        del ref["arrays"][change.removeprefix("reference-no-")]
+    elif change.startswith("fork-no-"):
+        del fork["arrays"][change.removeprefix("fork-no-")]
 
 
 @pytest.mark.parametrize(
@@ -2589,6 +2593,17 @@ def _break_e10(ref, fork, change):
         ),
         pytest.param("fork-score", {"score"}, 2, id="fork-score"),
         pytest.param("no-n-mix", {"aic", "bic"}, 0, id="no-n-mix"),
+        pytest.param(
+            "reference-no-score",
+            {"score", "aic", "bic"},
+            0,
+            id="reference-no-score",
+        ),
+        pytest.param(
+            "reference-no-aic", {"aic", "bic"}, 0, id="reference-no-aic"
+        ),
+        pytest.param("reference-no-bic", {"bic"}, 1, id="reference-no-bic"),
+        pytest.param("fork-no-bic", {"bic"}, 1, id="fork-no-bic"),
     ],
 )
 def test_e10_fails_outside_its_shape(tmp_path, change, keys, fired):
@@ -2604,6 +2619,28 @@ def test_e10_fails_outside_its_shape(tmp_path, change, keys, fired):
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
     assert result.fired["E10"] == fired
+
+
+@pytest.mark.parametrize(
+    "n_components, n_mix", [(1, 3), (3, 1)], ids=["1x3", "3x1"]
+)
+def test_e10_excuses_nothing_where_its_term_is_zero(
+    tmp_path, n_components, n_mix
+):
+    """
+    With one state or one component ``(n_components - 1) * (n_mix - 1)`` is
+    0: ``aic`` and ``bic`` equal to the reference's are equal, and two more
+    free scalars are two differences that E10 does not excuse.
+    """
+    ref, fork = gmm_criteria_pair(n_components, n_mix)
+    result = run(tmp_path / "equal", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert not result.fired["E10"]
+    fork["arrays"].update(_criteria(ref["arrays"]["score"], N_REF + 2))
+    result = run(tmp_path / "more", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"aic", "bic"}
+    assert not result.fired["E10"]
 
 
 def test_e10_stays_silent_when_the_two_fits_are_equal(tmp_path):
@@ -3861,3 +3898,20 @@ def test_a_tied_then_full_case_fits_as_tied_then_as_full(build, fitted_as):
     be._fit(_PACKAGE, model, case, np.zeros((sum(LENGTHS), NF)), LENGTHS)
     assert model.fitted_as == fitted_as
     assert model.covariance_type == fitted_as[-1]
+
+
+def test_format_result_lists_exceptions_in_the_order_they_are_given():
+    """The exceptions a comparison fired or swapped print in the order
+    ``EXCEPTIONS`` gives them: E10 after E9, not between E1 and E2."""
+    result = be.Result()
+    result.ref_environment = copy.deepcopy(ENVIRONMENT)
+    result.fork_environment = copy.deepcopy(ENVIRONMENT)
+    for exception in ("E10", "E2", "E9", "E1"):
+        result.fire(exception, "c")
+    result.swapped["E12"] += 1
+    ids = [
+        line.split()[1]
+        for line in be.format_result(result).splitlines()
+        if line.startswith("exception ")
+    ]
+    assert ids == ["E1", "E2", "E9", "E10", "E12"]

@@ -440,8 +440,9 @@ class GaussianHMMTestMixin:
             aic.append(h.aic(X))
             bic.append(h.bic(X))
 
-        assert np.all(aic) > 0
-        assert np.all(bic) > 0
+        # The log-likelihood can be positive here, so the AIC can be negative.
+        assert np.all(np.isfinite(aic))
+        assert np.all(np.greater(bic, aic))
         # AIC / BIC pick the right model occasionally
         # assert ns[np.argmin(aic)] == self.n_components
         # assert ns[np.argmin(bic)] == self.n_components

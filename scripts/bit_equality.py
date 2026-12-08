@@ -2936,7 +2936,8 @@ def format_result(result):
             "byte for byte"
         )
         lines.extend(_left_out_lines(result))
-        for exception in sorted(set(result.fired) | set(result.swapped)):
+        named = set(result.fired) | set(result.swapped)
+        for exception in sorted(named, key=list(EXCEPTIONS).index):
             _, item, what = EXCEPTIONS[exception]
             count = result.fired[exception]
             done = []

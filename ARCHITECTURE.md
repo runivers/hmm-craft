@@ -257,9 +257,9 @@ the copy, so a pickle, `copy.copy` or `copy.deepcopy` taken while `fit` runs
 holds none and the running E-step keeps its own; `__setstate__` drops them
 from a state that holds them, as one written during `fit` by 0.5.0 could.
 
-It also sums the posteriors into `state_occupancy_`, the expected number of
-samples in each state. `BaseHMM` returns the summed log-likelihood as the
-lower bound; `VariationalBaseHMM` subtracts the KL divergences of its
+`_do_estep` also sums the posteriors into `state_occupancy_`, the expected
+number of samples in each state. `BaseHMM` returns the summed log-likelihood
+as the lower bound; `VariationalBaseHMM` subtracts the KL divergences of its
 posteriors from their priors, and runs the passes on subnormalized
 probabilities (`_estep_begin`).
 
@@ -510,44 +510,13 @@ The fork changes fits in two steps.
 
 **Step 1** is the fork up to 0.6.0: hmmlearn 0.3.3 under a new name,
 with newer minimum versions, wheels, CI, and the changes listed in
-`DIFFERENCES.md`. Four of them change a fit with every option at its
-default. One replaces a result that hmmlearn 0.3.3 computed wrongly or failed
-to compute (the Gaussian fit of covariances without means). Two keep
-parameters where hmmlearn 0.3.3 divided zero by zero and the fit ended with
-NaN parameters or raised: the mean and covariance of a `GaussianHMM` state
-that gets no posterior mass, and the covariance of a `GMMHMM` mixture
-component that gets none. The fourth makes
-repeatable a result that hmmlearn 0.3.3 left to memory placement on CPUs
-with AVX-512 and numpy before 2.0.2: the log-determinant of the `full` and
-`tied` log-densities is taken in place on a contiguous copy, which, as read
-from numpy's code, always gets numpy's vector loop there, whatever the
-allocator; its last bits can then differ from 0.3.3's.
-`GaussianHMM(covars_floor=...)` and the `kmeans_params` of the three k-means
-starts change fits only when set. With
-`implementation="scaling"`, a fit on a sequence whose scaled forward pass
-underflows returns here, where hmmlearn 0.3.3 raised the underflow error and
-computed no result (exception E7). A `PoissonHMM` fit with a non-zero
-`lambdas_prior` or `lambdas_weight` updates each state's rates with that
-state's own expected number of samples, where hmmlearn 0.3.3 used the number
-of all samples (exception E8). Where the k-means of a `GMMHMM` start gives a
-state fewer samples than `n_mix`, that state's means are drawn from
-`random_state`, where hmmlearn 0.3.3 drew them from numpy's global generator;
-in the check only the `GMMHMM` underflow fits reach it, from a fixed start, so
-only the state of numpy's global generator after the fit differs (exception
-E9). `aic` and `bic` of a `GMMHMM` count the free mixture weights of every
-state, where hmmlearn 0.3.3 counted those of one; no fit changes, and in the
-check only those two values differ (exception E10). A one-dimensional prior
-of `n_components` entries holds one entry per
-state, where hmmlearn 0.3.3 read it along the features; the check's
-`PoissonHMM` priors have equal entries and as many features as states, so both
-readings give them the same prior. A `GMMHMM` fit with a `weights_prior` below
-1 in which hmmlearn 0.3.3's update gave a state a negative mixture weight sets
-that state's negative numerators to 0 and divides by the sum of the others; the
-check has no such fit, and no exception for it. A fit that ends with a
-parameter its last M-step left NaN or infinite raises `ValueError` naming it,
-where hmmlearn 0.3.3 returned the model: no fitted value changes, and the check
-has no such fit. In the comparison with hmmlearn 0.3.3, every other fit
-equals 0.3.3's.
+`DIFFERENCES.md` under "Differences from hmmlearn 0.3.3". Each row of that
+table says what changes. Its last column names the option whose default
+keeps 0.3.3's result, or says "none" where no option does; some of the
+"none" rows change a fit. The same file lists the exceptions of the
+comparison with hmmlearn 0.3.3, which excuse the differences the check's
+cases reach, and the results recorded up to 0.6.0: equal to 0.3.3's apart
+from those exceptions, on the data and versions each result names.
 
 **Step 2** begins after 0.6.0. A change may move a fit, with an option or
 without one; each is named in `CHANGES.rst` and `DIFFERENCES.md` and ships in
