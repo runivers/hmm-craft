@@ -14,13 +14,14 @@
 # repository's history at ref_commit (the tag, when the clone has it, must
 # point there) and built with the same compiler and build settings as the
 # package, so a difference comes from the change and not from the build. The
-# comparison allows no exception: every difference fails. No pickled model is
-# loaded: a model saved by one minor release is not promised to load in
-# another (RELEASING.md). Both environments get the same Python and the same
-# numpy, scipy, scikit-learn and threadpoolctl; `compare` refuses to compare
-# otherwise. One thread, one seed. PYTHON names the interpreter (default
-# python3); MKVENV is the command that makes an environment with pip in it
-# (default "$PYTHON -m venv").
+# comparison allows only the exceptions that allow lists, those named against
+# that release in scripts/bit_equality.py (none now): every other difference
+# fails. No pickled model is loaded: a model saved by one minor release is not
+# promised to load in another (RELEASING.md). Both environments get the same
+# Python and the same numpy, scipy, scikit-learn and threadpoolctl; `compare`
+# refuses to compare otherwise. One thread, one seed. PYTHON names the
+# interpreter (default python3); MKVENV is the command that makes an
+# environment with pip in it (default "$PYTHON -m venv").
 #
 # The comparison with hmmlearn 0.3.3 is scripts/ci_hmmlearn_report.sh
 # WORKDIR, run after this script on the same WORKDIR.
@@ -33,6 +34,9 @@ mkvenv=${MKVENV:-"$python -m venv"}
 ref_tag=v0.6.0
 ref_commit=6089cf08aa8851a40394f1aec2dbe8f5eeb61004
 ref_version=${ref_tag#v}
+# The exceptions named against ref_tag, comma-separated; emptied when ref_tag
+# moves (RELEASING.md).
+allow=
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 case $cell in floor | latest) ;; *) echo "unknown cell: $cell" >&2; exit 2 ;; esac
@@ -197,7 +201,7 @@ echo "== bit equality against hmm-craft $ref_tag"
 "$work/fork/bin/python" -I scripts/bit_equality.py dump \
     --package hmmcraft --out "$work/dump_fork"
 "$work/fork/bin/python" -I scripts/bit_equality.py compare \
-    "$work/dump_ref" "$work/dump_fork"
+    "$work/dump_ref" "$work/dump_fork" --allow "$allow"
 
 # n_threads changes no fit: the fork's dumps with n_threads at 2 and 4 hold the
 # bytes of its one-thread dump (fit runs no more threads than the runner's

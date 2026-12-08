@@ -26,7 +26,8 @@ by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor,
 variational models fitted with one letter left out of ``params``, the
 models that drew their emission start from ``random_state`` fitted twice or
 sampled without it, and a ``GMMHMM`` fitted as ``tied`` and then as
-``full``) and their pickled models. It refuses to run unless the
+``full``) and their pickled models, and last the fits that reach the branches
+0.6.0 added, which name that release. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -34,8 +35,14 @@ table ``EXCEPTIONS`` names it, only if listed by ``--allow``, and only if it
 has exactly the shape that entry describes. Exit status of ``compare``: 0
 equal, 1 a difference, 2 the two dumps cannot be compared.
 
-The exceptions of ``EXCEPTIONS`` are differences from hmmlearn 0.3.3:
-``compare`` refuses ``--allow`` against a reference made by this package.
+Each entry of ``EXCEPTIONS`` names the reference it is a difference from
+(hmmlearn 0.3.3, or a release of this package): ``compare`` refuses
+``--allow`` naming an entry of another reference than the dump it is given.
+A fit case may name the first release of this package that runs it
+(``since``), the first with the option it uses or the branch it reaches: a
+dump of hmmlearn, or of an older release (a version of three numbers),
+leaves it out and records it, whether or not it could fit it, and
+``compare`` reports it apart from the differences, without comparing it.
 Only hmmlearn's dump writes the pickled models, and ``--load-pickles`` takes
 only such a dump: a model pickled by one minor release of this package is not
 promised to load in another (``RELEASING.md``).
@@ -89,46 +96,61 @@ THREAD_VARIABLES = (
 )
 DISTRIBUTIONS = {"hmmlearn": "hmmlearn", "hmmcraft": "hmm-craft"}
 
-# id -> (item, what it excuses). The rules are in ``_RULES`` below.
+# An entry of ``EXCEPTIONS``: the reference it is a difference from, written
+# as ``compare`` prints a dump's package and version, the item that made the
+# change, and what it excuses.
+Named = namedtuple("Named", "reference item what")
+HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
+
+# id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
+# never given twice; the last given is E14.
 EXCEPTIONS = {
-    "E1": (
+    "E1": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 589",
         "covars_ of a spherical GaussianHMM has one matrix per state",
     ),
-    "E2": (
+    "E2": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 589",
         (
             "sample() of a spherical GaussianHMM uses the variance of the "
             "state drawn"
         ),
     ),
-    "E3": (
+    "E3": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn issue 188",
         "the log-probability of decode(algorithm='map')",
     ),
-    "E4": (
+    "E4": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 573",
         "a GaussianHMM that updates covariances but not means fits",
     ),
-    "E5": (
+    "E5": Named(
+        HMMLEARN_REFERENCE,
         "hmmlearn pull request 584",
         "normalize(axis=0) of a zero-sum slice is 0, not NaN",
     ),
-    "E6": (
+    "E6": Named(
+        HMMLEARN_REFERENCE,
         "fork additions",
         (
             "state_occupancy_ and the covars_floor, kmeans_params and "
             "n_threads parameters"
         ),
     ),
-    "E7": (
+    "E7": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 40",
         (
             "a sequence that underflows with implementation='scaling' is "
             "computed with the log functions"
         ),
     ),
-    "E8": (
+    "E8": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 38",
         (
             "a PoissonHMM fit with a non-zero lambdas_prior or "
@@ -136,36 +158,42 @@ EXCEPTIONS = {
             "own mass"
         ),
     ),
-    "E9": (
+    "E9": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 43",
         (
             "the GMMHMM start draws the means of a cluster smaller than "
             "n_mix from random_state, not numpy's global generator"
         ),
     ),
-    "E10": (
+    "E10": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 45",
         (
             "aic and bic of a GMMHMM count the free mixture weights of "
             "every state, not of one"
         ),
     ),
-    "E11": (
+    "E11": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 35",
         (
             "n_iter, tol and verbose set after construction reach the "
             "monitor the constructor built"
         ),
     ),
-    "E12": (
+    "E12": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 36",
         "fit leaves random_state and n_trials as passed",
     ),
-    "E13": (
+    "E13": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 36",
         "fit leaves the GMMHMM priors as passed",
     ),
-    "E14": (
+    "E14": Named(
+        HMMLEARN_REFERENCE,
         "hmm-craft issue 46",
         (
             "a sequence of probability zero with implementation='scaling' "
@@ -575,6 +603,17 @@ _LETTERS_CLASSES = (
 )
 
 
+# The cases of the branches 0.6.0 added to the M-steps and to fit, each
+# carrying that release as its ``since``. Two starts move the fixed start:
+# "unreachable" sets the first state's start probability and every
+# transition into it to zero, each row then divided by its new sum;
+# "zero-weight" gives the second mixture component of the first state the
+# weight zero. Either leaves that state or component without posterior mass
+# in every iteration, whatever the data.
+_NAMED_SINCE = "0.6.0"
+_FIXED_STARTS = ("fixed", "unreachable", "zero-weight")
+
+
 def _covariances(cls):
     return COVARIANCE_TYPES if cls in _COVARIANCE_CLASSES else (None,)
 
@@ -594,6 +633,7 @@ def _added_case(
     twin=None,
     n_trials=N_TRIALS,
     n_mix=None,
+    since=None,
 ):
     stat_key = _CLASSES[cls][1]
     name = _case_name(cls, data, cov, start, impl, params, tol)
@@ -627,6 +667,8 @@ def _added_case(
         case["n_trials"] = n_trials
     if n_mix is not None:
         case["n_mix"] = n_mix
+    if since is not None:
+        case["since"] = since
     return case
 
 
@@ -782,7 +824,115 @@ def _added_cases():
         + letters_cases
         + refit_cases
         + leftover_cases
+        + _named_cases()
     )
+
+
+def _named_cases():
+    """
+    The cases of 0.6.0's branches, after every other fit: a state without
+    posterior mass (``empty-state``), a mixture component without it
+    (``empty-component``), a ``PoissonHMM`` prior of unequal entries per
+    state (``per-state-prior``) and ``VariationalGaussianHMM`` covariances
+    with kept means (``kept-means``).
+    """
+
+    def case(cls, data, cov, start, impl, family, prior=None, params=None):
+        return _added_case(
+            cls,
+            data,
+            cov,
+            start,
+            impl,
+            family,
+            prior,
+            params=params,
+            since=_NAMED_SINCE,
+        )
+
+    cases = []
+    for cov in COVARIANCE_TYPES:
+        for impl in IMPLEMENTATIONS:
+            cases += [
+                case(
+                    "GaussianHMM",
+                    "gauss3",
+                    cov,
+                    "unreachable",
+                    impl,
+                    "empty-state",
+                    params=params,
+                )
+                for params in ("stmc", "mc")
+            ]
+            cases += [
+                case(
+                    "GMMHMM",
+                    "gmm",
+                    cov,
+                    "unreachable",
+                    impl,
+                    "empty-state",
+                    params=params,
+                )
+                for params in (None, "c")
+            ]
+    cases += [
+        case(
+            "PoissonHMM",
+            "pois",
+            None,
+            "unreachable",
+            impl,
+            "empty-state",
+            "no-weight",
+        )
+        for impl in IMPLEMENTATIONS
+    ]
+    for cov in COVARIANCE_TYPES:
+        # A tied covariance divides by the state's mass, not the
+        # component's: only the clipped weights reach a branch.
+        priors = ("weak-weights",) if cov == "tied" else (None, "weak-weights")
+        cases += [
+            case(
+                "GMMHMM",
+                "gmm",
+                cov,
+                "zero-weight",
+                impl,
+                "empty-component",
+                prior,
+            )
+            for impl in IMPLEMENTATIONS
+            for prior in priors
+        ]
+    cases += [
+        case(
+            "PoissonHMM",
+            "pois",
+            None,
+            "fixed",
+            impl,
+            "per-state-prior",
+            "per-state",
+        )
+        for impl in IMPLEMENTATIONS
+    ]
+    # A tied fit runs no test of its scales.
+    cases += [
+        case(
+            "VariationalGaussianHMM",
+            "gauss3",
+            cov,
+            "seeded",
+            impl,
+            "kept-means",
+            params="stc",
+        )
+        for cov in ("spherical", "diag", "full")
+        for impl in IMPLEMENTATIONS
+    ]
+    return cases
 
 
 def _class_cases(cls, stat_key, families, variants):
@@ -920,7 +1070,7 @@ def _model_keywords(case):
         "implementation": case["impl"],
         "random_state": MODEL_SEED,
     }
-    if case["start"] in ("fixed", "lr"):
+    if case["start"] in (*_FIXED_STARTS, "lr"):
         kw["init_params"] = ""
     elif case["start"] == "lr-seeded":
         # The tutorial's left-right model: the start and transition matrix
@@ -951,7 +1101,11 @@ def _prior_keywords(case, truth):
     in hmmlearn's ``test_gmm_hmm``, 2 for both Poisson parameters.
     ``"weak"``: ``1 / n_components`` for the start and the transitions,
     ``"weak-emission"``: ``1 / n_features`` for the categorical emissions,
-    the variational models' defaults.
+    the variational models' defaults. For the cases of 0.6.0's branches:
+    ``"weak-weights"``, ``1 / n_mix`` for the mixture weights;
+    ``"per-state"``, twice the generating Poisson rates averaged over the
+    features, one unequal entry per state, with weight 2; ``"no-weight"``,
+    2 for the Poisson prior with weight 0.
     """
     prior = case.get("prior")
     nc = N_COMPONENTS
@@ -964,6 +1118,21 @@ def _prior_keywords(case, truth):
         return {
             "startprob_prior": np.full(nc, 1 / nc),
             "transmat_prior": np.full((nc, nc), 1 / nc),
+        }
+    if prior == "weak-weights":
+        # 1 / n_mix, below one as the weak set's 1 / n_components.
+        return {"weights_prior": np.full((nc, 2), 1 / 2)}
+    if prior == "per-state":
+        # The generating rates averaged over the features, with weight 2:
+        # one entry per state, unequal.
+        return {
+            "lambdas_prior": 2.0 * truth["lambdas"].mean(axis=1),
+            "lambdas_weight": np.full(nc, 2.0),
+        }
+    if prior == "no-weight":
+        return {
+            "lambdas_prior": np.full(nc, 2.0),
+            "lambdas_weight": np.zeros(nc),
         }
     if prior != "strong":
         raise ValueError(f"unknown prior set: {prior!r}")
@@ -1031,12 +1200,28 @@ def build_model(modules, case, data):
         model.set_params(**kw)
     else:
         model = cls(**kw)
-    if case["start"] in ("fixed", "lr"):
+    if case["start"] in (*_FIXED_STARTS, "lr"):
         _set_fixed_start(model, case, data["truth"])
+        _move_fixed_start(model, case)
     if case["start"] in ("lr", "lr-seeded"):
         model.startprob_ = data["truth"]["startprob"].copy()
         model.transmat_ = data["truth"]["transmat"].copy()
     return model
+
+
+def _move_fixed_start(model, case):
+    """Give the first state, or its second component, no posterior mass."""
+    if case["start"] == "unreachable":
+        startprob = np.array(model.startprob_)
+        transmat = np.array(model.transmat_)
+        startprob[0] = 0.0
+        transmat[:, 0] = 0.0
+        model.startprob_ = startprob / startprob.sum()
+        model.transmat_ = transmat / transmat.sum(axis=1)[:, None]
+    elif case["start"] == "zero-weight":
+        weights = np.array(model.weights_)
+        weights[0] = [1.0, 0.0]
+        model.weights_ = weights
 
 
 def _set_fixed_start(model, case, truth):
@@ -1517,10 +1702,11 @@ def _dump_utility(package, case):
 # ---------------------------------------------------------------------------
 
 
-def write_dump(out, environment, data_sha256, cases):
+def write_dump(out, environment, data_sha256, cases, left_out=None):
     """
-    Write ``cases`` (dicts ``meta``, ``arrays``, ``errors``, ``params``) and
-    ``environment`` under the directory ``out``.
+    Write ``cases`` (dicts ``meta``, ``arrays``, ``errors``, ``params``),
+    ``environment`` and ``left_out`` (the cases not run, ``{name: since}``)
+    under the directory ``out``.
     """
     out = Path(out)
     (out / "cases").mkdir(parents=True, exist_ok=True)
@@ -1539,6 +1725,7 @@ def write_dump(out, environment, data_sha256, cases):
         "environment": environment,
         "data_sha256": data_sha256,
         "cases": entries,
+        "left_out": left_out or {},
     }
     (out / "manifest.json").write_text(
         json.dumps(
@@ -1615,6 +1802,50 @@ def _environment(package, modules):
     }
 
 
+def _release(version):
+    """The tuple of a version of three decimal numbers, or ``None``."""
+    parts = version.split(".")
+    if len(parts) != 3 or not all(p.isdecimal() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def runs_case(since, package, version):
+    """
+    Whether a dump of ``package`` at ``version`` runs a case whose first
+    release is ``since``.
+
+    A case with no ``since`` always runs. ``since`` names a release of this
+    package, so hmmlearn runs none of them. A release of this package (a
+    version of three numbers, as a build from its tag records it) runs the
+    cases that name it or an older one; any other version is a build between
+    two releases, which runs every case of its own script. ``since`` is the
+    first release with the option the case uses or the branch it reaches,
+    which can be older than the release the case was written in.
+    """
+    if since is None:
+        return True
+    if package == "hmmlearn":
+        return False
+    release = _release(version)
+    return release is None or release >= _release(since)
+
+
+def _split_by_release(fits, package, version):
+    """
+    Split ``(index, case)`` pairs into those ``package`` at ``version`` runs
+    and ``{name: since}`` of those it leaves out.
+    """
+    kept, left_out = [], {}
+    for index, case in fits:
+        since = case.get("since")
+        if runs_case(since, package, version):
+            kept.append((index, case))
+        else:
+            left_out[case["name"]] = since
+    return kept, left_out
+
+
 def dump(package, out, load_pickles=None, n_threads=1):
     """
     Fit every case with ``package``, its models with ``n_threads`` (at most
@@ -1642,6 +1873,11 @@ def dump(package, out, load_pickles=None, n_threads=1):
     ]
     with threadpoolctl.threadpool_limits(limits=1):
         environment = _environment(package, modules)
+        # Each case keeps its index in the full list: hmmlearn's pickle files
+        # are named by it.
+        fits, left_out = _split_by_release(
+            fits, package, environment["package_version"]
+        )
         for index, case in fits:
             if _section(case) == "main":
                 results.append(
@@ -1695,12 +1931,13 @@ def dump(package, out, load_pickles=None, n_threads=1):
     for case in build_utility_cases():
         data_sha256[case["name"]] = _digest(case["input"])
     environment["pickles_loaded"] = load_pickles is not None
-    write_dump(out, environment, data_sha256, results)
+    write_dump(out, environment, data_sha256, results, left_out)
     n_fits = sum(r["meta"]["kind"] == "fit" for r in results)
     n_underflow = sum(r["meta"]["kind"] == "underflow" for r in results)
     print(
         f"wrote {len(results)} cases ({n_fits} fits, {n_underflow} "
         f"underflow cases) to {out}"
+        + (f", left out {len(left_out)}" if left_out else "")
     )
     return 0
 
@@ -1811,6 +2048,8 @@ class Result:
         self.swapped = Counter()
         self.n_cases = 0
         self.n_arrays = 0
+        # (side, since, name) of each case one dump or both left out.
+        self.left_out = []
         self.ref_environment = None
         self.fork_environment = None
 
@@ -1887,22 +2126,54 @@ def _refusals(ref, fork):
     fork_cases = {
         n: c for n, c in fork[1].items() if not n.startswith(_PICKLED)
     }
-    if set(ref_cases) != set(fork_cases):
-        reasons.append(
-            "the case lists differ: "
-            f"{sorted(set(ref_cases) ^ set(fork_cases))[:5]}"
-        )
-    else:
-        for name in ref_cases:
-            if ref_cases[name]["meta"] != fork_cases[name]["meta"]:
-                reasons.append(f"the recipe of case {name} differs")
-                break
+    unexplained, _ = _one_sided(ref, fork)
+    if unexplained:
+        reasons.append(f"the case lists differ: {unexplained[:5]}")
+    for name in ref_cases:
+        if name in fork_cases and (
+            ref_cases[name]["meta"] != fork_cases[name]["meta"]
+        ):
+            reasons.append(f"the recipe of case {name} differs")
+            break
     reasons.extend(
         f"{name} has no reference case"
         for name in fork[1]
         if name.startswith(_PICKLED) and name[len(_PICKLED) :] not in ref[1]
     )
     return reasons
+
+
+def _one_sided(ref, fork):
+    """
+    ``(unexplained, left_out)`` for the cases of one dump only.
+
+    A case of one dump only is explained when the other dump recorded leaving
+    it out for the ``since`` the case carries; ``left_out`` lists each such
+    case, and each case both dumps left out, as ``(side, since, name)``, the
+    side being the dump that left it out (``"both"``). ``unexplained`` is the
+    sorted list of the other names.
+    """
+    ref_left = ref[0].get("left_out", {})
+    fork_left = fork[0].get("left_out", {})
+    unexplained, left_out = [], []
+    for side, cases, other, other_left in (
+        ("reference", fork[1], ref[1], ref_left),
+        ("fork", ref[1], fork[1], fork_left),
+    ):
+        for name, case in cases.items():
+            if name.startswith(_PICKLED) or name in other:
+                continue
+            since = case["meta"].get("since")
+            if since is not None and other_left.get(name) == since:
+                left_out.append((side, since, name))
+            else:
+                unexplained.append(name)
+    left_out.extend(
+        ("both", since, name)
+        for name, since in ref_left.items()
+        if fork_left.get(name) == since
+    )
+    return sorted(unexplained), sorted(left_out)
 
 
 def _map_sum(posteriors, lengths, logged):
@@ -2038,9 +2309,15 @@ class _Case:
         if bad:
             self.problem("E4", f"non-finite in the fork: {bad}")
             return False
+        # The state of numpy's global generator is not a result of the fit:
+        # it stays compared, as the parameters this package adds do.
         for key in list(self.pending):
-            if key not in FORK_ONLY_ARRAYS and not key.startswith(
-                ("params:covars_floor", "params:kmeans_params")
+            if (
+                key not in FORK_ONLY_ARRAYS
+                and key not in _GLOBAL_RANDOM_KEYS
+                and not key.startswith(
+                    ("params:covars_floor", "params:kmeans_params")
+                )
             ):
                 self.pending.pop(key)
         self.result.fire("E4", self.name)
@@ -2682,6 +2959,32 @@ def _same_arrays(a, b):
     return set(a) == set(b) and all(_same(a[k], b[k]) for k in a)
 
 
+def _allow_refusal(reference, allow):
+    """
+    Why ``allow`` cannot be used against the dump whose environment is
+    ``reference``, or ``None``: every entry it names must be a difference
+    from that dump's package and version.
+    """
+    name = f"{reference.get('package')} {reference.get('package_version')}"
+    others = {}
+    for exception in allow:
+        entry = EXCEPTIONS.get(exception)
+        if entry is not None and entry.reference != name:
+            others.setdefault(entry.reference, []).append(exception)
+    if not others:
+        return None
+    named = "; ".join(
+        ", ".join(ids)
+        + (" is a difference" if len(ids) == 1 else " are differences")
+        + f" from {other}"
+        for other, ids in others.items()
+    )
+    return (
+        f"{named}; the reference is {name}: allow only the exceptions "
+        "named against it"
+    )
+
+
 def compare_dumps(ref_dir, fork_dir, allow=()):
     """
     Compare two dumps and return a ``Result``.
@@ -2693,18 +2996,18 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
     result.ref_environment = ref[0]["environment"]
     result.fork_environment = fork[0]["environment"]
     result.refused = _refusals(ref, fork)
-    reference = result.ref_environment
-    if allow and reference.get("package") != "hmmlearn":
-        result.refused.append(
-            "the exceptions are differences from hmmlearn 0.3.3; the "
-            f"reference is {reference.get('package')} "
-            f"{reference.get('package_version')}: compare it with no --allow"
-        )
+    refusal = _allow_refusal(result.ref_environment, allow)
+    if refusal:
+        result.refused.append(refusal)
     if result.refused:
         return result
+    _, result.left_out = _one_sided(ref, fork)
     allow = set(allow)
     for name, fork_case in fork[1].items():
-        ref_case = ref[1][name.removeprefix(_PICKLED)]
+        ref_case = ref[1].get(name.removeprefix(_PICKLED))
+        if ref_case is None:
+            # Left out of the reference: reported, not compared.
+            continue
         exception, twin = _twin(fork_case, ref[1], allow)
         before = len(result.differences)
         case = _Case(name, twin or ref_case, fork_case, allow, result)
@@ -2747,6 +3050,29 @@ def compare_dumps(ref_dir, fork_dir, allow=()):
     return result
 
 
+def _left_out_lines(result):
+    """One line per side and ``since`` of the cases a dump left out."""
+    groups = {}
+    for side, since, name in result.left_out:
+        groups.setdefault((side, since), []).append(name)
+    lines = []
+    for (side, since), names in sorted(groups.items()):
+        if side == "both":
+            where = "both dumps"
+        else:
+            env = (
+                result.ref_environment
+                if side == "reference"
+                else result.fork_environment
+            )
+            where = f"the {side} ({env['package']} {env['package_version']})"
+        lines.append(
+            f"left out of {where}: {len(names)} case(s) since {since}, "
+            f"e.g. {names[0]}"
+        )
+    return lines
+
+
 def format_result(result):
     """The text ``compare`` prints."""
     lines = []
@@ -2767,8 +3093,10 @@ def format_result(result):
             f"compared {result.n_cases} cases, {result.n_arrays} arrays "
             "byte for byte"
         )
-        for exception in sorted(set(result.fired) | set(result.swapped)):
-            item, what = EXCEPTIONS[exception]
+        lines.extend(_left_out_lines(result))
+        named = set(result.fired) | set(result.swapped)
+        for exception in sorted(named, key=list(EXCEPTIONS).index):
+            _, item, what = EXCEPTIONS[exception]
             count = result.fired[exception]
             done = []
             if exception == "E11":

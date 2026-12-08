@@ -225,6 +225,13 @@ _NEEDS_WIDER_LONG_DOUBLE = pytest.mark.skipif(
             np.float64,
         ),
         (lambda: np.array([np.inf, np.nan], np.float16), np.float32),
+        (
+            lambda: np.array(
+                [np.finfo(np.float64).max, -np.finfo(np.float64).max],
+                np.longdouble,
+            ),
+            np.float64,
+        ),
     ],
     ids=[
         "float16 C order",
@@ -232,13 +239,14 @@ _NEEDS_WIDER_LONG_DOUBLE = pytest.mark.skipif(
         "long double C order",
         "long double F order",
         "float16 inf and NaN",
+        "long double at float64's largest value",
     ],
 )
 def test_as_lapack_dtype_converts_float16_and_long_double(build, dtype):
     """A float16 array comes back as ``astype(float32)``, a finite long
-    double one within float64's range as ``astype(float64)``: the same
-    bytes, dtype and memory order, as a new array, with no floating-point
-    report."""
+    double one within float64's range (float64's largest value included) as
+    ``astype(float64)``: the same bytes, dtype and memory order, as a new
+    array, with no floating-point report."""
     a = build()
     handled = []
     with np.errstate(all="call", call=lambda kind, flag: handled.append(kind)):

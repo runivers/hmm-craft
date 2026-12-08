@@ -451,8 +451,8 @@ class GMMHMMTestMixin:
             aic.append(h.aic(X))
             bic.append(h.bic(X))
 
-        assert np.all(aic) > 0
-        assert np.all(bic) > 0
+        assert np.all(np.asarray(aic) > 0)
+        assert np.all(np.asarray(bic) > 0)
         # AIC / BIC pick the right model occasionally
         # assert ns[np.argmin(aic)] == self.n_components
         # assert ns[np.argmin(bic)] == self.n_components
@@ -750,6 +750,20 @@ _FREE_SCALARS = {
         "w": 18,
         "c": {"spherical": 20, "diag": 40, "full": 60, "tied": 6},
     },
+    (1, 3): {
+        "s": 0,
+        "t": 0,
+        "m": 6,
+        "w": 2,
+        "c": {"spherical": 3, "diag": 6, "full": 9, "tied": 3},
+    },
+    (3, 1): {
+        "s": 2,
+        "t": 6,
+        "m": 6,
+        "w": 0,
+        "c": {"spherical": 3, "diag": 6, "full": 9, "tied": 9},
+    },
 }
 
 
@@ -779,8 +793,13 @@ def _gmm_with_params(n_components, n_mix, covariance_type, **kwargs):
 )
 @pytest.mark.parametrize(
     "n_components, n_mix",
-    [(3, 2), (2, 10)],
-    ids=["3-states-2-components", "2-states-10-components"],
+    [(3, 2), (2, 10), (1, 3), (3, 1)],
+    ids=[
+        "3-states-2-components",
+        "2-states-10-components",
+        "1-state-3-components",
+        "3-states-1-component",
+    ],
 )
 def test_criteria_count_the_free_weights_of_every_state(
     n_components, n_mix, covariance_type

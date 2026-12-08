@@ -1601,7 +1601,7 @@ def _estep(model, X, lengths, state):
             )
         else:
             got = {
-                name: np.asarray(value).tobytes()
+                name: value_bytes(np.asarray(value))
                 for name, value in stats.items()
             }
             got["logprob"] = np.float64(logprob).tobytes()
@@ -2060,7 +2060,7 @@ MIXTURE_FACTOR_CASES = {
         _changed(lambda model, X: _one_row(np.inf)(model, X.astype("g"))),
         True,
     ),
-    "one component fewer in a state": (
+    "one component fewer per state": (
         _changed(_one_component_fewer),
         False,
     ),
@@ -2075,7 +2075,7 @@ def _mixture_case(name, covariance_type):
     build, held = MIXTURE_FACTOR_CASES[name]
     with np.errstate(all="ignore"):
         model, X = build(covariance_type)
-    if name == "one component fewer in a state" and covariance_type == "tied":
+    if name == "one component fewer per state" and covariance_type == "tied":
         held = True
     return model, X, held
 

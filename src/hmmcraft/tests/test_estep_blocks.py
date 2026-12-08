@@ -22,6 +22,7 @@ from scipy import linalg, special
 from hmmcraft import _emissions, _hmmc, base, hmm, stats, vhmm
 from hmmcraft.base import BaseHMM
 
+from . import value_bytes
 from .test_base import (
     IMPOSSIBLE,
     UNDERFLOW_FIT_CASES,
@@ -268,7 +269,8 @@ def _estep(model, X, lengths, state):
     def estep():
         stats, logprob = model._do_estep(X, lengths)
         got = {
-            name: np.asarray(value).tobytes() for name, value in stats.items()
+            name: value_bytes(np.asarray(value))
+            for name, value in stats.items()
         }
         got["logprob"] = (
             type(logprob).__name__,

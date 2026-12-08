@@ -1,12 +1,14 @@
 """
 Tests of the bit-equality check itself.
 
-A check that cannot fail is not a check: every test here builds two small
-dumps with the script's own writer, in memory-sized numpy arrays and with no
-package installed, perturbs one side by the smallest possible amount and
-expects ``compare_dumps`` to name exactly that difference. The exceptions are
-tested the other way round: each excuses its own shape of difference and
-nothing else.
+A check that cannot fail is not a check: every test of ``compare`` builds
+two small dumps with the script's own writer, in memory-sized numpy arrays and
+with no package installed, perturbs one side by the smallest possible amount
+and expects ``compare_dumps`` to name exactly that difference. The exceptions
+are tested the other way round: each excuses its own shape of difference and
+nothing else. The tests of the cases of the branches 0.6.0 added fit them with
+the installed package, to show that each reaches its branch; without the
+package they are skipped.
 
 Run with ``python -m pytest scripts/test_bit_equality.py``.
 """
@@ -17,6 +19,7 @@ import json
 import pickle
 import sys
 import types
+import warnings
 from collections import Counter
 
 import bit_equality as be
@@ -121,12 +124,16 @@ def fit_case(name, cov="diag", params="stmc", cls="GaussianHMM", nf=NF):
     }
 
 
-def make_dump(path, cases, environment=None, data_sha256=None):
+def make_dump(path, cases, environment=None, data_sha256=None, left_out=None):
+    # ``left_out`` is passed only when set, so a dump of no left-out case is
+    # written as ``write_dump``'s default writes it.
+    extra = {} if left_out is None else {"left_out": left_out}
     be.write_dump(
         path,
         environment or copy.deepcopy(ENVIRONMENT),
         data_sha256 or DATA_SHA256,
         cases,
+        **extra,
     )
     return path
 
@@ -137,12 +144,14 @@ def run(tmp_path, ref_cases, fork_cases, allow=(), **kwargs):
         ref_cases,
         kwargs.get("ref_env"),
         kwargs.get("ref_data"),
+        kwargs.get("ref_left_out"),
     )
     fork = make_dump(
         tmp_path / "fork",
         fork_cases,
         kwargs.get("fork_env"),
         kwargs.get("fork_data"),
+        kwargs.get("fork_left_out"),
     )
     return be.compare_dumps(ref, fork, allow)
 
@@ -438,6 +447,21 @@ def test_e4_leaves_a_fork_parameter_to_e6(tmp_path, name, default, other):
     assert [d.key for d in result.differences] == ["params:" + name]
 
 
+def test_e4_leaves_the_global_generator_compared(tmp_path):
+    """E4 excuses the fitted arrays, not the state of numpy's global
+    generator: a fit that moved it is reported with every exception
+    allowed."""
+    ref, fork = pair(params="stc")
+    ref["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
+    with_occupancy(fork)
+    fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
+    fork["arrays"].update(_global_state(be.GLOBAL_SEED, 8))
+    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == GLOBAL_KEYS
+    assert result.fired["E4"] == 1
+
+
 def test_e4_stays_silent_when_the_two_fits_are_equal(tmp_path):
     ref, fork = pair(params="stc")
     result = run(tmp_path, [ref], [fork], allow=("E4",))
@@ -642,12 +666,22 @@ def test_one_ulp_fails_against_a_release_of_this_package(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "allow", [("E6",), tuple(be.EXCEPTIONS)], ids=["one", "every"]
+    "allow",
+    [
+        ("E6",),
+        tuple(
+            e
+            for e, n in be.EXCEPTIONS.items()
+            if n.reference == be.HMMLEARN_REFERENCE
+        ),
+    ],
+    ids=["one", "every"],
 )
 def test_a_release_reference_refuses_every_exception(tmp_path, allow):
-    """The exceptions are differences from hmmlearn 0.3.3: against a
-    reference made by this package, ``--allow`` is refused (exit 2, no case
-    compared); the same dumps with no exception compare."""
+    """The exceptions named against hmmlearn 0.3.3, against a reference made
+    by this package: ``--allow`` is refused (exit 2, no case compared) with
+    one reason naming them and the reference; the same dumps with no
+    exception compare."""
     ref, fork = pair()
     ref_dir = make_dump(tmp_path / "ref", [ref], _release_environment("0.6.0"))
     fork_dir = make_dump(
@@ -658,9 +692,325 @@ def test_a_release_reference_refuses_every_exception(tmp_path, allow):
     assert result.n_cases == 0
     (reason,) = result.refused
     assert "hmmlearn 0.3.3" in reason
+    assert "the reference is hmmcraft 0.6.0" in reason
+    assert reason.startswith(", ".join(allow) + " ")
     argv = ["compare", str(ref_dir), str(fork_dir)]
     assert be.main([*argv, "--allow", ",".join(allow)]) == 2
     assert be.main(argv) == 0
+
+
+# Exceptions named against a release, cases that name a release ------------
+
+HMMLEARN = "hmmlearn 0.3.3"
+HMMLEARN_IDS = tuple(f"E{n}" for n in range(1, 15))
+FORK_BUILD = "0.6.0.post3+g0123abc"
+
+
+def _rule_e99(case, key):
+    """The test entry's rule: ``means_`` moved by one ulp at ``[1, 0]``."""
+    if key != "means_":
+        return False
+    a, b = case.ref["arrays"][key], case.fork["arrays"][key]
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    moved = a != b
+    if moved.sum() != 1 or not moved[1, 0]:
+        return False
+    if np.nextafter(a[1, 0], b[1, 0]) != b[1, 0]:
+        return False
+    case.excuse("E99", key)
+    return True
+
+
+@pytest.fixture
+def release_entry(monkeypatch):
+    """An entry ``E99`` named against hmmcraft 0.6.0, with its rule."""
+    entry = be.Named("hmmcraft 0.6.0", "test", "means_ moved by one ulp")
+    monkeypatch.setitem(be.EXCEPTIONS, "E99", entry)
+    monkeypatch.setattr(be, "_KEY_RULES", (*be._KEY_RULES, ("E99", _rule_e99)))
+
+
+def _one_ulp(case, key, index):
+    value = case["arrays"][key]
+    value[index] = np.nextafter(value[index], np.inf)
+
+
+@pytest.mark.parametrize(
+    "since, package, version, runs",
+    [
+        (None, "hmmcraft", "0.6.0", True),
+        ("0.7.0", "hmmlearn", "0.3.3", False),
+        ("0.7.0", "hmmcraft", "0.6.0", False),
+        ("0.10.0", "hmmcraft", "0.9.0", False),
+        ("0.7.0", "hmmcraft", "0.7.0", True),
+        ("0.7.0", "hmmcraft", "0.10.0", True),
+        ("0.6.0", "hmmcraft", "0.6.0", True),
+        ("0.7.0", "hmmcraft", "0.6.0.post3+g0123abc", True),
+        ("0.7.0", "hmmcraft", "0.6.0.post3+g0123abc.d20260101", True),
+        ("0.7.0", "hmmcraft", "0+unknown", True),
+    ],
+)
+def test_runs_case_by_release(since, package, version, runs):
+    """A case whose first release is ``since`` runs in a dump of this package
+    at a release no older than it, never in hmmlearn's, and always in a build
+    between two releases, whose recorded version is not three numbers."""
+    assert be.runs_case(since, package, version) is runs
+
+
+def test_split_by_release_keeps_the_index():
+    """The cases a release lacks are left out with their ``since``; the
+    others keep the index they had in the full list."""
+    cases = [
+        fit_case("a")["meta"],
+        fit_case("b")["meta"],
+        fit_case("c")["meta"],
+    ]
+    cases[1]["since"] = "0.7.0"
+    fits = list(enumerate(cases))
+    kept, left_out = be._split_by_release(fits, "hmmcraft", "0.6.0")
+    assert [(i, c["name"]) for i, c in kept] == [(0, "a"), (2, "c")]
+    assert left_out == {"b": "0.7.0"}
+    kept, left_out = be._split_by_release(fits, "hmmcraft", FORK_BUILD)
+    assert [i for i, _ in kept] == [0, 1, 2]
+    assert left_out == {}
+    kept, left_out = be._split_by_release(fits, "hmmlearn", "0.3.3")
+    assert [i for i, _ in kept] == [0, 2]
+    assert left_out == {"b": "0.7.0"}
+
+
+def test_a_release_entry_excuses_its_shape_and_nothing_else(
+    tmp_path, release_entry
+):
+    """An entry named against the reference excuses its own shape of
+    difference, only when allowed, and nothing beside it."""
+    envs = {
+        "ref_env": _release_environment("0.6.0"),
+        "fork_env": _release_environment(FORK_BUILD),
+    }
+    ref, fork = pair()
+    _one_ulp(fork, "means_", (1, 0))
+    result = run(tmp_path / "on", [ref], [fork], allow=("E99",), **envs)
+    assert result.code == 0, result.differences
+    assert result.fired["E99"] == 1
+    assert be.format_result(result).endswith(
+        "result: equal apart from the named exceptions (exit 0)"
+    )
+    result = run(tmp_path / "off", [ref], [fork], **envs)
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+    _one_ulp(fork, "transmat_", (0, 1))
+    result = run(tmp_path / "beside", [ref], [fork], allow=("E99",), **envs)
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [
+        ("c", "transmat_")
+    ]
+    ref, fork = pair()
+    _one_ulp(fork, "means_", (0, 1))
+    result = run(tmp_path / "elsewhere", [ref], [fork], allow=("E99",), **envs)
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+
+
+@pytest.mark.parametrize(
+    "allow, version, named, other",
+    [
+        (("E99",), HMMLEARN, "E99", "hmmcraft 0.6.0"),
+        (("E99",), "hmmcraft 0.5.0", "E99", "hmmcraft 0.6.0"),
+        (("E99",), "hmmcraft 0.6.0.post1", "E99", "hmmcraft 0.6.0"),
+        (("E6", "E99"), "hmmcraft 0.6.0", "E6", HMMLEARN),
+    ],
+    ids=["E99-hmmlearn", "E99-older", "E99-build", "both"],
+)
+def test_an_entry_is_refused_against_another_reference(
+    tmp_path, release_entry, allow, version, named, other
+):
+    """``--allow`` naming an entry of another reference is refused (exit 2,
+    no case compared), with one reason naming that entry and its reference
+    and no entry of the dump's own reference."""
+    package, package_version = version.split(" ")
+    env = dict(
+        copy.deepcopy(ENVIRONMENT),
+        package=package,
+        package_version=package_version,
+    )
+    ref, fork = pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=allow,
+        ref_env=env,
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    (reason,) = result.refused
+    assert named in reason
+    assert other in reason
+    assert version in reason
+    if len(allow) > 1:
+        assert "E99" not in reason
+
+
+def _new_case(since="0.7.0", name="new"):
+    case = fit_case(name)
+    case["meta"]["since"] = since
+    return case
+
+
+@pytest.mark.parametrize(
+    "ref_env, allow",
+    [(None, HMMLEARN_IDS), (_release_environment("0.6.0"), ())],
+    ids=["hmmlearn", "release"],
+)
+def test_a_case_left_out_by_the_reference_is_reported(
+    tmp_path, ref_env, allow
+):
+    """A case the reference left out for its ``since`` is reported once,
+    apart from the differences, and not compared; the verdict holds."""
+    ref, fork = pair()
+    if ref_env is None:
+        # Against hmmlearn, E6 wants this package's state occupancy.
+        fork = with_occupancy(fork)
+    result = run(
+        tmp_path,
+        [ref],
+        [fork, _new_case()],
+        allow=allow,
+        ref_env=ref_env,
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0"},
+    )
+    assert result.code == 0, result.refused
+    assert result.n_cases == 1
+    assert result.left_out == [("reference", "0.7.0", "new")]
+    text = be.format_result(result)
+    label = HMMLEARN if ref_env is None else "hmmcraft 0.6.0"
+    line = (
+        f"left out of the reference ({label}): 1 case(s) since 0.7.0, e.g. new"
+    )
+    assert text.splitlines().count(line) == 1
+    plain = run(
+        tmp_path / "plain",
+        [ref],
+        [fork],
+        allow=allow,
+        ref_env=ref_env,
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert text.splitlines()[-1] == be.format_result(plain).splitlines()[-1]
+
+
+def test_a_moved_array_fails_beside_a_left_out_case(tmp_path):
+    """A left-out case excuses nothing in the cases compared."""
+    ref, fork = pair()
+    _one_ulp(fork, "means_", (1, 0))
+    result = run(
+        tmp_path,
+        [ref],
+        [fork, _new_case()],
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0"},
+    )
+    assert result.code == 1
+    assert [(d.case, d.key) for d in result.differences] == [("c", "means_")]
+    text = be.format_result(result)
+    assert (
+        "left out of the reference (hmmcraft 0.6.0): 1 case(s) since 0.7.0, "
+        "e.g. new"
+    ) in text.splitlines()
+
+
+@pytest.mark.parametrize(
+    "stray_since, ref_left_out",
+    [
+        (None, {}),
+        ("0.6.0", {}),
+        ("0.7.0", {"stray": "0.8.0"}),
+        ("reference-only", {}),
+    ],
+    ids=["no-since", "ran-by-reference", "other-since", "reference-only"],
+)
+def test_a_case_on_one_side_only_is_refused_unless_left_out(
+    tmp_path, stray_since, ref_left_out
+):
+    """A case on one side only, which the other dump did not record leaving
+    out for the ``since`` the case carries, makes the dumps not comparable;
+    the reason names it and no case that was left out."""
+    ref, fork = pair()
+    ref_cases, fork_cases = [ref], [fork, _new_case()]
+    if stray_since == "reference-only":
+        ref_cases.append(fit_case("stray"))
+    else:
+        stray = fit_case("stray")
+        if stray_since is not None:
+            stray["meta"]["since"] = stray_since
+        fork_cases.append(stray)
+    result = run(
+        tmp_path,
+        ref_cases,
+        fork_cases,
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0", **ref_left_out},
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    (reason,) = result.refused
+    assert "the case lists differ" in reason
+    assert "stray" in reason
+    assert "new" not in reason
+
+
+def test_a_case_left_out_of_both_dumps_is_reported(tmp_path):
+    """Two dumps that both left a case out compare, and say so."""
+    ref, fork = pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        ref_left_out={"new": "0.7.0"},
+        fork_left_out={"new": "0.7.0"},
+    )
+    assert result.code == 0, result.refused
+    assert result.left_out == [("both", "0.7.0", "new")]
+    assert (
+        "left out of both dumps: 1 case(s) since 0.7.0, e.g. new"
+        in be.format_result(result).splitlines()
+    )
+
+
+@pytest.mark.parametrize("left_out", [False, True], ids=["same", "left-out"])
+def test_a_common_case_with_another_recipe_refuses(tmp_path, left_out):
+    """A case both dumps ran with different recipes makes them not
+    comparable, whether or not a case was left out beside it."""
+    ref, fork = pair()
+    fork["meta"]["params"] = "stm"
+    fork_cases = [fork, _new_case()] if left_out else [fork]
+    result = run(
+        tmp_path,
+        [ref],
+        fork_cases,
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+        ref_left_out={"new": "0.7.0"} if left_out else None,
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    assert result.refused == ["the recipe of case c differs"]
+
+
+def test_since_names_a_release_and_only_fit_cases_carry_it():
+    """A ``since`` is a release of three numbers, on fit cases only: an
+    underflow or a utility case is dumped whatever the release."""
+    for case in be.build_cases():
+        if "since" in case:
+            parts = case["since"].split(".")
+            assert len(parts) == 3, case["name"]
+            assert all(p.isdecimal() for p in parts), case["name"]
+    for case in be.build_underflow_cases() + be.build_utility_cases():
+        assert "since" not in case, case["name"]
 
 
 def test_dump_refuses_to_run_with_threads_unpinned(tmp_path, monkeypatch):
@@ -765,7 +1115,8 @@ def test_cli_exit_status_follows_the_result(tmp_path, capsys):
     assert be.main(["compare", str(ref_dir), str(fork_dir)]) == 1
     out = capsys.readouterr().out
     assert "means_" in out
-    unknown = f"E{len(be.EXCEPTIONS) + 1}"
+    # An id never given: ids are not reused once an entry is deleted.
+    unknown = "E0"
     assert unknown not in be.EXCEPTIONS
     with pytest.raises(SystemExit):
         be.main(["compare", str(ref_dir), str(fork_dir), "--allow", unknown])
@@ -815,7 +1166,16 @@ ADDED_FAMILIES = {
     "refit": 12,
     "leftover": 4,
 }
-N_ADDED_CASES = sum(ADDED_FAMILIES.values())
+# The cases of the branches 0.6.0 added, after the added families; each names
+# that release as its ``since``.
+NAMED_FAMILIES = {
+    "empty-state": 34,
+    "empty-component": 14,
+    "per-state-prior": 2,
+    "kept-means": 6,
+}
+N_NAMED_CASES = sum(NAMED_FAMILIES.values())
+N_ADDED_CASES = sum(ADDED_FAMILIES.values()) + N_NAMED_CASES
 # SHA-256 of the JSON of the first N_OLD_CASES recipes (keys sorted), and
 # ``_digest`` of the old data families (names sorted, X then lengths), taken
 # before the added families existed: adding them moves no old case.
@@ -1027,7 +1387,10 @@ def test_added_families_follow_every_old_case():
     old, added = cases[:N_OLD_CASES], cases[N_OLD_CASES:]
     assert len(added) == N_ADDED_CASES
     assert not any("family" in c for c in old)
-    assert Counter(c["family"] for c in added) == ADDED_FAMILIES
+    assert Counter(c["family"] for c in added) == {
+        **ADDED_FAMILIES,
+        **NAMED_FAMILIES,
+    }
     assert [i for i, _ in _added_cases()] == list(
         range(N_OLD_CASES, N_OLD_CASES + N_ADDED_CASES)
     )
@@ -1047,7 +1410,9 @@ def test_prior_keywords_take_the_documented_shapes():
     """The prior keywords of each added case, at the shapes the classes
     document: a Dirichlet prior of 10 * p + 2 on probabilities p, the
     generating means and covariances, mixture weights that leave no weight
-    negative, equal Poisson entries; the weak sets below one."""
+    negative, equal Poisson entries; the weak sets below one; for the cases
+    of 0.6.0's branches, mixture weights of 1 / n_mix, Poisson entries of
+    one per state, unequal, and Poisson entries of weight zero."""
     data = _all_data()
     nc = be.N_COMPONENTS
     seen = Counter()
@@ -1063,6 +1428,27 @@ def test_prior_keywords_take_the_documented_shapes():
             assert set(kw) == {"emissionprob_prior"}
             assert kw["emissionprob_prior"].shape == (nc, 4)
             assert (kw["emissionprob_prior"] == 1 / 4).all()
+            continue
+        if prior == "weak-weights":
+            assert cls == "GMMHMM"
+            assert set(kw) == {"weights_prior"}
+            assert kw["weights_prior"].shape == (nc, 2)
+            assert (kw["weights_prior"] == 1 / 2).all()
+            continue
+        if prior in ("per-state", "no-weight"):
+            assert cls == "PoissonHMM"
+            assert set(kw) == {"lambdas_prior", "lambdas_weight"}
+            for value in kw.values():
+                assert value.shape == (nc,)
+            if prior == "per-state":
+                assert np.array_equal(
+                    kw["lambdas_prior"], 2.0 * truth["lambdas"].mean(axis=1)
+                )
+                assert len(set(kw["lambdas_prior"])) == nc
+                assert (kw["lambdas_weight"] == 2.0).all()
+            else:
+                assert (kw["lambdas_prior"] == 2.0).all()
+                assert (kw["lambdas_weight"] == 0.0).all()
             continue
         assert kw["startprob_prior"].shape == (nc,)
         assert kw["transmat_prior"].shape == (nc, nc)
@@ -1123,7 +1509,15 @@ def test_prior_keywords_take_the_documented_shapes():
         else:
             assert cls == "MultinomialHMM"
             assert rest == {}
-    assert set(seen) == {None, "strong", "weak", "weak-emission"}
+    assert set(seen) == {
+        None,
+        "strong",
+        "weak",
+        "weak-emission",
+        "weak-weights",
+        "per-state",
+        "no-weight",
+    }
 
 
 def test_added_data_are_reproducible_and_leave_the_old_untouched():
@@ -1621,23 +2015,49 @@ def _script(name):
     return (be.Path(be.__file__).parent / name).read_text()
 
 
+def _named_against(reference):
+    return [e for e, n in be.EXCEPTIONS.items() if n.reference == reference]
+
+
+def _ci_reference():
+    """``hmmcraft <version>`` of the release ``ci_bit_equality.sh`` names."""
+    lines = _script("ci_bit_equality.sh").splitlines()
+    (tag,) = [x for x in lines if x.startswith("ref_tag=")]
+    return "hmmcraft " + tag.split("=", 1)[1].removeprefix("v")
+
+
 def test_report_script_allows_every_exception():
-    """The comparison with hmmlearn 0.3.3 allows every exception."""
+    """The comparison with hmmlearn 0.3.3 allows every exception named
+    against it."""
     script = _script("ci_hmmlearn_report.sh")
     (line,) = [x for x in script.splitlines() if x.startswith("allow=")]
-    assert line.split("=", 1)[1].split(",") == list(be.EXCEPTIONS)
+    assert line.split("=", 1)[1].split(",") == _named_against(HMMLEARN)
 
 
-def test_ci_script_compares_with_no_exception_and_no_pickle():
+def test_ci_script_allows_the_entries_of_its_reference():
     """The blocking comparison, against a release of this package, allows
-    no exception and loads no pickled model."""
+    exactly the exceptions named against that release, and loads no
+    pickled model."""
     commands = [
         line
         for line in _script("ci_bit_equality.sh").splitlines()
         if not line.lstrip().startswith("#")
     ]
-    assert not [line for line in commands if "--allow" in line]
-    assert not [line for line in commands if "--load-pickles" in line]
+    (line,) = [x for x in commands if x.startswith("allow=")]
+    allow = [a for a in line.split("=", 1)[1].split(",") if a]
+    assert allow == _named_against(_ci_reference())
+    assert [x for x in commands if "--allow" in x] == [
+        '    "$work/dump_ref" "$work/dump_fork" --allow "$allow"'
+    ]
+    assert not [x for x in commands if "--load-pickles" in x]
+
+
+def test_every_entry_names_hmmlearn_or_the_ci_reference():
+    """Each entry is a difference from hmmlearn 0.3.3 or from the release
+    the blocking comparison uses: moving that reference leaves an entry of
+    the release before failing here until it is removed."""
+    references = {n.reference for n in be.EXCEPTIONS.values()}
+    assert references <= {HMMLEARN, _ci_reference()}
 
 
 def test_contraction_script_reads_the_report_script():
@@ -2025,6 +2445,15 @@ def _break_e9(ref, fork, change):
         value[0, 0] = np.nextafter(value[0, 0], np.inf)
     elif change == "model-random-state":
         fork["arrays"]["random_state_pos"] = np.asarray(5)
+    elif change == "one-key-moved":
+        # Both sides keep the seeded position: only the key is compared.
+        ref["arrays"]["global_random_pos"] = fork["arrays"][
+            "global_random_pos"
+        ]
+        moved = _global_state(be.GLOBAL_SEED + 1, 8)["global_random_key"]
+        fork["arrays"]["global_random_key"] = moved
+    elif change == "fork-lacks-key":
+        del fork["arrays"]["global_random_pos"]
 
 
 @pytest.mark.parametrize(
@@ -2047,6 +2476,18 @@ def _break_e9(ref, fork, change):
             {"random_state_pos"},
             2,
             id="model-random-state",
+        ),
+        pytest.param(
+            "one-key-moved",
+            {"E9", "global_random_key"},
+            0,
+            id="one-key-moved",
+        ),
+        pytest.param(
+            "fork-lacks-key",
+            {"E9", "global_random_pos"},
+            1,
+            id="fork-lacks-key",
         ),
     ],
 )
@@ -2177,6 +2618,10 @@ def _break_e10(ref, fork, change):
     elif change == "no-n-mix":
         for side in (ref, fork):
             del side["params"]["n_mix"]
+    elif change.startswith("reference-no-"):
+        del ref["arrays"][change.removeprefix("reference-no-")]
+    elif change.startswith("fork-no-"):
+        del fork["arrays"][change.removeprefix("fork-no-")]
 
 
 @pytest.mark.parametrize(
@@ -2194,6 +2639,17 @@ def _break_e10(ref, fork, change):
         ),
         pytest.param("fork-score", {"score"}, 2, id="fork-score"),
         pytest.param("no-n-mix", {"aic", "bic"}, 0, id="no-n-mix"),
+        pytest.param(
+            "reference-no-score",
+            {"score", "aic", "bic"},
+            0,
+            id="reference-no-score",
+        ),
+        pytest.param(
+            "reference-no-aic", {"aic", "bic"}, 0, id="reference-no-aic"
+        ),
+        pytest.param("reference-no-bic", {"bic"}, 1, id="reference-no-bic"),
+        pytest.param("fork-no-bic", {"bic"}, 1, id="fork-no-bic"),
     ],
 )
 def test_e10_fails_outside_its_shape(tmp_path, change, keys, fired):
@@ -2209,6 +2665,28 @@ def test_e10_fails_outside_its_shape(tmp_path, change, keys, fired):
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
     assert result.fired["E10"] == fired
+
+
+@pytest.mark.parametrize(
+    "n_components, n_mix", [(1, 3), (3, 1)], ids=["1x3", "3x1"]
+)
+def test_e10_excuses_nothing_where_its_term_is_zero(
+    tmp_path, n_components, n_mix
+):
+    """
+    With one state or one component ``(n_components - 1) * (n_mix - 1)`` is
+    0: ``aic`` and ``bic`` equal to the reference's are equal, and two more
+    free scalars are two differences that E10 does not excuse.
+    """
+    ref, fork = gmm_criteria_pair(n_components, n_mix)
+    result = run(tmp_path / "equal", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 0, result.differences
+    assert not result.fired["E10"]
+    fork["arrays"].update(_criteria(ref["arrays"]["score"], N_REF + 2))
+    result = run(tmp_path / "more", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"aic", "bic"}
+    assert not result.fired["E10"]
 
 
 def test_e10_stays_silent_when_the_two_fits_are_equal(tmp_path):
@@ -2383,7 +2861,12 @@ def test_letters_cases_leave_one_letter_out():
     """
     cases = be.build_cases()
     letters = _added_cases("letters")
-    end = len(cases) - ADDED_FAMILIES["refit"] - ADDED_FAMILIES["leftover"]
+    end = (
+        len(cases)
+        - ADDED_FAMILIES["refit"]
+        - ADDED_FAMILIES["leftover"]
+        - N_NAMED_CASES
+    )
     assert [i for i, _ in letters] == list(range(end - len(letters), end))
     got = sorted(
         (c["cls"], c["data"], c["cov"] or "-", c["impl"], c["params"])
@@ -2902,7 +3385,7 @@ def test_refit_cases_fit_three_classes_twice_or_sample_without_a_seed():
     cases = be.build_cases()
     by_name = {c["name"]: c for c in cases}
     refit = _added_cases("refit")
-    end = len(cases) - ADDED_FAMILIES["leftover"]
+    end = len(cases) - ADDED_FAMILIES["leftover"] - N_NAMED_CASES
     assert [i for i, _ in refit] == list(range(end - len(refit), end))
     got = sorted(
         (c["cls"], c["data"], c["impl"], c["build"]) for _, c in refit
@@ -3394,18 +3877,18 @@ def test_e13_compares_a_pickled_leftover_model_with_its_own_reference(
 
 def test_leftover_cases_refit_a_tied_mixture_as_full():
     """
-    The ``leftover`` family, appended after every other case, fits a
-    ``GMMHMM`` with as many mixture components as states on the
-    four-feature data from its seeded start, with both implementations: as
-    ``full`` once (the twin), and as ``tied`` and then as ``full`` on the
-    same object (``tied-then-full``), whose twin is that ``full`` fit.
+    The ``leftover`` family, appended after every other added family and
+    before the cases of 0.6.0's branches, fits a ``GMMHMM`` with as many
+    mixture components as states on the four-feature data from its seeded
+    start, with both implementations: as ``full`` once (the twin), and as
+    ``tied`` and then as ``full`` on the same object (``tied-then-full``),
+    whose twin is that ``full`` fit.
     """
     cases = be.build_cases()
     by_name = {c["name"]: c for c in cases}
     leftover = _added_cases("leftover")
-    assert [i for i, _ in leftover] == list(
-        range(len(cases) - len(leftover), len(cases))
-    )
+    end = len(cases) - N_NAMED_CASES
+    assert [i for i, _ in leftover] == list(range(end - len(leftover), end))
     got = sorted(
         (c["cov"], c["impl"], c.get("build", "-")) for _, c in leftover
     )
@@ -3466,3 +3949,195 @@ def test_a_tied_then_full_case_fits_as_tied_then_as_full(build, fitted_as):
     be._fit(_PACKAGE, model, case, np.zeros((sum(LENGTHS), NF)), LENGTHS)
     assert model.fitted_as == fitted_as
     assert model.covariance_type == fitted_as[-1]
+
+
+def test_format_result_lists_exceptions_in_the_order_they_are_given():
+    """The exceptions a comparison fired or swapped print in the order
+    ``EXCEPTIONS`` gives them: E10 after E9, not between E1 and E2."""
+    result = be.Result()
+    result.ref_environment = copy.deepcopy(ENVIRONMENT)
+    result.fork_environment = copy.deepcopy(ENVIRONMENT)
+    for exception in ("E10", "E2", "E9", "E1"):
+        result.fire(exception, "c")
+    result.swapped["E12"] += 1
+    ids = [
+        line.split()[1]
+        for line in be.format_result(result).splitlines()
+        if line.startswith("exception ")
+    ]
+    assert ids == ["E1", "E2", "E9", "E10", "E12"]
+
+
+# The cases of 0.6.0's branches reach them ------------------------------------
+# These tests fit with the installed package: each asserts a value that only
+# the branch its case is for gives.
+
+
+def _named(family, **match):
+    return [
+        c
+        for c in be.build_cases()
+        if c.get("family") == family
+        and all(c.get(k) == v for k, v in match.items())
+    ]
+
+
+def _fit_named(case):
+    """
+    Build the model of ``case`` as ``dump`` does, fit it with the installed
+    package with every warning ignored, and return ``(start, model, error)``.
+    """
+    modules = {
+        name: pytest.importorskip(f"hmmcraft.{name}")
+        for name in ("hmm", "vhmm")
+    }
+    data = _all_data()[case["data"]]
+    np.random.seed(be.GLOBAL_SEED)
+    model = be.build_model(modules, case, data)
+    start = copy.deepcopy(model)
+    error = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            be._fit(modules, model, case, data["X"], data["lengths"])
+        except ValueError as exc:
+            error = exc
+    return start, model, error
+
+
+def test_named_families_carry_their_release():
+    """The cases of 0.6.0's branches follow every other case, each family
+    with its count, each case naming 0.6.0: hmmlearn's dump and an older
+    release's leave them out, 0.6.0's and a build between releases run
+    them."""
+    cases = be.build_cases()
+    named = [c for c in cases if c.get("family") in NAMED_FAMILIES]
+    assert Counter(c["family"] for c in named) == NAMED_FAMILIES
+    assert named == cases[len(cases) - len(named) :]
+    assert all(c["since"] == "0.6.0" for c in named)
+    assert [c for c in cases if "since" in c] == named
+    for case in named:
+        assert not be.runs_case(case["since"], "hmmlearn", "0.3.3")
+        assert not be.runs_case(case["since"], "hmmcraft", "0.5.0")
+        assert be.runs_case(case["since"], "hmmcraft", "0.6.0")
+        assert be.runs_case(case["since"], "hmmcraft", FORK_BUILD)
+
+
+@pytest.mark.parametrize(
+    "case",
+    _named("empty-state", cls="GaussianHMM"),
+    ids=lambda c: c["name"],
+)
+def test_empty_state_keeps_its_gaussian_mean_and_covariance(case):
+    """No posterior mass reaches the first state: it keeps its start mean
+    and, but for tied, its start covariance, where dividing gives NaN."""
+    start, model, error = _fit_named(case)
+    assert error is None
+    assert np.array_equal(model.means_[0], start.means_[0])
+    if case["cov"] != "tied":
+        assert np.array_equal(model._covars_[0], start._covars_[0])
+    assert np.isfinite(model.means_).all()
+    assert np.isfinite(model._covars_).all()
+
+
+@pytest.mark.parametrize(
+    "case",
+    _named("empty-state", cls="GMMHMM", params="c")
+    + _named("empty-component", prior=None),
+    ids=lambda c: c["name"],
+)
+def test_component_without_mass_keeps_its_covariance(case):
+    """A mixture component without posterior mass keeps its covariance:
+    every component of the unreachable state, the zero-weight one of the
+    first state."""
+    start, model, error = _fit_named(case)
+    assert error is None
+    kept = (0,) if case["start"] == "unreachable" else (0, 1)
+    assert np.array_equal(
+        np.asarray(model.covars_)[kept], np.asarray(start.covars_)[kept]
+    )
+    assert np.isfinite(model.covars_).all()
+
+
+@pytest.mark.parametrize(
+    "case",
+    _named("empty-component", prior="weak-weights"),
+    ids=lambda c: c["name"],
+)
+def test_weight_below_zero_is_clipped(case):
+    """Under a weights_prior of 1 / n_mix the component without mass has a
+    negative numerator: its weight is 0, every weight is at least 0."""
+    _, model, error = _fit_named(case)
+    assert error is None
+    weights = np.asarray(model.weights_)
+    assert weights[0, 1] == 0
+    assert (weights >= 0).all()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        c
+        for c in _named("empty-state")
+        if c["cls"] == "PoissonHMM" or c["params"] is None
+    ],
+    ids=lambda c: c["name"],
+)
+def test_fit_left_not_finite_raises_once_its_loop_ends(case):
+    """A fit whose M-steps leave a value that is not finite raises after
+    its loop, every iteration run; one whose E-step cannot use them (a
+    full or tied mixture) raises there, at the second iteration."""
+    _, model, error = _fit_named(case)
+    assert error is not None
+    if case["cov"] in ("full", "tied"):
+        assert "not finite (NaN or infinite)" not in str(error)
+        assert len(model.monitor_.history) == 1
+    else:
+        assert "not finite (NaN or infinite) after the M-step" in str(error)
+        assert len(model.monitor_.history) == be.N_ITER
+
+
+@pytest.mark.parametrize(
+    "case", _named("per-state-prior"), ids=lambda c: c["name"]
+)
+def test_poisson_prior_of_one_entry_per_state_is_a_column(case):
+    """The prior's entries, one per state and unequal, are read per state:
+    the fit equals, to the bit, the fit given them as a column."""
+    _, model, error = _fit_named(case)
+    assert error is None
+    hmm = pytest.importorskip("hmmcraft.hmm")
+    data = _all_data()[case["data"]]
+    np.random.seed(be.GLOBAL_SEED)
+    column = be.build_model({"hmm": hmm}, case, data)
+    column.lambdas_prior = np.reshape(column.lambdas_prior, (-1, 1))
+    column.lambdas_weight = np.reshape(column.lambdas_weight, (-1, 1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        column.fit(data["X"], data["lengths"])
+    assert len(set(np.asarray(model.lambdas_prior))) == be.N_COMPONENTS
+    assert np.asarray(model.lambdas_).tobytes() == (
+        np.asarray(column.lambdas_).tobytes()
+    )
+
+
+@pytest.mark.parametrize("case", _named("kept-means"), ids=lambda c: c["name"])
+def test_kept_means_fit_replaces_an_unusable_scale(case, monkeypatch):
+    """A variational fit with "c" but not "m" replaces at least one
+    M-step's scales by the update about the kept means."""
+    vhmm = pytest.importorskip("hmmcraft.vhmm")
+    name = (
+        "_full_scales_about_means"
+        if case["cov"] == "full"
+        else "_diagonal_scales_about_means"
+    )
+    calls = []
+    original = getattr(vhmm, name)
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(vhmm, name, counted)
+    _, _, error = _fit_named(case)
+    assert error is None
+    assert calls
