@@ -1,12 +1,14 @@
 """
 Tests of the bit-equality check itself.
 
-A check that cannot fail is not a check: every test here builds two small
-dumps with the script's own writer, in memory-sized numpy arrays and with no
-package installed, perturbs one side by the smallest possible amount and
-expects ``compare_dumps`` to name exactly that difference. The exceptions are
-tested the other way round: each excuses its own shape of difference and
-nothing else.
+A check that cannot fail is not a check: every test of ``compare`` builds
+two small dumps with the script's own writer, in memory-sized numpy arrays and
+with no package installed, perturbs one side by the smallest possible amount
+and expects ``compare_dumps`` to name exactly that difference. The exceptions
+are tested the other way round: each excuses its own shape of difference and
+nothing else. The tests of the cases of the branches 0.6.0 added fit them with
+the installed package, to show that each reaches its branch; without the
+package they are skipped.
 
 Run with ``python -m pytest scripts/test_bit_equality.py``.
 """
@@ -17,6 +19,7 @@ import json
 import pickle
 import sys
 import types
+import warnings
 from collections import Counter
 
 import bit_equality as be
@@ -696,7 +699,7 @@ def test_a_release_reference_refuses_every_exception(tmp_path, allow):
     assert be.main(argv) == 0
 
 
-# Exceptions named against a release, cases added in a release ---------------
+# Exceptions named against a release, cases that name a release ------------
 
 HMMLEARN = "hmmlearn 0.3.3"
 HMMLEARN_IDS = tuple(f"E{n}" for n in range(1, 15))
@@ -748,9 +751,9 @@ def _one_ulp(case, key, index):
     ],
 )
 def test_runs_case_by_release(since, package, version, runs):
-    """A case added in ``since`` runs in a dump of this package at a release
-    no older than it, never in hmmlearn's, and always in a build between two
-    releases, whose recorded version is not three numbers."""
+    """A case whose first release is ``since`` runs in a dump of this package
+    at a release no older than it, never in hmmlearn's, and always in a build
+    between two releases, whose recorded version is not three numbers."""
     assert be.runs_case(since, package, version) is runs
 
 
@@ -1163,7 +1166,16 @@ ADDED_FAMILIES = {
     "refit": 12,
     "leftover": 4,
 }
-N_ADDED_CASES = sum(ADDED_FAMILIES.values())
+# The cases of the branches 0.6.0 added, after the added families; each names
+# that release as its ``since``.
+NAMED_FAMILIES = {
+    "empty-state": 34,
+    "empty-component": 14,
+    "per-state-prior": 2,
+    "kept-means": 6,
+}
+N_NAMED_CASES = sum(NAMED_FAMILIES.values())
+N_ADDED_CASES = sum(ADDED_FAMILIES.values()) + N_NAMED_CASES
 # SHA-256 of the JSON of the first N_OLD_CASES recipes (keys sorted), and
 # ``_digest`` of the old data families (names sorted, X then lengths), taken
 # before the added families existed: adding them moves no old case.
@@ -1375,7 +1387,10 @@ def test_added_families_follow_every_old_case():
     old, added = cases[:N_OLD_CASES], cases[N_OLD_CASES:]
     assert len(added) == N_ADDED_CASES
     assert not any("family" in c for c in old)
-    assert Counter(c["family"] for c in added) == ADDED_FAMILIES
+    assert Counter(c["family"] for c in added) == {
+        **ADDED_FAMILIES,
+        **NAMED_FAMILIES,
+    }
     assert [i for i, _ in _added_cases()] == list(
         range(N_OLD_CASES, N_OLD_CASES + N_ADDED_CASES)
     )
@@ -1395,7 +1410,9 @@ def test_prior_keywords_take_the_documented_shapes():
     """The prior keywords of each added case, at the shapes the classes
     document: a Dirichlet prior of 10 * p + 2 on probabilities p, the
     generating means and covariances, mixture weights that leave no weight
-    negative, equal Poisson entries; the weak sets below one."""
+    negative, equal Poisson entries; the weak sets below one; for the cases
+    of 0.6.0's branches, mixture weights of 1 / n_mix, Poisson entries of
+    one per state, unequal, and Poisson entries of weight zero."""
     data = _all_data()
     nc = be.N_COMPONENTS
     seen = Counter()
@@ -1411,6 +1428,27 @@ def test_prior_keywords_take_the_documented_shapes():
             assert set(kw) == {"emissionprob_prior"}
             assert kw["emissionprob_prior"].shape == (nc, 4)
             assert (kw["emissionprob_prior"] == 1 / 4).all()
+            continue
+        if prior == "weak-weights":
+            assert cls == "GMMHMM"
+            assert set(kw) == {"weights_prior"}
+            assert kw["weights_prior"].shape == (nc, 2)
+            assert (kw["weights_prior"] == 1 / 2).all()
+            continue
+        if prior in ("per-state", "no-weight"):
+            assert cls == "PoissonHMM"
+            assert set(kw) == {"lambdas_prior", "lambdas_weight"}
+            for value in kw.values():
+                assert value.shape == (nc,)
+            if prior == "per-state":
+                assert np.array_equal(
+                    kw["lambdas_prior"], 2.0 * truth["lambdas"].mean(axis=1)
+                )
+                assert len(set(kw["lambdas_prior"])) == nc
+                assert (kw["lambdas_weight"] == 2.0).all()
+            else:
+                assert (kw["lambdas_prior"] == 2.0).all()
+                assert (kw["lambdas_weight"] == 0.0).all()
             continue
         assert kw["startprob_prior"].shape == (nc,)
         assert kw["transmat_prior"].shape == (nc, nc)
@@ -1471,7 +1509,15 @@ def test_prior_keywords_take_the_documented_shapes():
         else:
             assert cls == "MultinomialHMM"
             assert rest == {}
-    assert set(seen) == {None, "strong", "weak", "weak-emission"}
+    assert set(seen) == {
+        None,
+        "strong",
+        "weak",
+        "weak-emission",
+        "weak-weights",
+        "per-state",
+        "no-weight",
+    }
 
 
 def test_added_data_are_reproducible_and_leave_the_old_untouched():
@@ -2815,7 +2861,12 @@ def test_letters_cases_leave_one_letter_out():
     """
     cases = be.build_cases()
     letters = _added_cases("letters")
-    end = len(cases) - ADDED_FAMILIES["refit"] - ADDED_FAMILIES["leftover"]
+    end = (
+        len(cases)
+        - ADDED_FAMILIES["refit"]
+        - ADDED_FAMILIES["leftover"]
+        - N_NAMED_CASES
+    )
     assert [i for i, _ in letters] == list(range(end - len(letters), end))
     got = sorted(
         (c["cls"], c["data"], c["cov"] or "-", c["impl"], c["params"])
@@ -3334,7 +3385,7 @@ def test_refit_cases_fit_three_classes_twice_or_sample_without_a_seed():
     cases = be.build_cases()
     by_name = {c["name"]: c for c in cases}
     refit = _added_cases("refit")
-    end = len(cases) - ADDED_FAMILIES["leftover"]
+    end = len(cases) - ADDED_FAMILIES["leftover"] - N_NAMED_CASES
     assert [i for i, _ in refit] == list(range(end - len(refit), end))
     got = sorted(
         (c["cls"], c["data"], c["impl"], c["build"]) for _, c in refit
@@ -3826,18 +3877,18 @@ def test_e13_compares_a_pickled_leftover_model_with_its_own_reference(
 
 def test_leftover_cases_refit_a_tied_mixture_as_full():
     """
-    The ``leftover`` family, appended after every other case, fits a
-    ``GMMHMM`` with as many mixture components as states on the
-    four-feature data from its seeded start, with both implementations: as
-    ``full`` once (the twin), and as ``tied`` and then as ``full`` on the
-    same object (``tied-then-full``), whose twin is that ``full`` fit.
+    The ``leftover`` family, appended after every other added family and
+    before the cases of 0.6.0's branches, fits a ``GMMHMM`` with as many
+    mixture components as states on the four-feature data from its seeded
+    start, with both implementations: as ``full`` once (the twin), and as
+    ``tied`` and then as ``full`` on the same object (``tied-then-full``),
+    whose twin is that ``full`` fit.
     """
     cases = be.build_cases()
     by_name = {c["name"]: c for c in cases}
     leftover = _added_cases("leftover")
-    assert [i for i, _ in leftover] == list(
-        range(len(cases) - len(leftover), len(cases))
-    )
+    end = len(cases) - N_NAMED_CASES
+    assert [i for i, _ in leftover] == list(range(end - len(leftover), end))
     got = sorted(
         (c["cov"], c["impl"], c.get("build", "-")) for _, c in leftover
     )
@@ -3915,3 +3966,178 @@ def test_format_result_lists_exceptions_in_the_order_they_are_given():
         if line.startswith("exception ")
     ]
     assert ids == ["E1", "E2", "E9", "E10", "E12"]
+
+
+# The cases of 0.6.0's branches reach them ------------------------------------
+# These tests fit with the installed package: each asserts a value that only
+# the branch its case is for gives.
+
+
+def _named(family, **match):
+    return [
+        c
+        for c in be.build_cases()
+        if c.get("family") == family
+        and all(c.get(k) == v for k, v in match.items())
+    ]
+
+
+def _fit_named(case):
+    """
+    Build the model of ``case`` as ``dump`` does, fit it with the installed
+    package with every warning ignored, and return ``(start, model, error)``.
+    """
+    modules = {
+        name: pytest.importorskip(f"hmmcraft.{name}")
+        for name in ("hmm", "vhmm")
+    }
+    data = _all_data()[case["data"]]
+    np.random.seed(be.GLOBAL_SEED)
+    model = be.build_model(modules, case, data)
+    start = copy.deepcopy(model)
+    error = None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            be._fit(modules, model, case, data["X"], data["lengths"])
+        except ValueError as exc:
+            error = exc
+    return start, model, error
+
+
+def test_named_families_carry_their_release():
+    """The cases of 0.6.0's branches follow every other case, each family
+    with its count, each case naming 0.6.0: hmmlearn's dump and an older
+    release's leave them out, 0.6.0's and a build between releases run
+    them."""
+    cases = be.build_cases()
+    named = [c for c in cases if c.get("family") in NAMED_FAMILIES]
+    assert Counter(c["family"] for c in named) == NAMED_FAMILIES
+    assert named == cases[len(cases) - len(named) :]
+    assert all(c["since"] == "0.6.0" for c in named)
+    assert [c for c in cases if "since" in c] == named
+    for case in named:
+        assert not be.runs_case(case["since"], "hmmlearn", "0.3.3")
+        assert not be.runs_case(case["since"], "hmmcraft", "0.5.0")
+        assert be.runs_case(case["since"], "hmmcraft", "0.6.0")
+        assert be.runs_case(case["since"], "hmmcraft", FORK_BUILD)
+
+
+@pytest.mark.parametrize(
+    "case",
+    _named("empty-state", cls="GaussianHMM"),
+    ids=lambda c: c["name"],
+)
+def test_empty_state_keeps_its_gaussian_mean_and_covariance(case):
+    """No posterior mass reaches the first state: it keeps its start mean
+    and, but for tied, its start covariance, where dividing gives NaN."""
+    start, model, error = _fit_named(case)
+    assert error is None
+    assert np.array_equal(model.means_[0], start.means_[0])
+    if case["cov"] != "tied":
+        assert np.array_equal(model._covars_[0], start._covars_[0])
+    assert np.isfinite(model.means_).all()
+    assert np.isfinite(model._covars_).all()
+
+
+@pytest.mark.parametrize(
+    "case",
+    _named("empty-state", cls="GMMHMM", params="c")
+    + _named("empty-component", prior=None),
+    ids=lambda c: c["name"],
+)
+def test_component_without_mass_keeps_its_covariance(case):
+    """A mixture component without posterior mass keeps its covariance:
+    every component of the unreachable state, the zero-weight one of the
+    first state."""
+    start, model, error = _fit_named(case)
+    assert error is None
+    kept = (0,) if case["start"] == "unreachable" else (0, 1)
+    assert np.array_equal(
+        np.asarray(model.covars_)[kept], np.asarray(start.covars_)[kept]
+    )
+    assert np.isfinite(model.covars_).all()
+
+
+@pytest.mark.parametrize(
+    "case",
+    _named("empty-component", prior="weak-weights"),
+    ids=lambda c: c["name"],
+)
+def test_weight_below_zero_is_clipped(case):
+    """Under a weights_prior of 1 / n_mix the component without mass has a
+    negative numerator: its weight is 0, every weight is at least 0."""
+    _, model, error = _fit_named(case)
+    assert error is None
+    weights = np.asarray(model.weights_)
+    assert weights[0, 1] == 0
+    assert (weights >= 0).all()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        c
+        for c in _named("empty-state")
+        if c["cls"] == "PoissonHMM" or c["params"] is None
+    ],
+    ids=lambda c: c["name"],
+)
+def test_fit_left_not_finite_raises_once_its_loop_ends(case):
+    """A fit whose M-steps leave a value that is not finite raises after
+    its loop, every iteration run; one whose E-step cannot use them (a
+    full or tied mixture) raises there, at the second iteration."""
+    _, model, error = _fit_named(case)
+    assert error is not None
+    if case["cov"] in ("full", "tied"):
+        assert "not finite (NaN or infinite)" not in str(error)
+        assert len(model.monitor_.history) == 1
+    else:
+        assert "not finite (NaN or infinite) after the M-step" in str(error)
+        assert len(model.monitor_.history) == be.N_ITER
+
+
+@pytest.mark.parametrize(
+    "case", _named("per-state-prior"), ids=lambda c: c["name"]
+)
+def test_poisson_prior_of_one_entry_per_state_is_a_column(case):
+    """The prior's entries, one per state and unequal, are read per state:
+    the fit equals, to the bit, the fit given them as a column."""
+    _, model, error = _fit_named(case)
+    assert error is None
+    hmm = pytest.importorskip("hmmcraft.hmm")
+    data = _all_data()[case["data"]]
+    np.random.seed(be.GLOBAL_SEED)
+    column = be.build_model({"hmm": hmm}, case, data)
+    column.lambdas_prior = np.reshape(column.lambdas_prior, (-1, 1))
+    column.lambdas_weight = np.reshape(column.lambdas_weight, (-1, 1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        column.fit(data["X"], data["lengths"])
+    assert len(set(np.asarray(model.lambdas_prior))) == be.N_COMPONENTS
+    assert np.asarray(model.lambdas_).tobytes() == (
+        np.asarray(column.lambdas_).tobytes()
+    )
+
+
+@pytest.mark.parametrize("case", _named("kept-means"), ids=lambda c: c["name"])
+def test_kept_means_fit_replaces_an_unusable_scale(case, monkeypatch):
+    """A variational fit with "c" but not "m" replaces at least one
+    M-step's scales by the update about the kept means."""
+    vhmm = pytest.importorskip("hmmcraft.vhmm")
+    name = (
+        "_full_scales_about_means"
+        if case["cov"] == "full"
+        else "_diagonal_scales_about_means"
+    )
+    calls = []
+    original = getattr(vhmm, name)
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(vhmm, name, counted)
+    _, _, error = _fit_named(case)
+    assert error is None
+    assert calls

@@ -26,7 +26,8 @@ by ``set_params``, some given stale ``n_iter`` and ``tol`` by the constructor,
 variational models fitted with one letter left out of ``params``, the
 models that drew their emission start from ``random_state`` fitted twice or
 sampled without it, and a ``GMMHMM`` fitted as ``tied`` and then as
-``full``) and their pickled models. It refuses to run unless the
+``full``) and their pickled models, and last the fits that reach the branches
+0.6.0 added, which name that release. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -37,10 +38,11 @@ equal, 1 a difference, 2 the two dumps cannot be compared.
 Each entry of ``EXCEPTIONS`` names the reference it is a difference from
 (hmmlearn 0.3.3, or a release of this package): ``compare`` refuses
 ``--allow`` naming an entry of another reference than the dump it is given.
-A fit case may name the release of this package it was added in (``since``):
-a dump of hmmlearn, or of an older release (a version of three numbers),
-leaves it out and records it, and ``compare`` reports it apart from the
-differences, without comparing it.
+A fit case may name the first release of this package that runs it
+(``since``), the first with the option it uses or the branch it reaches: a
+dump of hmmlearn, or of an older release (a version of three numbers),
+leaves it out and records it, whether or not it could fit it, and
+``compare`` reports it apart from the differences, without comparing it.
 Only hmmlearn's dump writes the pickled models, and ``--load-pickles`` takes
 only such a dump: a model pickled by one minor release of this package is not
 promised to load in another (``RELEASING.md``).
@@ -601,6 +603,17 @@ _LETTERS_CLASSES = (
 )
 
 
+# The cases of the branches 0.6.0 added to the M-steps and to fit, each
+# carrying that release as its ``since``. Two starts move the fixed start:
+# "unreachable" sets the first state's start probability and every
+# transition into it to zero, each row then divided by its new sum;
+# "zero-weight" gives the second mixture component of the first state the
+# weight zero. Either leaves that state or component without posterior mass
+# in every iteration, whatever the data.
+_NAMED_SINCE = "0.6.0"
+_FIXED_STARTS = ("fixed", "unreachable", "zero-weight")
+
+
 def _covariances(cls):
     return COVARIANCE_TYPES if cls in _COVARIANCE_CLASSES else (None,)
 
@@ -811,7 +824,115 @@ def _added_cases():
         + letters_cases
         + refit_cases
         + leftover_cases
+        + _named_cases()
     )
+
+
+def _named_cases():
+    """
+    The cases of 0.6.0's branches, after every other fit: a state without
+    posterior mass (``empty-state``), a mixture component without it
+    (``empty-component``), a ``PoissonHMM`` prior of unequal entries per
+    state (``per-state-prior``) and ``VariationalGaussianHMM`` covariances
+    with kept means (``kept-means``).
+    """
+
+    def case(cls, data, cov, start, impl, family, prior=None, params=None):
+        return _added_case(
+            cls,
+            data,
+            cov,
+            start,
+            impl,
+            family,
+            prior,
+            params=params,
+            since=_NAMED_SINCE,
+        )
+
+    cases = []
+    for cov in COVARIANCE_TYPES:
+        for impl in IMPLEMENTATIONS:
+            cases += [
+                case(
+                    "GaussianHMM",
+                    "gauss3",
+                    cov,
+                    "unreachable",
+                    impl,
+                    "empty-state",
+                    params=params,
+                )
+                for params in ("stmc", "mc")
+            ]
+            cases += [
+                case(
+                    "GMMHMM",
+                    "gmm",
+                    cov,
+                    "unreachable",
+                    impl,
+                    "empty-state",
+                    params=params,
+                )
+                for params in (None, "c")
+            ]
+    cases += [
+        case(
+            "PoissonHMM",
+            "pois",
+            None,
+            "unreachable",
+            impl,
+            "empty-state",
+            "no-weight",
+        )
+        for impl in IMPLEMENTATIONS
+    ]
+    for cov in COVARIANCE_TYPES:
+        # A tied covariance divides by the state's mass, not the
+        # component's: only the clipped weights reach a branch.
+        priors = ("weak-weights",) if cov == "tied" else (None, "weak-weights")
+        cases += [
+            case(
+                "GMMHMM",
+                "gmm",
+                cov,
+                "zero-weight",
+                impl,
+                "empty-component",
+                prior,
+            )
+            for impl in IMPLEMENTATIONS
+            for prior in priors
+        ]
+    cases += [
+        case(
+            "PoissonHMM",
+            "pois",
+            None,
+            "fixed",
+            impl,
+            "per-state-prior",
+            "per-state",
+        )
+        for impl in IMPLEMENTATIONS
+    ]
+    # A tied fit runs no test of its scales.
+    cases += [
+        case(
+            "VariationalGaussianHMM",
+            "gauss3",
+            cov,
+            "seeded",
+            impl,
+            "kept-means",
+            params="stc",
+        )
+        for cov in ("spherical", "diag", "full")
+        for impl in IMPLEMENTATIONS
+    ]
+    return cases
 
 
 def _class_cases(cls, stat_key, families, variants):
@@ -949,7 +1070,7 @@ def _model_keywords(case):
         "implementation": case["impl"],
         "random_state": MODEL_SEED,
     }
-    if case["start"] in ("fixed", "lr"):
+    if case["start"] in (*_FIXED_STARTS, "lr"):
         kw["init_params"] = ""
     elif case["start"] == "lr-seeded":
         # The tutorial's left-right model: the start and transition matrix
@@ -980,7 +1101,11 @@ def _prior_keywords(case, truth):
     in hmmlearn's ``test_gmm_hmm``, 2 for both Poisson parameters.
     ``"weak"``: ``1 / n_components`` for the start and the transitions,
     ``"weak-emission"``: ``1 / n_features`` for the categorical emissions,
-    the variational models' defaults.
+    the variational models' defaults. For the cases of 0.6.0's branches:
+    ``"weak-weights"``, ``1 / n_mix`` for the mixture weights;
+    ``"per-state"``, twice the generating Poisson rates averaged over the
+    features, one unequal entry per state, with weight 2; ``"no-weight"``,
+    2 for the Poisson prior with weight 0.
     """
     prior = case.get("prior")
     nc = N_COMPONENTS
@@ -993,6 +1118,21 @@ def _prior_keywords(case, truth):
         return {
             "startprob_prior": np.full(nc, 1 / nc),
             "transmat_prior": np.full((nc, nc), 1 / nc),
+        }
+    if prior == "weak-weights":
+        # 1 / n_mix, below one as the weak set's 1 / n_components.
+        return {"weights_prior": np.full((nc, 2), 1 / 2)}
+    if prior == "per-state":
+        # The generating rates averaged over the features, with weight 2:
+        # one entry per state, unequal.
+        return {
+            "lambdas_prior": 2.0 * truth["lambdas"].mean(axis=1),
+            "lambdas_weight": np.full(nc, 2.0),
+        }
+    if prior == "no-weight":
+        return {
+            "lambdas_prior": np.full(nc, 2.0),
+            "lambdas_weight": np.zeros(nc),
         }
     if prior != "strong":
         raise ValueError(f"unknown prior set: {prior!r}")
@@ -1060,12 +1200,28 @@ def build_model(modules, case, data):
         model.set_params(**kw)
     else:
         model = cls(**kw)
-    if case["start"] in ("fixed", "lr"):
+    if case["start"] in (*_FIXED_STARTS, "lr"):
         _set_fixed_start(model, case, data["truth"])
+        _move_fixed_start(model, case)
     if case["start"] in ("lr", "lr-seeded"):
         model.startprob_ = data["truth"]["startprob"].copy()
         model.transmat_ = data["truth"]["transmat"].copy()
     return model
+
+
+def _move_fixed_start(model, case):
+    """Give the first state, or its second component, no posterior mass."""
+    if case["start"] == "unreachable":
+        startprob = np.array(model.startprob_)
+        transmat = np.array(model.transmat_)
+        startprob[0] = 0.0
+        transmat[:, 0] = 0.0
+        model.startprob_ = startprob / startprob.sum()
+        model.transmat_ = transmat / transmat.sum(axis=1)[:, None]
+    elif case["start"] == "zero-weight":
+        weights = np.array(model.weights_)
+        weights[0] = [1.0, 0.0]
+        model.weights_ = weights
 
 
 def _set_fixed_start(model, case, truth):
@@ -1656,14 +1812,16 @@ def _release(version):
 
 def runs_case(since, package, version):
     """
-    Whether a dump of ``package`` at ``version`` runs a case added in
-    ``since``.
+    Whether a dump of ``package`` at ``version`` runs a case whose first
+    release is ``since``.
 
     A case with no ``since`` always runs. ``since`` names a release of this
     package, so hmmlearn runs none of them. A release of this package (a
     version of three numbers, as a build from its tag records it) runs the
-    cases added in it or before; any other version is a build between two
-    releases, which runs every case of its own script.
+    cases that name it or an older one; any other version is a build between
+    two releases, which runs every case of its own script. ``since`` is the
+    first release with the option the case uses or the branch it reaches,
+    which can be older than the release the case was written in.
     """
     if since is None:
         return True
