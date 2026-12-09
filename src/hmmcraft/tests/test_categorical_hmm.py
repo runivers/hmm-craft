@@ -109,13 +109,11 @@ class TestCategoricalHMM:
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
         h = self.new_hmm(implementation)
-        with pytest.raises(ValueError):
-            h.emissionprob_ = []
+        h.emissionprob_ = []
+        with pytest.raises(ValueError, match="emissionprob_ must have shape"):
             h._check()
-        with pytest.raises(ValueError):
-            h.emissionprob_ = np.zeros(
-                (self.n_components - 2, self.n_features)
-            )
+        h.emissionprob_ = np.zeros((self.n_components - 2, self.n_features))
+        with pytest.raises(ValueError, match="emissionprob_ must have shape"):
             h._check()
         for row in ([1.2, -0.2, 0.0], [np.nan, 0.5, 0.5]):
             h = self.new_hmm(implementation)
@@ -200,7 +198,8 @@ class TestCategoricalHMM:
         assert_allclose(posteriors.sum(axis=1), np.ones(n_samples))
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_sample(self, implementation, n_samples=1000):
+    def test_sample(self, implementation):
+        n_samples = 1000
         h = self.new_hmm(implementation)
         X, state_sequence = h.sample(n_samples)
         assert X.ndim == 2
@@ -208,7 +207,10 @@ class TestCategoricalHMM:
         assert len(np.unique(X)) == self.n_features
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_fit(self, implementation, params="ste", n_iter=5):
+    def test_fit(self, implementation):
+        self._check_fit(implementation, "ste")
+
+    def _check_fit(self, implementation, params, n_iter=5):
 
         h = self.new_hmm(implementation)
         h.params = params
@@ -229,10 +231,12 @@ class TestCategoricalHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_fit_emissionprob(self, implementation):
-        self.test_fit(implementation, "e")
+        self._check_fit(implementation, "e")
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_fit_with_init(self, implementation, params="ste", n_iter=5):
+    def test_fit_with_init(self, implementation):
+        params = "ste"
+        n_iter = 5
         lengths = [10] * 10
         h = self.new_hmm(implementation)
         X, _state_sequence = h.sample(sum(lengths))
@@ -321,7 +325,11 @@ class TestCategoricalHMM:
         h = self.new_hmm(implementation)
         h._check_and_set_n_features(np.array([[0, 0, 2, 1, 3, 1, 1]]).T)
         h._check_and_set_n_features(np.array([[0, 0, 1, 3, 1]], np.uint8))
-        with pytest.raises(ValueError):  # non-integral
+        with pytest.raises(
+            ValueError, match="Symbols should be integers"
+        ):  # non-integral
             h._check_and_set_n_features(np.array([[0.0, 2.0, 1.0, 3.0]]))
-        with pytest.raises(ValueError):  # negative integers
+        with pytest.raises(
+            ValueError, match="Symbols should be nonnegative"
+        ):  # negative integers
             h._check_and_set_n_features(np.array([[0, -2, 1, 3, 1, 1]]))

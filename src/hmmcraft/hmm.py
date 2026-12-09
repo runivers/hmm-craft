@@ -1464,10 +1464,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
         self._check_finite("covars_", self.covars_)
 
         # Checking covariances' mathematical correctness
-        if (
-            self.covariance_type == "spherical"
-            or self.covariance_type == "diag"
-        ):
+        if self.covariance_type in ("spherical", "diag"):
             if np.any(self.covars_ < 0):
                 raise ValueError(
                     f"{self.covariance_type!r} mixture covars "
@@ -2036,10 +2033,8 @@ class PoissonHMM(_emissions.BasePoissonHMM):
                 # bit, so rewriting it would move fits that set no prior.
                 n = stats["post"].sum()
                 y_bar = stats["obs"] / stats["post"][:, None]
-                # the same as kappa notation (more intuitive) but avoids
-                # divide by 0, where:
-                # kappas = betas / (betas + n)
-                # self.lambdas_ = (
-                #     kappas * (alphas / betas) + (1 - kappas) * y_bar
-                # )
+                # In kappa notation, with kappa equal to betas / (betas + n),
+                # this is kappa times alphas / betas plus 1 - kappa times
+                # y_bar; the form below does not divide by betas, which are
+                # 0 here.
                 self.lambdas_ = (alphas + n * y_bar) / (betas + n)

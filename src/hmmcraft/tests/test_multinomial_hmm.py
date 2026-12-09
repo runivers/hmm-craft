@@ -1,6 +1,7 @@
 import copy
 import logging
 import pickle
+import re
 import warnings
 
 import numpy as np
@@ -35,13 +36,21 @@ class TestMultinomialHMM:
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
         h = self.new_hmm(implementation)
-        with pytest.raises(ValueError):
-            h.emissionprob_ = []
+        h.emissionprob_ = []
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "emissionprob_ must have shape (n_components, n_features)"
+            ),
+        ):
             h._check()
-        with pytest.raises(ValueError):
-            h.emissionprob_ = np.zeros(
-                (self.n_components - 2, self.n_features)
-            )
+        h.emissionprob_ = np.zeros((self.n_components - 2, self.n_features))
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "emissionprob_ must have shape (n_components, n_features)"
+            ),
+        ):
             h._check()
         for row in (
             [np.nan, 0.5, 0.25, 0.25],
@@ -135,7 +144,8 @@ class TestMultinomialHMM:
         assert np.isfinite(h.score(X))
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_sample(self, implementation, n_samples=1000):
+    def test_sample(self, implementation):
+        n_samples = 1000
         h = self.new_hmm(implementation)
         X, state_sequence = h.sample(n_samples)
         assert X.ndim == 2
@@ -143,7 +153,7 @@ class TestMultinomialHMM:
         assert len(np.unique(X)) == self.n_trials + 1
         assert (X.sum(axis=1) == self.n_trials).all()
         h.n_trials = None
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="n_trials must be set"):
             h.sample(n_samples)
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
@@ -163,7 +173,10 @@ class TestMultinomialHMM:
         assert raised.value.__context__ is raised.value.__cause__
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_fit(self, implementation, params="ste", n_iter=5):
+    def test_fit(self, implementation):
+        self._check_fit(implementation, "ste")
+
+    def _check_fit(self, implementation, params, n_iter=5):
         h = self.new_hmm(implementation)
         h.params = params
 
@@ -186,10 +199,12 @@ class TestMultinomialHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_fit_emissionprob(self, implementation):
-        self.test_fit(implementation, "e")
+        self._check_fit(implementation, "e")
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_fit_with_init(self, implementation, params="ste", n_iter=5):
+    def test_fit_with_init(self, implementation):
+        params = "ste"
+        n_iter = 5
         lengths = [10] * 10
         h = self.new_hmm(implementation)
         X, _state_sequence = h.sample(sum(lengths))
@@ -277,17 +292,23 @@ class TestMultinomialHMM:
         assert h.n_trials is None
         h._check_and_set_n_features(np.array([[0, 0, 1, 1], [3, 1, 1, 0]]))
         assert h.n_trials is None
-        with pytest.raises(ValueError):  # wrong dimensions
+        with pytest.raises(
+            ValueError, match="Unexpected number of dimensions"
+        ):  # wrong dimensions
             h._check_and_set_n_features(np.array([[0, 0, 2, 1, 3, 1, 1]]))
         h.n_trials = 5
         h._check_and_set_n_features(np.array([[0, 2, 3, 0], [1, 0, 2, 2]]))
         with pytest.raises(ValueError, match="add up to the number of trials"):
             h._check_and_set_n_features(np.array([[0, 0, 1, 1], [3, 1, 1, 0]]))
-        with pytest.raises(ValueError):  # non-integral
+        with pytest.raises(
+            ValueError, match="Symbol counts should be nonnegative integers"
+        ):  # non-integral
             h._check_and_set_n_features(
                 np.array([[0.0, 2.0, 0.0, 3.0], [0.0, 2.5, 2.5, 0.0]])
             )
-        with pytest.raises(ValueError):  # negative integers
+        with pytest.raises(
+            ValueError, match="Symbol counts should be nonnegative integers"
+        ):  # negative integers
             h._check_and_set_n_features(
                 np.array([[0, -2, 1, 6], [5, 6, -6, 0]])
             )
@@ -298,7 +319,7 @@ class TestMultinomialHMM:
         n_trials = 1
         startprob = np.array([0.6, 0.4])
         transmat = np.array([[0.7, 0.3], [0.4, 0.6]])
-        # Emissions: ['walk', 'shop', 'clean']
+        # The symbols are walk, shop and clean.
         emissionprob = np.array([[0.1, 0.4, 0.5], [0.6, 0.3, 0.1]])
         h1 = hmm.MultinomialHMM(
             n_components=n_components,
@@ -415,7 +436,12 @@ def test_score_after_a_width_refusal_and_a_wider_emissionprob():
     """
     wrong, _ = _counts_four_then_three_symbols()
     model = _without_n_trials(EMISSIONPROB)
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "emissionprob_ must have shape (n_components, n_features)"
+        ),
+    ):
         model.fit(wrong)
     model.emissionprob_ = np.array(
         [[0.1, 0.4, 0.3, 0.2], [0.6, 0.2, 0.1, 0.1]]

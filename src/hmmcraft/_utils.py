@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+from scipy import linalg
 
 
 def logdet(a):
@@ -102,8 +103,6 @@ def as_lapack_dtype(a):
 # Copied from scikit-learn 0.19.
 def _validate_covars(covars, covariance_type, n_components):
     """Do basic checks on matrix covariance sizes and values."""
-    from scipy import linalg
-
     if covariance_type == "spherical":
         if len(covars) != n_components:
             raise ValueError("'spherical' covars have length n_components")

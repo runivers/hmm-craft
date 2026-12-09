@@ -54,8 +54,7 @@ _STATISTIC_LOOP = _loop_platform(platform.machine(), sys.maxsize)
 
 def _weighted_outer_sum(posteriors, X):
     """Sum over the samples of posterior * x * x', one matrix per state."""
-    # posteriors: (nt, nc); obs: (nt, nf); obs: (nt, nf)
-    # -> (nc, nf, nf)
+    # posteriors is (nt, nc) and X (nt, nf); the result is (nc, nf, nf).
     # Where the tests compare them, the C++ loop gives the bytes of the
     # einsum below for plain float64 arrays in C order with one row per
     # sample. One state with one feature
@@ -732,10 +731,8 @@ class BaseGMMHMM(BaseHMM):
 
         n_samples, _ = X.shape
 
-        # Statistics shapes:
-        # post_comp_mix     (n_samples, n_components, n_mix)
-        # samples           (n_samples, n_features)
-        # centered          (n_samples, n_components, n_mix, n_features)
+        # Shapes: post_comp_mix is (n_samples, n_components, n_mix), X is
+        # (n_samples, n_features).
 
         kept = self._estep_values
         hit = (
@@ -814,8 +811,8 @@ class BaseGMMHMM(BaseHMM):
         cur_weights = self.weights_[state]
         i_gauss = random_state.choice(self.n_mix, p=cur_weights)
         if self.covariance_type == "tied":
-            # self.covars_.shape == (n_components, n_features, n_features)
-            # shouldn't that be (n_mix, ...)?
+            # One matrix per state, shared by its mixture components, as
+            # documented: covars_ is (n_components, n_features, n_features).
             covs = self.covars_
         else:
             covs = self.covars_[:, i_gauss]

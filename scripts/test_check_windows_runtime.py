@@ -99,7 +99,7 @@ def _run(*paths):
 
 
 @pytest.mark.parametrize(
-    ("runtime", "modules", "toolset"),
+    "runtime, modules, toolset",
     [
         pytest.param((14, 36, 1001, 0), ((14, 36), (14, 36)), "14.36",
                      id="equal"),
@@ -161,7 +161,7 @@ def test_the_newest_module_sets_the_toolset(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("members", "line"),
+    "members, line",
     [
         pytest.param(
             _members(runtime=None), "no msvcp140 DLL", id="no-runtime"
@@ -256,7 +256,7 @@ def _bad_members(kind):
 
 
 @pytest.mark.parametrize(
-    ("kind", "member"),
+    "kind, member",
     [
         ("module-without-mz", MOD_A),
         ("module-without-pe-signature", MOD_A),
@@ -301,7 +301,7 @@ def test_no_path_is_a_usage_error():
 
 
 @pytest.mark.parametrize(
-    ("bad", "broken"),
+    "bad, broken",
     [
         pytest.param("a-1.0-cp312-cp312-win_amd64.whl",
                      "b-1.0-cp312-cp312-win_amd64.whl", id="failure-first"),
@@ -334,7 +334,7 @@ def test_linker_version_reads_a_32_bit_optional_header():
 
 
 @pytest.mark.parametrize(
-    ("data", "message"),
+    "data, message",
     [
         pytest.param(b"", "no MZ signature", id="empty"),
         pytest.param(b"MZ" + bytes(10), "shorter than", id="short"),

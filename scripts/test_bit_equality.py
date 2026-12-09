@@ -25,6 +25,7 @@ from collections import Counter
 import bit_equality as be
 import numpy as np
 import pytest
+import threadpoolctl
 
 LENGTHS = [4, 2]
 NC, NF = 3, 2
@@ -1684,8 +1685,6 @@ def test_set_params_monitor_cases_build_through_set_params(monkeypatch):
 def test_threadpool_info_is_recorded_in_a_fixed_order(monkeypatch, tmp_path):
     # threadpoolctl lists the loaded libraries in the order they were found,
     # which changes between runs; two dumps of the same code must not.
-    import threadpoolctl
-
     libraries = [
         {"filepath": path, "internal_api": api, "num_threads": 1}
         for path, api in [
@@ -1717,13 +1716,15 @@ def test_threadpool_info_is_recorded_in_a_fixed_order(monkeypatch, tmp_path):
 def test_verdict_says_bit_equal_only_when_no_exception_fired(tmp_path):
     ref, fork = pair()
     result = run(tmp_path / "none", [ref], [fork], allow=("E3",))
-    assert result.code == 0 and not result.fired
+    assert result.code == 0
+    assert not result.fired
     assert be.format_result(result).endswith("result: bit-equal (exit 0)")
     fork["arrays"]["decode_map_logprob"] = _map_logprob(
         ref["arrays"]["predict_proba"], logged=True
     )
     result = run(tmp_path / "fired", [ref], [fork], allow=("E3",))
-    assert result.code == 0 and result.fired["E3"] == 1
+    assert result.code == 0
+    assert result.fired["E3"] == 1
     last = be.format_result(result).splitlines()[-1]
     assert last == "result: equal apart from the named exceptions (exit 0)"
 
@@ -1854,7 +1855,8 @@ def test_e7_fails_on_one_ulp_or_one_state(tmp_path, key):
     result = run(tmp_path, [ref], [fork], allow=("E3", "E7"))
     assert result.code == 1
     keys = {d.key for d in result.differences}
-    assert "E7" in keys and key in keys
+    assert "E7" in keys
+    assert key in keys
     assert any(key in d.text for d in result.differences if d.key == "E7")
 
 

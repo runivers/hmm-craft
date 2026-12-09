@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pytest
 from sklearn.utils import check_random_state
@@ -96,27 +98,27 @@ class TestVariationalCategorical:
         assert model.n_features == 5
 
         # Too few features
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4, n_iter=500, random_state=1984, implementation=implementation
-            )
-            model.n_features = 2
+        model = vhmm.VariationalCategoricalHMM(
+            4, n_iter=500, random_state=1984, implementation=implementation
+        )
+        model.n_features = 2
+        with pytest.raises(ValueError, match="Largest symbol is"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # No Negative Values
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4, n_iter=500, random_state=1984, implementation=implementation
-            )
-            sequences[0] = -1
+        model = vhmm.VariationalCategoricalHMM(
+            4, n_iter=500, random_state=1984, implementation=implementation
+        )
+        sequences[0] = -1
+        with pytest.raises(ValueError, match="Symbols should be nonnegative"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Must be integers
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4, n_iter=500, random_state=1984, implementation=implementation
-            )
-            sequences = sequences.astype(float)
+        model = vhmm.VariationalCategoricalHMM(
+            4, n_iter=500, random_state=1984, implementation=implementation
+        )
+        sequences = sequences.astype(float)
+        with pytest.raises(ValueError, match="Symbols should be integers"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
@@ -199,102 +201,126 @@ class TestVariationalCategorical:
         sequences, lengths = self.get_from_one_beal(7, 100, None)
 
         # Test startprob shape
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="te",
-                implementation=implementation,
-            )
-            model.startprob_prior_ = np.full((3,), 0.25)
-            model.startprob_posterior_ = np.full((4,), 7 / 4)
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="te",
+            implementation=implementation,
+        )
+        model.startprob_prior_ = np.full((3,), 0.25)
+        model.startprob_posterior_ = np.full((4,), 7 / 4)
+        with pytest.raises(
+            ValueError, match="startprob_prior_ must have length n_components"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="te",
-                implementation=implementation,
-            )
-            model.startprob_prior_ = np.full((4,), 0.25)
-            model.startprob_posterior_ = np.full((3,), 7 / 4)
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="te",
+            implementation=implementation,
+        )
+        model.startprob_prior_ = np.full((4,), 0.25)
+        model.startprob_posterior_ = np.full((3,), 7 / 4)
+        with pytest.raises(
+            ValueError,
+            match="startprob_posterior_ must have length n_components",
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Test transmat shape
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="se",
-                implementation=implementation,
-            )
-            model.transmat_prior_ = np.full((3, 3), 0.25)
-            model.transmat_posterior_ = np.full((4, 4), 0.25)
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="se",
+            implementation=implementation,
+        )
+        model.transmat_prior_ = np.full((3, 3), 0.25)
+        model.transmat_posterior_ = np.full((4, 4), 0.25)
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "transmat_prior_ must have shape (n_components, n_components)"
+            ),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="se",
-                implementation=implementation,
-            )
-            model.transmat_prior_ = np.full((4, 4), 0.25)
-            model.transmat_posterior_ = np.full((3, 3), 7 / 4)
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="se",
+            implementation=implementation,
+        )
+        model.transmat_prior_ = np.full((4, 4), 0.25)
+        model.transmat_posterior_ = np.full((3, 3), 7 / 4)
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "transmat_posterior_ must have shape "
+                "(n_components, n_components)"
+            ),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Test emission shape
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="st",
-                implementation=implementation,
-            )
-            model.emissionprob_prior_ = np.full((3, 3), 1 / 3)
-            model.emissionprob_posterior_ = np.asarray(
-                [
-                    [0.3, 0.4, 0.3],
-                    [0.8, 0.1, 0.1],
-                    [0.2, 0.2, 0.6],
-                    [0.2, 0.6, 0.2],
-                ]
-            )
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="st",
+            implementation=implementation,
+        )
+        model.emissionprob_prior_ = np.full((3, 3), 1 / 3)
+        model.emissionprob_posterior_ = np.asarray(
+            [
+                [0.3, 0.4, 0.3],
+                [0.8, 0.1, 0.1],
+                [0.2, 0.2, 0.6],
+                [0.2, 0.6, 0.2],
+            ]
+        )
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "emissionprob_prior_ and emissionprob_posterior_ must have "
+                "shape (n_components, n_features)"
+            ),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Test too many n_features
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="se",
-                implementation=implementation,
-            )
-            model.emissionprob_prior_ = np.full((4, 4), 7 / 4)
-            model.emissionprob_posterior_ = np.full((4, 4), 0.25)
-            model.n_features = 10
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="se",
+            implementation=implementation,
+        )
+        model.emissionprob_prior_ = np.full((4, 4), 7 / 4)
+        model.emissionprob_posterior_ = np.full((4, 4), 0.25)
+        model.n_features = 10
+        with pytest.raises(
+            ValueError, match="emissionprob_posterior_ must have shape"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Too small n_features
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalCategoricalHMM(
-                4,
-                n_iter=500,
-                random_state=1984,
-                init_params="se",
-                implementation=implementation,
-            )
-            model.emissionprob_prior_ = np.full((4, 4), 7 / 4)
-            model.emissionprob_posterior_ = np.full((4, 4), 0.25)
+        model = vhmm.VariationalCategoricalHMM(
+            4,
+            n_iter=500,
+            random_state=1984,
+            init_params="se",
+            implementation=implementation,
+        )
+        model.emissionprob_prior_ = np.full((4, 4), 7 / 4)
+        model.emissionprob_posterior_ = np.full((4, 4), 0.25)
 
-            model.n_features = 1
+        model.n_features = 1
+        with pytest.raises(ValueError, match="Largest symbol is"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Test that setting the desired prior value works

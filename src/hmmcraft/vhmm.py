@@ -1200,12 +1200,12 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         term1 += nf * np.log(2) + _utils.logdet(W_k)
         term1 /= 2.0
 
-        # We ignore the constant that is typically excluded in the literature
-        # term2 = self.n_features * log(2 * M_PI) / 2
+        # The constant n_features * log(2 * pi) / 2, which the literature
+        # usually leaves out, is left out here: term2 is 0.
         term2 = 0
         term3 = nf / self.beta_posterior_
 
-        # (X - Means) * W_k * (X-Means)^T * self.dof_posterior_
+        # dof_posterior_ times the quadratic form of X - means with W_k.
         delta = X - self.means_posterior_[:, None]
         # c is the HMM Component
         # i is the length of the sequence X

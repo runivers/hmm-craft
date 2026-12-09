@@ -1,5 +1,7 @@
 """Input checks and values of the C++ kernel, ``hmmcraft._hmmc``."""
 
+import re
+
 import numpy as np
 import pytest
 
@@ -137,7 +139,7 @@ def test_forward_scaling_underflow_text_starts_with_the_constant(row):
     """
     start, trans, frame = _arguments("forward_scaling", 4, 2)
     frame[row] = 0
-    with pytest.raises(ValueError) as info:
+    with pytest.raises(ValueError, match=re.escape(UNDERFLOW_TEXT)) as info:
         _hmmc.forward_scaling(start, trans, frame)
     assert type(info.value) is ValueError
     assert str(info.value) == UNDERFLOW_TEXT
@@ -146,21 +148,21 @@ def test_forward_scaling_underflow_text_starts_with_the_constant(row):
 
 
 @pytest.mark.parametrize(
-    "n_samples, n_components, frame_columns",
+    "n_samples, n_components, frame_columns, text",
     [
-        (0, 2, 2),
-        (3, 0, 0),
-        (3, 2, 3),
+        (0, 2, 2, "a sequence needs at least one sample"),
+        (3, 0, 0, "a model needs at least one state"),
+        (3, 2, 3, "shape mismatch"),
     ],
     ids=["no-sample", "no-state", "shape-mismatch"],
 )
 def test_other_kernel_errors_are_not_taken_for_underflow(
-    n_samples, n_components, frame_columns
+    n_samples, n_components, frame_columns, text
 ):
     """The kernel's input errors never match the underflow test."""
     start, trans, _ = _arguments("forward_scaling", n_samples, n_components)
     frame = np.full((n_samples, frame_columns), 0.5)
-    with pytest.raises(ValueError) as info:
+    with pytest.raises(ValueError, match=re.escape(text)) as info:
         _hmmc.forward_scaling(start, trans, frame)
     assert not base._is_scaling_underflow(info.value)
 
@@ -223,7 +225,8 @@ def _per_sequence(implementation, start, trans, lattice, lengths):
                     start, trans, rows
                 )
             except ValueError as exc:
-                assert str(exc) == UNDERFLOW_TEXT
+                if str(exc) != UNDERFLOW_TEXT:
+                    raise
                 flag = True
                 log_prob = np.nan
                 fwd = np.full(rows.shape, np.nan)
@@ -375,7 +378,9 @@ def test_estep_scaling_flags_an_underflow_and_raises_nothing(
         assert np.isnan(got["fwdlattice"][own_rows]).all()
         assert np.isnan(got["bwdlattice"][own_rows]).all()
         assert np.isnan(got["xi_sum"][s]).all()
-        with pytest.raises(ValueError) as info:
+        with pytest.raises(
+            ValueError, match=re.escape(UNDERFLOW_TEXT)
+        ) as info:
             _hmmc.forward_scaling(start, trans, sequence)
         assert str(info.value) == UNDERFLOW_TEXT
     _assert_same_bytes(

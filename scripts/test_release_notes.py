@@ -126,7 +126,7 @@ def test_lines_rst_does_not_read_as_a_heading_stay_in_the_section(lines):
 
 
 @pytest.mark.parametrize(
-    ("number", "message"),
+    "number, message",
     [
         ("2.0.0", "no section 'Version 2.0.0'"),
         ("1.0.0", "two sections 'Version 1.0.0'"),
@@ -148,7 +148,7 @@ def test_a_version_without_one_section_of_the_fork_is_refused(number, message):
 
 
 @pytest.mark.parametrize(
-    ("section", "message"),
+    "section, message",
     [
         ("Version 1.0.0\n~~~~~~~~~~~~~\n\n\n", "is empty"),
         (version("1.0.0", "- A.", released=""), "Released on"),
@@ -201,7 +201,7 @@ def test_a_section_markdown_would_not_show_as_written_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("line", "date"),
+    "line, date",
     [
         ("Released on January 1, 2027.", "2027-01-01"),
         ("Released on November 18, 2026.", "2026-11-18"),
