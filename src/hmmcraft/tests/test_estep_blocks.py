@@ -597,9 +597,13 @@ def test_a_subclass_hooks_are_called_sequence_by_sequence():
             seen.append(("e", len(X)))
             return super()._compute_log_likelihood(X)
 
-        def _accumulate_sufficient_statistics(self, stats, X, *args):
+        def _accumulate_sufficient_statistics(
+            self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
+        ):
             seen.append(("a", len(X)))
-            super()._accumulate_sufficient_statistics(stats, X, *args)
+            super()._accumulate_sufficient_statistics(
+                stats, X, lattice, posteriors, fwdlattice, bwdlattice
+            )
 
     model = factory(2, "log")
     model.__class__ = Recording
@@ -1303,12 +1307,12 @@ def test_only_full_and_tied_gaussian_and_mixture_models_hold_factors(
     if holds:
         _, factors = seen[-1]
         assert len(factors) == 2
-    if holds and name.startswith("GMMHMM"):
-        assert all(len(of_state) == 2 for of_state in factors)
-        assert all(
-            (of_state[0] is of_state[1]) == name.endswith("tied")
-            for of_state in factors
-        )
+        if name.startswith("GMMHMM"):
+            assert all(len(of_state) == 2 for of_state in factors)
+            assert all(
+                (of_state[0] is of_state[1]) == name.endswith("tied")
+                for of_state in factors
+            )
     assert "_estep_factors" not in vars(model)
     assert "_estep_factors" not in vars(pickle.loads(pickle.dumps(model)))
 

@@ -66,6 +66,8 @@ def prep_params(
                     -2, 2, size=(n_features, n_features)
                 )
                 covs[i, j] = low.T @ low
+    else:
+        raise ValueError(f"unknown covariance type {covar_type!r}")
 
     weights = normalized(random_state.uniform(size=(n_comps, n_mix)), axis=1)
 

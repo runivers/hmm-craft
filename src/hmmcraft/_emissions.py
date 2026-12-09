@@ -705,7 +705,9 @@ class BaseGMMHMM(BaseHMM):
         # accumulated and fed into _do_mstep.
         return stats
 
-    def _accumulate_sufficient_statistics(
+    # reportIncompatibleMethodOverride: the argument is named post_comp,
+    # as in hmmlearn 0.3.3; the hook keeps its signature.
+    def _accumulate_sufficient_statistics(  # pyright: ignore
         self, stats, X, lattice, post_comp, fwdlattice, bwdlattice
     ):
         super()._accumulate_sufficient_statistics(
@@ -726,6 +728,7 @@ class BaseGMMHMM(BaseHMM):
             and kept[0] is X
             and kept[1][0] == _reports_as_errors()
         )
+        parts = None  # read only when hit, which sets it below
         if hit and kept is not None:  # hit implies it: for the type
             # What _compute_log_likelihood kept for this sequence in this
             # error state, read once: computing it again would give the
@@ -783,6 +786,11 @@ class BaseGMMHMM(BaseHMM):
             elif self.covariance_type == "tied":
                 centered_dots = outer_f(centered)
                 c_n = np.einsum("ijk,ijklm->jlm", post_comp_mix, centered_dots)
+            else:
+                raise ValueError(
+                    "covariance_type must be one of "
+                    + "'spherical', 'tied', 'diag', 'full'"
+                )
 
             stats["c_n"] += c_n
 
@@ -938,7 +946,9 @@ class BaseMultinomialHMM(BaseHMM):
         stats["obs"] = np.zeros((self.n_components, self.n_features))
         return stats
 
-    def _accumulate_sufficient_statistics(
+    # reportIncompatibleMethodOverride: the argument is named framelogprob,
+    # as in hmmlearn 0.3.3; the hook keeps its signature.
+    def _accumulate_sufficient_statistics(  # pyright: ignore
         self, stats, X, framelogprob, posteriors, fwdlattice, bwdlattice
     ):
         super()._accumulate_sufficient_statistics(
@@ -1052,7 +1062,9 @@ class BasePoissonHMM(BaseHMM):
         stats["obs"] = np.zeros((self.n_components, self.n_features))
         return stats
 
-    def _accumulate_sufficient_statistics(
+    # reportIncompatibleMethodOverride: the argument is named obs,
+    # as in hmmlearn 0.3.3; the hook keeps its signature.
+    def _accumulate_sufficient_statistics(  # pyright: ignore
         self, stats, obs, lattice, posteriors, fwdlattice, bwdlattice
     ):
         super()._accumulate_sufficient_statistics(

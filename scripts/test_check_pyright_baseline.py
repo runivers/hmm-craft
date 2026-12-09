@@ -440,9 +440,11 @@ def test_run_pyright_rejects_an_exit_other_than_0_or_1(
 
 
 def test_the_committed_baseline_is_well_formed():
-    """The repository's baseline reads as ``{file: {rule: positive int}}``."""
+    """The repository's baseline reads as ``{file: {rule: positive int}}``.
+
+    An empty baseline is well formed: no file has a type error.
+    """
     baseline = ratchet.read_baseline(ratchet.ROOT)
-    assert baseline
     for name, rules in baseline.items():
         assert not name.startswith("/") and ".." not in name.split("/")
         assert rules

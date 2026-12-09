@@ -34,8 +34,8 @@ class TestMultinomialHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
+        h = self.new_hmm(implementation)
         with pytest.raises(ValueError):
-            h = self.new_hmm(implementation)
             h.emissionprob_ = []
             h._check()
         with pytest.raises(ValueError):

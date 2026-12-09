@@ -412,7 +412,8 @@ def test_a_block_holds_at_least_n_threads_sequences(
 def test_one_thread_cuts_the_blocks_of_the_default(monkeypatch):
     """At one thread, every case of the test of the default cut gives its
     blocks."""
-    test = blocks.test_blocks_hold_whole_sequences_in_order
+    # pytest keeps the marks on the function, which its type does not say.
+    test: Any = blocks.test_blocks_hold_whole_sequences_in_order
     (mark,) = [m for m in test.pytestmark if m.name == "parametrize"]
     for lengths, block_rows, n_components, expected in mark.args[1]:
         monkeypatch.setattr(

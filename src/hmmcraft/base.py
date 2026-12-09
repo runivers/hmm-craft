@@ -1421,7 +1421,7 @@ class _AbstractHMM(BaseEstimator):
                 return attribute.lstrip("_")
         return None
 
-    def _non_finite_hint(self, name):
+    def _non_finite_hint(self, name) -> str:
         """
         Return a sentence for the error :meth:`fit` raises when *name* was
         the first value not finite, or an empty string: a fact about the
@@ -1599,7 +1599,7 @@ class _AbstractHMM(BaseEstimator):
         else:
             raise NotImplementedError("Must be overridden in subclass")
 
-    def _generate_sample_from_state(self, state, random_state):
+    def _generate_sample_from_state(self, state, random_state) -> Any:
         """
         Generate a random sample from a given component.
 
@@ -1790,7 +1790,7 @@ class _AbstractHMM(BaseEstimator):
             if hasattr(owner, name)
         )
 
-    def _lattice_by_rows(self, X):
+    def _lattice_by_rows(self, X) -> bool:
         """
         Whether one call of the E-step's emission hook on the rows *X* of
         several sequences gives each row the values a call on its own
@@ -1798,7 +1798,7 @@ class _AbstractHMM(BaseEstimator):
         """
         return False
 
-    def _compute_estep_factors(self):
+    def _compute_estep_factors(self) -> Any:
         """
         What every sequence's emission hook may read back while an E-step
         computes by blocks, computed once before the first block from the

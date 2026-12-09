@@ -1547,6 +1547,11 @@ class _GMMUpstreamStatistics(GMMHMM):
             elif self.covariance_type == "tied":
                 centered_dots = outer_f(centered)
                 c_n = np.einsum("ijk,ijklm->jlm", post_comp_mix, centered_dots)
+            else:
+                raise ValueError(
+                    "covariance_type must be one of "
+                    + "'spherical', 'tied', 'diag', 'full'"
+                )
 
             stats["c_n"] += c_n
 

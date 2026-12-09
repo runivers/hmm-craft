@@ -1134,27 +1134,27 @@ def _hand_built(name):
     it).
     """
     rs = np.random.RandomState(10)
-    if name == "VariationalCategoricalHMM":
-        h = vhmm.VariationalCategoricalHMM(2, init_params="")
-        h.emissionprob_prior_ = np.full((2, 3), 1 / 3)
-        h.emissionprob_posterior_ = np.array(
-            [[2.0, 3.0, 5.0], [5.0, 3.0, 2.0]]
-        )
-        h.emissionprob_ = np.array([[0.2, 0.3, 0.5], [0.5, 0.3, 0.2]])
-        X = rs.randint(0, 3, (20, 1))
-    elif name == "VariationalGaussianHMM":
-        h = vhmm.VariationalGaussianHMM(2, "diag", init_params="")
-        h.means_prior_ = np.zeros((2, 2))
-        h.means_posterior_ = np.array([[0.0, 0.0], [3.0, 3.0]])
-        h.beta_prior_ = np.ones(2)
-        h.beta_posterior_ = np.array([10.0, 10.0])
-        h.dof_prior_ = np.full(2, 2.0)
-        h.dof_posterior_ = np.array([12.0, 12.0])
-        h.scale_prior_ = np.full((2, 2), 1e-3)
-        h.scale_posterior_ = np.full((2, 2), 12.0)
-        h.covars_ = np.ones((2, 2))
-        X = rs.normal(size=(20, 2))
     if name.startswith("Variational"):
+        if name == "VariationalCategoricalHMM":
+            h = vhmm.VariationalCategoricalHMM(2, init_params="")
+            h.emissionprob_prior_ = np.full((2, 3), 1 / 3)
+            h.emissionprob_posterior_ = np.array(
+                [[2.0, 3.0, 5.0], [5.0, 3.0, 2.0]]
+            )
+            h.emissionprob_ = np.array([[0.2, 0.3, 0.5], [0.5, 0.3, 0.2]])
+            X = rs.randint(0, 3, (20, 1))
+        else:
+            h = vhmm.VariationalGaussianHMM(2, "diag", init_params="")
+            h.means_prior_ = np.zeros((2, 2))
+            h.means_posterior_ = np.array([[0.0, 0.0], [3.0, 3.0]])
+            h.beta_prior_ = np.ones(2)
+            h.beta_posterior_ = np.array([10.0, 10.0])
+            h.dof_prior_ = np.full(2, 2.0)
+            h.dof_posterior_ = np.array([12.0, 12.0])
+            h.scale_prior_ = np.full((2, 2), 1e-3)
+            h.scale_posterior_ = np.full((2, 2), 12.0)
+            h.covars_ = np.ones((2, 2))
+            X = rs.normal(size=(20, 2))
         h.startprob_prior_ = np.full(2, 0.5)
         h.startprob_posterior_ = np.array([6.0, 4.0])
         h.transmat_prior_ = np.full((2, 2), 0.5)
@@ -3357,7 +3357,7 @@ def test_e_step_values_hold_the_sequence_while_it_is_computed(
 
 
 class _RaisingStatistics(hmm.GMMHMM):
-    def _accumulate_sufficient_statistics(self, *args):
+    def _accumulate_sufficient_statistics(self, *args, **kwargs):
         raise RuntimeError("accumulation failed")
 
 

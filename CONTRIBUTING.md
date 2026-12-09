@@ -150,7 +150,7 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    the first such filter adds the file and passes it to `init` as
    `config-file`.
 
-   CI also runs pyright, a type checker, in its basic mode over
+   CI also runs pyright, a type checker, in its standard mode over
    `src/hmmcraft` (`[tool.pyright]` in `pyproject.toml`) and fails when a
    file has more errors of a rule than `ci/pyright_baseline.json` records, or
    fewer. The baseline holds the errors not fixed yet. With the versions CI
@@ -164,8 +164,12 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    it reads, and stops if that environment does not match the lock. A new
    error is fixed in the code. A `# pyright: ignore[rule]` comment, with its
    reason on the same line, is used only where the code is right and pyright
-   cannot see it, such as the import of a compiled module. After fixing
-   errors, lower the baseline with
+   cannot see it, such as the import of a compiled module. A method that
+   keeps the signature hmmlearn gave it, where that differs from the method
+   it overrides, takes the comment on its `def` line and the reason on the
+   comment line above; where the rule's name does not fit on the `def` line,
+   the comment is `# pyright: ignore` alone and the line above names the
+   rule. After fixing errors, lower the baseline with
    `python -I scripts/check_pyright_baseline.py --update` and commit it.
    `--update --allow-rise` may raise it, only in a commit that changes
    `ci/type_requirements.txt` and the baseline and nothing else.

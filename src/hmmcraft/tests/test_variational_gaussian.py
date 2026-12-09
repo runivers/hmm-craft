@@ -2319,3 +2319,23 @@ def test_covars_of_an_unknown_covariance_type_raise(covariance_type):
         model.score(X)
     with pytest.raises(ValueError, match="bad is invalid"):
         model.fit(X)
+
+
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_subnorm_log_likelihood_of_an_unknown_covariance_type_raises(
+    covariance_type,
+):
+    """
+    The emission density, called on a fitted model whose
+    ``covariance_type`` is then set to an unknown value, raises
+    ``ValueError`` naming the four types. (``score`` and ``fit`` refuse the
+    type before they reach it.)
+    """
+    X = np.random.RandomState(10).normal(size=(100, 2))
+    model = vhmm.VariationalGaussianHMM(
+        3, covariance_type, n_iter=5, random_state=0
+    ).fit(X)
+    model.covariance_type = "bad"
+    message = "covariance_type must be one of 'spherical', 'tied', 'diag'"
+    with pytest.raises(ValueError, match=message):
+        model._compute_subnorm_log_likelihood(X)
