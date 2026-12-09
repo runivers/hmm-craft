@@ -11,6 +11,8 @@ Unreleased
   report until 1.0; a fit may change without an option, named here and in DIFFERENCES.md.
 - Documented: CITATION.cff gives the version and its release date; LICENSE.txt's third clause
   names hmmlearn and the runivers organization.
+- Documented: CITATION.cff gives the Zenodo DOI and the maintainer's name; README.rst says how to
+  cite.
 
 Version 0.6.0
 ~~~~~~~~~~~~~
