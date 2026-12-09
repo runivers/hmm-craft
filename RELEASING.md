@@ -14,7 +14,7 @@ repository, through [trusted publishing](https://docs.pypi.org/trusted-publisher
 | `codeql.yml` | pull request, push to `main`, manual, weekly | GitHub's CodeQL with its `security-extended` queries, in two jobs: `codeql (c-cpp)` builds both modules of the C++ kernel, with the build requirements from `ci/build_requirements.txt`, while CodeQL reads each compiled file; `codeql (python)` reads the Python code without a build. The results are uploaded as the repository's code scanning alerts. A job fails on a build or analysis error, not on an alert. |
 | `changelog.yml` | pull request: opened, pushed to, reopened, a label added or removed | `changelog` fails when the pull request changes a file under `src/hmmcraft/` outside its tests, or under `ext/`, and does not change `CHANGES.rst`; the files are those it changes since it left its base branch, a renamed file under both names. The `no-changelog` label, which the maintainer applies, lets it pass (`scripts/check_changelog.py`, the base branch's copy; its unit tests run in `ci.yml`). A workflow of its own, so that a label change starts nothing else. |
 | `wheels.yml` | pull request, manual, weekly, and called by `release.yml` | cibuildwheel builds the wheels and tests each one from the installed wheel; one job builds the sdist, checks that it holds every file git tracks and, beyond them, only the files the build writes (`scripts/check_sdist.py`; its unit tests run in `ci.yml`), installs it and runs the suite. `twine` then downloads the sdist and the wheels by the artifact ids their jobs report, checks that there are five wheels per cell built and one sdist, and checks the metadata of each with `twine check --strict`; it uploads nothing. On Windows, each wheel takes the C++ runtime of the build tools' redistributable, and `scripts/check_windows_runtime.py` checks it against the modules (its unit tests run in `ci.yml`). A pull request builds the Linux wheels only, x86_64 and aarch64; the other runs build all 25. |
-| `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything, then publishes after the maintainer approves the `pypi` environment. The publish job downloads only the artifacts whose ids `wheels.yml` reports, as `twine` does: an artifact replaced after its build job ran has another id, is not downloaded, and the count of 25 wheels and one sdist fails. The "Check the artifact ids" step is a twin of `wheels.yml`'s; `scripts/test_release_twins.py` fails when the two differ (its tests run in the checks' own tests list of `scripts/ci_bit_equality.sh`, as the other scripts' do). |
+| `release.yml` | a pushed tag `v<version>` | Calls `wheels.yml` for everything; meanwhile `notes` prints the release notes of the tag's version, its section of `CHANGES.rst` (`scripts/release_notes.py`), and fails when there is none or the script refuses it, before anything is uploaded. Then `publish` uploads to PyPI after the maintainer approves the `pypi` environment. The publish job downloads only the artifacts whose ids `wheels.yml` reports, as `twine` does: an artifact replaced after its build job ran has another id, is not downloaded, and the count of 25 wheels and one sdist fails. The "Check the artifact ids" step is a twin of `wheels.yml`'s; `scripts/test_release_twins.py` fails when the two differ. After the upload, `github-release`, the only job that can write to the repository, downloads the same artifacts, checks their count and version again, writes `SHA256SUMS` (the SHA-256 digest of each file) and creates the GitHub release of the tag, published, with those files and the notes; it fails when the tag already has a release, which it never edits. `scripts/test_release_twins.py` and `scripts/test_release_notes.py` run in the checks' own tests list of `scripts/ci_bit_equality.sh`, as the other scripts' tests do. |
 | `pins.yml` | manual, weekly | `scripts/check_pins.py` compares each pin of `ci/build_requirements.txt`, `ci/tool_requirements.txt`, `ci/coverage_requirements.txt`, `ci/lint_requirements.txt`, `ci/type_requirements.txt`, `ci/docs_requirements.txt`, `ci/workflow_lint_requirements.txt`, `ci/twine_requirements.txt` and `ci/test_requirements.txt` with the newest final, unyanked release on PyPI and fails naming each older pin, with the command that updates it; the actionlint release that `ci/actionlint.sha256` names is compared with the latest release on GitHub, asked without a token; `ci/floor_constraints.txt` is not read. It does not run on a pull request, which a release elsewhere must not turn red; its unit tests run in `ci.yml`. |
 
 The wheels are CPython 3.11 to 3.15 (GIL builds) for Linux x86_64 and aarch64
@@ -24,9 +24,11 @@ wheels. No cell skips its tests: a cell that cannot run them ships no wheel.
 
 Each wheel cell and the sdist job report the id of the artifact they upload as
 an output of `wheels.yml`. A new cell needs its output in `wheels.yml`, and in
-`release.yml` its id and its wheels added to the publish job's count. Until the
-output is there, `twine` fails on every run that builds the cell; until the id
-and the count are there, a release fails before it uploads.
+`release.yml` its id and its wheels added to the publish job's count and to the
+github-release job's. Until the output is there, `twine` fails on every run
+that builds the cell; until the id and the count are there, a release fails,
+before it uploads when the publish job lacks them, after it when only the
+github-release job does.
 
 Each Windows wheel holds `hmm_craft.libs/msvcp140-<hash>.dll`, the C++ runtime
 the kernel's modules import. cibuildwheel runs delvewheel on every Windows
@@ -197,17 +199,26 @@ it.
 
 ## Making a release
 
-1. Move the entries under "Unreleased" in `CHANGES.rst` to a heading for the
-   version, in a commit on `main`, and wait for its checks to pass.
+1. Move the entries under "Unreleased" in `CHANGES.rst` to a heading
+   `Version <version>` whose first line is `Released on <Month D, YYYY>.`, and
+   set `version: "<version>"` and `date-released: "<YYYY-MM-DD>"` in
+   `CITATION.cff` to the same version and day, in one commit on `main`; wait
+   for its checks to pass. `scripts/test_release_notes.py` fails while
+   `CITATION.cff` gives a version or a day other than the newest heading of
+   `CHANGES.rst`, and `python3 -I scripts/release_notes.py <version>` prints
+   the release's notes or says what in the section it refuses.
 2. Run `wheels.yml` by hand on `main` while that commit is its head, and wait
    until every job has passed, `twine` included. Only then is the commit tagged.
 3. Tag that commit `v<version>` (for example `v0.4.0`) and push the tag. The
    version of every file comes from the tag, and the publish job refuses files
    that carry another one, or a count other than 25 wheels and one sdist.
-4. Approve the `pypi` environment when the build jobs have passed. The upload
-   follows; a file uploaded to PyPI cannot be replaced, so a mistake is corrected
-   by the next version. A release found to be broken is yanked on PyPI, never
-   deleted, so that an install pinned to it still finds it.
+4. Approve the `pypi` environment when the build jobs have passed; the
+   `notes` job's log shows the notes the release will carry. The upload
+   follows, then the `github-release` job creates the GitHub release of the
+   tag with the files uploaded, their `SHA256SUMS` and those notes. A file
+   uploaded to PyPI cannot be replaced, so a mistake is corrected by the next
+   version. A release found to be broken is yanked on PyPI, never deleted, so
+   that an install pinned to it still finds it.
 5. After the upload, in one commit on `main`, set `ref_tag` and `ref_commit`
    in `scripts/ci_bit_equality.sh` to the tag just pushed and the commit it
    points to, and remove the exceptions named against the release before:
@@ -228,6 +239,17 @@ If a release run fails before `publish`, re-run all jobs or cut a new tag.
 "Re-run failed jobs" is safe but may stop at the artifact-id check: a job that
 is not re-run keeps its outputs from the previous attempt, and a superseded or
 stale artifact id is dropped, so the check and the count fail before the upload.
+
+If `github-release` fails, the files are on PyPI already. First delete any
+release or draft it left for the tag: `gh` refuses a tag that already has one.
+Then re-run that job ("Re-run failed jobs": `publish` passed and does not run
+again), or make the release by hand from a checkout of the tag, with the 25
+wheels and the sdist downloaded from the version's page on PyPI into `dist`:
+
+    python3 -I scripts/release_notes.py <version> > notes.md
+    (cd dist && export LC_ALL=C && sha256sum -- * > SHA256SUMS)
+    gh release create v<version> --verify-tag --title "hmm-craft <version>" \
+        --notes-file notes.md dist/*
 
 The PyPI project needs a trusted publisher for this repository, the workflow
 `release.yml` and the environment `pypi`; the environment needs the maintainer
