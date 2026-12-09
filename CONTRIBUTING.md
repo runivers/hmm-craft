@@ -95,12 +95,15 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    prints each excluded line a pull request adds.
 
 3. Keep every Python line under 80 characters, as upstream does. CI also runs
-   `ruff check .` (pyflakes, syntax errors, a docstring on every public
-   module, class and function of the package, and ruff's bugbear, numpy,
-   performance, return, simplification, comprehension, pie, ruff and
-   pyupgrade rules), `ruff format --check .` (the formatter's style) and a
-   check that no other style finding is added to a file. With the ruff
-   version CI uses
+   `ruff check .` (pyflakes, syntax errors, the docstring rules of the `D`
+   family in numpy's convention, and ruff's bugbear, numpy, performance,
+   return, simplification, comprehension, pie, ruff and pyupgrade rules),
+   `ruff format --check .` (the formatter's style) and a check that no
+   other style finding is added to a file. The docstring rules apply in
+   full to the package; tests and scripts are exempt; the examples, `doc/`
+   and `setup.py` need no docstring, and the examples skip the two rules
+   that read a gallery page title (a blank line after the summary, a final
+   period). With the ruff version CI uses
    (`pip install --require-hashes -r ci/lint_requirements.txt`; another
    version can count or format differently):
 

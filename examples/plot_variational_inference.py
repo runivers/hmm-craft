@@ -29,7 +29,6 @@ def gaussian_hinton_diagram(
     Show the initial state probabilities, the transition probabilities
     as heatmaps, and draw the emission distributions.
     """
-
     num_states = transmat.shape[0]
 
     f = plt.figure(figsize=(3 * (num_states), 2 * num_states))

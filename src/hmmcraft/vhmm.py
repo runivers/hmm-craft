@@ -34,8 +34,10 @@ def _as_float_array(value):
 
 def _as_dof(value):
     """
-    Convert degrees of freedom: a number is kept as given, the single
-    value of a ``tied`` model; anything else becomes a float array.
+    Convert degrees of freedom.
+
+    A number is kept as given, the single value of a ``tied`` model; anything
+    else becomes a float array.
     """
     if isinstance(value, numbers.Number):
         return value
@@ -44,9 +46,11 @@ def _as_dof(value):
 
 def _scale_over_dof(scale_posterior, dof_posterior, covariance_type):
     """
-    Return a Wishart scale over its degrees of freedom, each state's own
-    where the covariance type has them per state: the covariances a
-    ``VariationalGaussianHMM`` stores.
+    Return a Wishart scale over its degrees of freedom.
+
+    The degrees of freedom are each state's own where the covariance type has
+    them per state. These are the covariances a ``VariationalGaussianHMM``
+    stores.
     """
     if covariance_type == "full":
         dof_posterior = dof_posterior[:, None, None]
@@ -57,9 +61,10 @@ def _scale_over_dof(scale_posterior, dof_posterior, covariance_type):
 
 def _determinant_sign(matrix):
     """
-    Return the sign of the determinant of a square matrix of finite
-    floats: 1.0 or -1.0, 0.0 when the elimination meets a column of
-    zeros, NaN when it overflows.
+    Return the sign of the determinant of a square matrix of finite floats.
+
+    The sign is 1.0 or -1.0, 0.0 when the elimination meets a column of zeros,
+    NaN when it overflows.
 
     Gaussian elimination with row exchanges on Python floats. Each
     quotient, product and difference is one IEEE double operation and no
@@ -98,8 +103,10 @@ def _determinant_sign(matrix):
 
 def _unusable_full_scales(scale_posterior, dof_posterior):
     """
-    Return, for each state of a ``full`` model, whether neither a
-    prediction nor the next E-step can use its scale matrix.
+    Return, for each state of a ``full`` model, whether its scale is unusable.
+
+    That is, whether neither a prediction nor the next E-step can use its scale
+    matrix.
 
     A prediction refuses a covariance that its density cannot factor. The
     E-step's likelihood takes the log-determinant of the inverse of the
@@ -142,10 +149,12 @@ def _full_scales_about_means(
     scale_prior, beta_prior, means_prior, means, stats
 ):
     """
-    Return the ``full`` scale matrices for means the M-step keeps: the
-    prior scale, the scatter of the samples about each state's mean,
-    weighted by the posteriors, and ``beta_prior`` times the outer product
-    of the mean minus its prior. The last two are positive semi-definite.
+    Return the ``full`` scale matrices for means the M-step keeps.
+
+    They are the prior scale, the scatter of the samples about each state's
+    mean, weighted by the posteriors, and ``beta_prior`` times the outer
+    product of the mean minus its prior. The last two are positive
+    semi-definite.
     """
     cross = np.einsum("ci,cj->cij", stats["obs"], means)
     shift = means - means_prior
@@ -162,10 +171,12 @@ def _full_scales_about_means(
 
 def _unusable_diagonal_scales(diagonals):
     """
-    Return, for each state of a ``diag`` or ``spherical`` model, whether
-    the next E-step cannot use its scale. ``diagonals`` has one row per
-    state: the diagonal of the matrix the scale stands for, which for
-    ``spherical`` is the state's one scale at every feature.
+    Return whether the next E-step cannot use each state's scale.
+
+    The result has one entry per state of a ``diag`` or ``spherical`` model.
+    ``diagonals`` has one row per state: the diagonal of the matrix the scale
+    stands for, which for ``spherical`` is the state's one scale at every
+    feature.
 
     The E-step's likelihood takes the log-determinant of the inverse of
     that matrix. A zero entry leaves it without an inverse, and an odd
@@ -185,14 +196,14 @@ def _diagonal_scales_about_means(
     scale_prior, beta_prior, means_prior, means, stats, covariance_type
 ):
     """
-    Return the ``diag`` or ``spherical`` scales for means the M-step
-    keeps, the diagonal of ``_full_scales_about_means``: the prior scale
+    Return the ``diag`` or ``spherical`` scales for means the M-step keeps.
+
+    They are the diagonal of ``_full_scales_about_means``: the prior scale
     plus, for each feature, the squared distances of the samples from the
     state's mean, weighted by the posteriors, and ``beta_prior`` times the
-    square of the mean minus its prior. ``spherical`` adds to its prior
-    the mean of those over the features, as the M-step's own expression
-    does. Neither added term is negative, but for the rounding of the
-    first.
+    square of the mean minus its prior. ``spherical`` adds to its prior the
+    mean of those over the features, as the M-step's own expression does.
+    Neither added term is negative, but for the rounding of the first.
     """
     cross = stats["obs"] * means
     shift = means - means_prior
@@ -207,11 +218,9 @@ def _diagonal_scales_about_means(
 @_block_estep
 class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
     """
-    Hidden Markov Model with categorical (discrete) emissions trained
-    using Variational Inference.
+    Hidden Markov Model with categorical (discrete) emissions.
 
-    References:
-        * https://cse.buffalo.edu/faculty/mbeal/thesis/
+    It is trained using Variational Inference.
 
     Attributes
     ----------
@@ -264,6 +273,10 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         and otherwise, or when no iteration runs, once from the posterior it
         starts with, unless it is already set.
 
+    References
+    ----------
+    * https://cse.buffalo.edu/faculty/mbeal/thesis/
+
     Examples
     --------
     >>> from hmmcraft.vhmm import VariationalCategoricalHMM
@@ -291,6 +304,8 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         n_threads=1,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -445,8 +460,9 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
 
     def _check(self):
         """
-        Validate the shapes of the model parameters before fitting or
-        predicting; reads the model and writes nothing.
+        Validate the shapes of the parameters before fitting or predicting.
+
+        It reads the model and writes nothing.
 
         Without ``n_features``, the number of symbols is the width of
         ``emissionprob_posterior_``.
@@ -533,13 +549,9 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
 @_block_estep
 class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     """
-    Hidden Markov Model with Multivariate Gaussian Emissions trained
-    using Variational Inference.
+    Hidden Markov Model with Multivariate Gaussian Emissions.
 
-    References:
-        * https://arxiv.org/abs/1605.08618
-        * https://core.ac.uk/reader/10883750
-        * https://theses.gla.ac.uk/6941/7/2005McGroryPhD.pdf
+    It is trained using Variational Inference.
 
     Attributes
     ----------
@@ -659,6 +671,12 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         * (n_components, n_features, n_features)  if "full",
         * (n_features, n_features)                if "tied".
 
+    References
+    ----------
+    * https://arxiv.org/abs/1605.08618
+    * https://core.ac.uk/reader/10883750
+    * https://theses.gla.ac.uk/6941/7/2005McGroryPhD.pdf
+
     Examples
     --------
     >>> from hmmcraft.vhmm import VariationalGaussianHMM
@@ -690,6 +708,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         kmeans_params=None,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -862,8 +882,10 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     @property
     def means_(self):
         """
-        Compat for _BaseGaussianHMM.  We return the mean of the
-        approximating distribution, which for us is just `means_posterior_`
+        Compat for _BaseGaussianHMM.
+
+        We return the mean of the approximating distribution, which for us is
+        just `means_posterior_`.
         """
         return self.means_posterior_
 
@@ -1018,8 +1040,9 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
     def _check(self):
         """
-        Validate the shapes of the model parameters before fitting or
-        predicting, and that ``means_posterior_`` holds no NaN; reads the
+        Validate the shapes of the parameters before fitting or predicting.
+
+        It also validates that ``means_posterior_`` holds no NaN; it reads the
         model and writes nothing.
 
         The other values are tested where they are read: those only
@@ -1334,9 +1357,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
     def _replace_unusable_scales(self, stats):
         """
-        Replace the scales the M-step has just computed with kept means,
-        and the covariances it stored from them, when a state has one that
-        cannot be used, by the update for kept means, for every state.
+        Redo the scales of an M-step run with kept means if one is unusable.
+
+        When a state has a scale that cannot be used, the scales and the
+        covariances the M-step stored from them are replaced, for every
+        state, by the update for kept means.
 
         ``full``: a scale matrix that neither a prediction nor the next
         E-step can use (``_unusable_full_scales``) is replaced by
