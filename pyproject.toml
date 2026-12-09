@@ -133,11 +133,11 @@ omit = ["*/hmmcraft/tests/*"]
 precision = 2
 
 [tool.pyright]
-# CI's types job (scripts/check_pyright_baseline.py): pyright's basic mode
-# over the package and its tests, for the oldest supported Python on Linux
-# so that every machine counts the same.
+# CI's types job (scripts/check_pyright_baseline.py): pyright's standard
+# mode over the package and its tests, for the oldest supported Python on
+# Linux so that every machine counts the same.
 include = ["src/hmmcraft"]
-typeCheckingMode = "basic"
+typeCheckingMode = "standard"
 pythonVersion = "3.11"
 pythonPlatform = "Linux"
 

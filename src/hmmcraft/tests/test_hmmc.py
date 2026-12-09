@@ -3,7 +3,10 @@
 import numpy as np
 import pytest
 
-from hmmcraft import _hmmc, base
+from hmmcraft import (
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    base,
+)
 from hmmcraft.hmm import CategoricalHMM
 
 UNDERFLOW_TEXT = (

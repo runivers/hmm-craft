@@ -1,3 +1,5 @@
+from typing import cast
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
@@ -25,8 +27,8 @@ class TestPoissonHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
+        h = self.new_hmm(implementation)
         with pytest.raises(ValueError):
-            h = self.new_hmm(implementation)
             h.lambdas_ = []
             h._check()
         with pytest.raises(ValueError):
@@ -55,7 +57,8 @@ class TestPoissonHMM:
             log_alpha = log_frameprob[t] + special.logsumexp(
                 log_alpha[:, None] + np.log(h.transmat_), axis=0
             )
-        assert_allclose(h.score(X), special.logsumexp(log_alpha), rtol=1e-12)
+        expected = cast(float, special.logsumexp(log_alpha))
+        assert_allclose(h.score(X), expected, rtol=1e-12)
 
     def _counts(self):
         """200 counts sampled from the model of ``new_hmm``."""

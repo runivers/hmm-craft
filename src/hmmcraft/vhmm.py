@@ -3,6 +3,7 @@
 import logging
 import math
 import numbers
+from typing import Any, ClassVar
 
 import numpy as np
 from scipy import special
@@ -398,7 +399,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         ("e", "emissionprob_"),
     )
 
-    def _init(self, X, lengths):
+    # reportIncompatibleMethodOverride: lengths has no default, as in
+    # hmmlearn 0.3.3; the hook keeps its signature.
+    def _init(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, X, lengths
+    ):
         """
         Initialize model parameters prior to fitting.
 
@@ -413,15 +418,17 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         super()._init(X, lengths)
         random_state = check_random_state(self.random_state)
         if self._needs_init("e", "emissionprob_posterior_"):
-            emissionprob_init = 1 / self.n_features
+            n_features = self.n_features
+            assert n_features is not None  # set by super()._init
+            emissionprob_init = 1 / n_features
             if self.emissionprob_prior is not None:
                 emissionprob_init = self.emissionprob_prior
             self.emissionprob_prior_ = np.full(
-                (self.n_components, self.n_features), emissionprob_init
+                (self.n_components, n_features), emissionprob_init
             )
             self.emissionprob_posterior_ = (
                 random_state.dirichlet(
-                    alpha=[emissionprob_init] * self.n_features,
+                    alpha=[emissionprob_init] * n_features,
                     size=self.n_components,
                 )
                 * sum(lengths)
@@ -508,11 +515,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         if self._is_missing("e", "emissionprob_", mstep_runs):
             self.emissionprob_ = _over_row_totals(self.emissionprob_posterior_)
 
-    def _compute_lower_bound(self, log_prob):
+    def _compute_lower_bound(self, curr_logprob):
         """Compute the lower bound of the model."""
         # First, get the contribution from the state transitions
         # and initial probabilities
-        lower_bound = super()._compute_lower_bound(log_prob)
+        lower_bound = super()._compute_lower_bound(curr_logprob)
 
         # The compute the contributions of the emissionprob
         emissionprob_lower_bound = 0
@@ -834,8 +841,13 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     means_posterior_ = _ConvertedAttribute(_as_float_array)
     beta_prior_ = _ConvertedAttribute(_as_float_array)
     beta_posterior_ = _ConvertedAttribute(_as_float_array)
-    dof_prior_ = _ConvertedAttribute(_as_dof)
-    dof_posterior_ = _ConvertedAttribute(_as_dof)
+    # A number or an array, by covariance_type: no type tells which.
+    dof_prior_: ClassVar[_ConvertedAttribute[Any]] = _ConvertedAttribute(
+        _as_dof
+    )
+    dof_posterior_: ClassVar[_ConvertedAttribute[Any]] = _ConvertedAttribute(
+        _as_dof
+    )
     scale_prior_ = _ConvertedAttribute(_as_float_array)
     scale_posterior_ = _ConvertedAttribute(_as_float_array)
     _mstep_values = (
@@ -855,7 +867,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         """
         return self.means_posterior_
 
-    def _init(self, X, lengths):
+    # reportIncompatibleMethodOverride: lengths has no default, as in
+    # hmmlearn 0.3.3; the hook keeps its signature.
+    def _init(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, X, lengths
+    ):
         """
         Initialize model parameters prior to fitting.
 
@@ -1180,6 +1196,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
             dots = np.einsum(
                 "cij,jk,cik,->ic", delta, W_k, delta, self.dof_posterior_
             )
+        else:
+            raise ValueError(
+                "covariance_type must be one of "
+                + "'spherical', 'tied', 'diag', 'full'"
+            )
         last_term = 0.5 * (dots + term3)
         return term1 - term2 - last_term
 
@@ -1380,11 +1401,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                 self.covariance_type,
             )
 
-    def _compute_lower_bound(self, log_prob):
+    def _compute_lower_bound(self, curr_logprob):
 
         # First, get the contribution from the state transitions
         # and initial probabilities
-        lower_bound = super()._compute_lower_bound(log_prob)
+        lower_bound = super()._compute_lower_bound(curr_logprob)
         nf = self._get_n_features()
 
         # The compute the contributions of the emissions

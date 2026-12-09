@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
@@ -86,7 +88,7 @@ def _dtype_shape_bytes(a):
 
 
 class GaussianHMMTestMixin:
-    covariance_type = None  # set by subclasses
+    covariance_type: str  # set by subclasses
 
     @pytest.fixture(autouse=True)
     def setup(self):
@@ -282,6 +284,7 @@ class GaussianHMMTestMixin:
             covars.flat[0] = value
             h._covars_ = covars
         elif self.covariance_type in ("spherical", "diag"):
+            assert self.covars is not None
             covars = self.covars.astype(float)
             covars.flat[0] = value
             h.covars_ = covars
@@ -560,17 +563,19 @@ class GaussianHMMTestMixin:
             implementation=implementation,
         )
         h.startprob_ = self.startprob
-        h.startprob_prior = startprob_prior
+        # Documented as float or array; pyright types them from the defaults.
+        untyped: Any = h
+        untyped.startprob_prior = startprob_prior
         h.transmat_ = normalized(
             self.transmat + np.diag(self.prng.rand(self.n_components)), 1
         )
-        h.transmat_prior = transmat_prior
+        untyped.transmat_prior = transmat_prior
         h.means_ = 20 * self.means
-        h.means_prior = means_prior
-        h.means_weight = means_weight
+        untyped.means_prior = means_prior
+        untyped.means_weight = means_weight
         h.covars_ = self.covars
-        h.covars_prior = covars_prior
-        h.covars_weight = covars_weight
+        untyped.covars_prior = covars_prior
+        untyped.covars_weight = covars_weight
 
         lengths = [200] * 10
         X, _state_sequence = h.sample(sum(lengths), random_state=self.prng)
@@ -1508,3 +1513,31 @@ def test_tied_stack_the_tied_test_accepts_is_stored_as_given():
     assert _dtype_shape_bytes(h.score(X)) == _dtype_shape_bytes(
         expected.score(X)
     )
+
+
+@pytest.mark.parametrize(
+    "covariance_type", ["spherical", "diag", "full", "tied"]
+)
+def test_covars_of_an_unknown_covariance_type_raise(covariance_type):
+    """
+    A fitted model whose ``covariance_type`` is then set to an unknown value
+    raises ``ValueError`` naming the four types on reading ``covars_``,
+    ``hasattr`` included; ``score`` raises the type check's ``ValueError``
+    and ``fit`` raises ``KeyError``.
+    """
+    X = np.random.RandomState(10).normal(size=(100, 2))
+    model = hmm.GaussianHMM(3, covariance_type, random_state=0).fit(X)
+    model.covariance_type = "bad"
+    message = "covariance_type must be one of 'spherical', 'tied', 'diag'"
+    with pytest.raises(ValueError, match=message):
+        _ = model.covars_
+    with pytest.raises(ValueError, match=message):
+        hasattr(model, "covars_")
+    # The type check's message: its set of types prints in a per-process
+    # order.
+    with pytest.raises(
+        ValueError, match="covariance_type must be one of frozenset"
+    ):
+        model.score(X)
+    with pytest.raises(KeyError, match="bad"):
+        model.fit(X)

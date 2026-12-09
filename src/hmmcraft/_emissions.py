@@ -3,14 +3,24 @@ import inspect
 import platform
 import sys
 import warnings
+from typing import Any, ClassVar
 
 import numpy as np
 from scipy import special
 from scipy.stats import multinomial, poisson
 from sklearn.utils import check_random_state
 
-from . import _emissionsc, _utils
-from .base import _ABSENT, BaseHMM, _AbstractHMM, _reports_as_errors
+from . import (
+    _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    _utils,
+)
+from .base import (
+    _ABSENT,
+    BaseHMM,
+    _AbstractHMM,
+    _ConvertedAttribute,
+    _reports_as_errors,
+)
 from .stats import (
     _log_multivariate_normal_density_full,
     _log_multivariate_normal_density_tied,
@@ -246,6 +256,8 @@ class BaseCategoricalHMM(_AbstractHMM):
     _derived_from_X = ()
     # The emission parameter whose width is the number of symbols.
     _emissionprob_name = "emissionprob_"
+    # Set by the subclasses; an annotation makes no attribute.
+    emissionprob_: ClassVar[_ConvertedAttribute[np.ndarray]]
 
     def __init_subclass__(cls):
         for name in [
@@ -398,6 +410,10 @@ class BaseCategoricalHMM(_AbstractHMM):
 class BaseGaussianHMM(_AbstractHMM):
     # The attribute a caller sets for the means, named in errors.
     _means_name = "means_"
+    # Set by the subclasses; an annotation makes no attribute.
+    covariance_type: str
+    # A parameter in GaussianHMM, a property in VariationalGaussianHMM.
+    means_: Any
 
     @property
     def covars_(self):
@@ -406,14 +422,14 @@ class BaseGaussianHMM(_AbstractHMM):
         # tells whether covars_ is set.
         covars = self._covars_
         # Only the spherical layout needs the number of features.
-        n_features = (
-            self._get_n_features()
-            if self.covariance_type == "spherical"
-            else None
-        )
-        return fill_covars(
-            covars, self.covariance_type, self.n_components, n_features
-        )
+        if self.covariance_type == "spherical":
+            return fill_covars(
+                covars,
+                self.covariance_type,
+                self.n_components,
+                self._get_n_features(),
+            )
+        return fill_covars(covars, self.covariance_type, self.n_components)
 
     @covars_.setter
     def covars_(self, covars):
@@ -539,6 +555,14 @@ class BaseGaussianHMM(_AbstractHMM):
 
 
 class BaseGMMHMM(BaseHMM):
+    # Set by the subclasses; an annotation makes no attribute.
+    covariance_type: str
+    n_mix: int
+    weights_: ClassVar[_ConvertedAttribute[np.ndarray]]
+    means_: ClassVar[_ConvertedAttribute[np.ndarray]]
+    covars_: ClassVar[_ConvertedAttribute[np.ndarray]]
+    _broadcast_priors: dict[str, Any]
+
     def _n_features_from_emissions(self):
         shape = _means_shape(self)
         if len(shape) != 3:
@@ -681,7 +705,9 @@ class BaseGMMHMM(BaseHMM):
         # accumulated and fed into _do_mstep.
         return stats
 
-    def _accumulate_sufficient_statistics(
+    # reportIncompatibleMethodOverride: the argument is named post_comp,
+    # as in hmmlearn 0.3.3; the hook keeps its signature.
+    def _accumulate_sufficient_statistics(  # pyright: ignore
         self, stats, X, lattice, post_comp, fwdlattice, bwdlattice
     ):
         super()._accumulate_sufficient_statistics(
@@ -702,7 +728,8 @@ class BaseGMMHMM(BaseHMM):
             and kept[0] is X
             and kept[1][0] == _reports_as_errors()
         )
-        if hit:
+        parts = None  # read only when hit, which sets it below
+        if hit and kept is not None:  # hit implies it: for the type
             # What _compute_log_likelihood kept for this sequence in this
             # error state, read once: computing it again would give the
             # same values and report nothing.
@@ -710,12 +737,12 @@ class BaseGMMHMM(BaseHMM):
 
         post_mix = np.zeros((n_samples, self.n_components, self.n_mix))
         for p in range(self.n_components):
-            if hit and parts is None:
-                # Densities one mixture wide: log_normalize writes 0, whose
-                # exp is 1.
-                post_mix[:, p, :] = 1.0
-                continue
             if hit:
+                if parts is None:
+                    # Densities one mixture wide: log_normalize writes 0,
+                    # whose exp is 1.
+                    post_mix[:, p, :] = 1.0
+                    continue
                 log_denses, lse = parts[p]
                 log_denses = log_denses - lse[:, None]
             else:
@@ -759,6 +786,11 @@ class BaseGMMHMM(BaseHMM):
             elif self.covariance_type == "tied":
                 centered_dots = outer_f(centered)
                 c_n = np.einsum("ijk,ijklm->jlm", post_comp_mix, centered_dots)
+            else:
+                raise ValueError(
+                    "covariance_type must be one of "
+                    + "'spherical', 'tied', 'diag', 'full'"
+                )
 
             stats["c_n"] += c_n
 
@@ -783,6 +815,9 @@ class BaseGMMHMM(BaseHMM):
 
 
 class BaseMultinomialHMM(BaseHMM):
+    # Set by the subclasses; an annotation makes no attribute.
+    emissionprob_: ClassVar[_ConvertedAttribute[np.ndarray]]
+
     def _n_features_from_emissions(self):
         return _n_features_of(self, "emissionprob_")
 
@@ -911,7 +946,9 @@ class BaseMultinomialHMM(BaseHMM):
         stats["obs"] = np.zeros((self.n_components, self.n_features))
         return stats
 
-    def _accumulate_sufficient_statistics(
+    # reportIncompatibleMethodOverride: the argument is named framelogprob,
+    # as in hmmlearn 0.3.3; the hook keeps its signature.
+    def _accumulate_sufficient_statistics(  # pyright: ignore
         self, stats, X, framelogprob, posteriors, fwdlattice, bwdlattice
     ):
         super()._accumulate_sufficient_statistics(
@@ -936,6 +973,9 @@ class BaseMultinomialHMM(BaseHMM):
 
 
 class BasePoissonHMM(BaseHMM):
+    # Set by the subclasses; an annotation makes no attribute.
+    lambdas_: ClassVar[_ConvertedAttribute[np.ndarray]]
+
     def _n_features_from_emissions(self):
         return _n_features_of(self, "lambdas_")
 
@@ -1022,7 +1062,9 @@ class BasePoissonHMM(BaseHMM):
         stats["obs"] = np.zeros((self.n_components, self.n_features))
         return stats
 
-    def _accumulate_sufficient_statistics(
+    # reportIncompatibleMethodOverride: the argument is named obs,
+    # as in hmmlearn 0.3.3; the hook keeps its signature.
+    def _accumulate_sufficient_statistics(  # pyright: ignore
         self, stats, obs, lattice, posteriors, fwdlattice, bwdlattice
     ):
         super()._accumulate_sufficient_statistics(

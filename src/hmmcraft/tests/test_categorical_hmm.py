@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -9,7 +11,7 @@ from . import assert_log_likelihood_increasing, normalized
 
 def _fit_bytes(model):
     """The fitted arrays and the history of the fit, as bytes."""
-    state = {
+    state: dict[str, Any] = {
         name: (np.asarray(v).dtype.str, np.shape(v), np.asarray(v).tobytes())
         for name, v in vars(model).items()
         if name.endswith("_") and name != "monitor_"
@@ -106,8 +108,8 @@ class TestCategoricalHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
+        h = self.new_hmm(implementation)
         with pytest.raises(ValueError):
-            h = self.new_hmm(implementation)
             h.emissionprob_ = []
             h._check()
         with pytest.raises(ValueError):

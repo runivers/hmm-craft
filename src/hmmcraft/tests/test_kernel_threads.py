@@ -17,12 +17,18 @@ import platform
 import re
 import sys
 import threading
+from typing import Any
 
 import numpy as np
 import pytest
 from sklearn.base import clone
 
-from hmmcraft import _hmmc, base, hmm, vhmm
+from hmmcraft import (
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    base,
+    hmm,
+    vhmm,
+)
 from hmmcraft.base import BaseHMM, VariationalBaseHMM
 
 from . import test_estep_blocks as blocks
@@ -361,6 +367,7 @@ def test_a_thread_the_system_refuses_leaves_the_result_unchanged(
     expected = _threaded_block(
         implementation, start, trans, lattice, lengths, True, 1
     )
+    assert resource is not None
     soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
     resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
     try:
@@ -405,7 +412,8 @@ def test_a_block_holds_at_least_n_threads_sequences(
 def test_one_thread_cuts_the_blocks_of_the_default(monkeypatch):
     """At one thread, every case of the test of the default cut gives its
     blocks."""
-    test = blocks.test_blocks_hold_whole_sequences_in_order
+    # pytest keeps the marks on the function, which its type does not say.
+    test: Any = blocks.test_blocks_hold_whole_sequences_in_order
     (mark,) = [m for m in test.pytestmark if m.name == "parametrize"]
     for lengths, block_rows, n_components, expected in mark.args[1]:
         monkeypatch.setattr(
@@ -502,7 +510,8 @@ def test_a_model_pickled_without_n_threads_loads_with_one(variant):
     fitted = factory(2, "log").fit(X, LENGTHS)
     state = pickle.loads(pickle.dumps(fitted)).__getstate__()
     del state["n_threads"]
-    loaded = type(fitted).__new__(type(fitted))
+    cls: Any = type(fitted)
+    loaded = cls.__new__(cls)
     loaded.__setstate__(state)
     assert loaded.get_params()["n_threads"] == 1
     assert _fitted(loaded, X) == _fitted(fitted, X)

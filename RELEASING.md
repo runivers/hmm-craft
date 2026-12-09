@@ -133,9 +133,10 @@ next on the same directory, makes that cell's report against hmmlearn 0.3.3.
   more under a listed rule. The baseline never rises: the commit that moves
   to a newer ruff fixes what it finds, or the pin stays.
 - **Type check** runs in `ci.yml`'s `types` job, not in `style`. pyright's
-  basic mode runs over `src/hmmcraft` (`[tool.pyright]` in `pyproject.toml`)
-  from the hashed `ci/type_requirements.txt`, which holds pyright with its node
-  (`nodejs-wheel-binaries`); nothing is downloaded when it runs.
+  standard mode runs over `src/hmmcraft` (`[tool.pyright]` in
+  `pyproject.toml`) from the hashed `ci/type_requirements.txt`, which holds
+  pyright with its node (`nodejs-wheel-binaries`); nothing is downloaded
+  when it runs.
   `scripts/check_pyright_baseline.py` first compares each pin of the lock with
   the installed version, then counts the errors per file and rule and compares
   them with `ci/pyright_baseline.json`: a count that rises, or a new file or

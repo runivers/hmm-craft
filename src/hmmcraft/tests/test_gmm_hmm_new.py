@@ -2,6 +2,7 @@ import copy
 import itertools
 import logging
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -65,6 +66,8 @@ def prep_params(
                     -2, 2, size=(n_features, n_features)
                 )
                 covs[i, j] = low.T @ low
+    else:
+        raise ValueError(f"unknown covariance type {covar_type!r}")
 
     weights = normalized(random_state.uniform(size=(n_comps, n_mix)), axis=1)
 
@@ -973,7 +976,7 @@ class TestGMMHMM_MultiSequence:
     @pytest.mark.parametrize("covtype", ["diag", "spherical", "tied", "full"])
     def test_chunked(sellf, covtype, init_params="mcw"):
         np.random.seed(0)
-        gmm = create_random_gmm(3, 2, covariance_type=covtype, prng=0)
+        gmm: Any = create_random_gmm(3, 2, covariance_type=covtype, prng=0)
         gmm.covariances_ = gmm.covars_
         data = gmm.sample(n_samples=1000)[0]
 

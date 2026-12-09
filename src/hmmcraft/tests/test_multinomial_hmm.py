@@ -34,8 +34,8 @@ class TestMultinomialHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
+        h = self.new_hmm(implementation)
         with pytest.raises(ValueError):
-            h = self.new_hmm(implementation)
             h.emissionprob_ = []
             h._check()
         with pytest.raises(ValueError):
@@ -586,6 +586,7 @@ def test_a_state_holding_the_totals_in_n_trials_loads_and_refits_as_before():
     state["random_state"] = copy.deepcopy(generator)
     loaded = hmm.MultinomialHMM.__new__(hmm.MultinomialHMM)
     loaded.__setstate__(state)
+    assert loaded.n_trials is not None
     assert loaded.n_trials.tobytes() == five.sum(axis=1).tobytes()
     X, _ = loaded.sample(10, random_state=0)
     assert (X.sum(axis=1) == 5).all()

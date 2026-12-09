@@ -2,7 +2,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from hmmcraft import _hmmc, _utils
+from hmmcraft import (
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    _utils,
+)
 from hmmcraft.hmm import CategoricalHMM
 from hmmcraft.vhmm import VariationalCategoricalHMM, VariationalGaussianHMM
 

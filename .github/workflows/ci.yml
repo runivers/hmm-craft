@@ -17,7 +17,7 @@ name: ci
 # findings, offline: the audits that ask GitHub's API do not run). zizmor and
 # shellcheck are pinned with hashes in ci/workflow_lint_requirements.txt;
 # actionlint is its release archive, checked against the SHA-256 line in
-# ci/actionlint.sha256. The types job runs pyright's basic mode over the
+# ci/actionlint.sha256. The types job runs pyright's standard mode over the
 # package and counts its errors per file and rule against
 # ci/pyright_baseline.json. The kernel-warnings job compiles the C++ kernel
 # with warnings as errors with GCC, clang, Apple clang and MSVC. The docs job
@@ -125,7 +125,7 @@ jobs:
       run: |
         python3 -m pip install --require-hashes --only-binary :all: \
           -r ci/type_requirements.txt
-    - name: No type error added (pyright basic, per-file counts)
+    - name: No type error added (pyright standard, per-file counts)
       run: python3 -I scripts/check_pyright_baseline.py
 
   # Both modules of the C++ kernel compiled with warnings as errors by the

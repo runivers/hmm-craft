@@ -14,12 +14,21 @@ import os
 import pickle
 import sys
 import warnings
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
 from scipy import linalg, special
 
-from hmmcraft import _emissions, _hmmc, base, hmm, stats, vhmm
+from hmmcraft import (
+    _emissions,
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    base,
+    hmm,
+    stats,
+    vhmm,
+)
 from hmmcraft.base import BaseHMM
 
 from . import value_bytes
@@ -93,10 +102,10 @@ def _data(n_rows=N_ROWS):
     return continuous, symbols, counts, multinomial
 
 
-def _variants():
+def _variants() -> list[tuple[str, Callable[[int, str], Any], np.ndarray]]:
     """(id, factory(n_components, implementation), X): 16 model variants."""
     continuous, symbols, counts, multinomial = _data()
-    common = {"n_iter": N_ITER, "random_state": 0}
+    common: dict[str, Any] = {"n_iter": N_ITER, "random_state": 0}
     variants = [
         (
             f"GaussianHMM-{cov}",
@@ -268,7 +277,7 @@ def _estep(model, X, lengths, state):
 
     def estep():
         stats, logprob = model._do_estep(X, lengths)
-        got = {
+        got: dict[str, Any] = {
             name: value_bytes(np.asarray(value))
             for name, value in stats.items()
         }
@@ -588,9 +597,13 @@ def test_a_subclass_hooks_are_called_sequence_by_sequence():
             seen.append(("e", len(X)))
             return super()._compute_log_likelihood(X)
 
-        def _accumulate_sufficient_statistics(self, stats, X, *args):
+        def _accumulate_sufficient_statistics(
+            self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
+        ):
             seen.append(("a", len(X)))
-            super()._accumulate_sufficient_statistics(stats, X, *args)
+            super()._accumulate_sufficient_statistics(
+                stats, X, lattice, posteriors, fwdlattice, bwdlattice
+            )
 
     model = factory(2, "log")
     model.__class__ = Recording
@@ -1294,12 +1307,12 @@ def test_only_full_and_tied_gaussian_and_mixture_models_hold_factors(
     if holds:
         _, factors = seen[-1]
         assert len(factors) == 2
-    if holds and name.startswith("GMMHMM"):
-        assert all(len(of_state) == 2 for of_state in factors)
-        assert all(
-            (of_state[0] is of_state[1]) == name.endswith("tied")
-            for of_state in factors
-        )
+        if name.startswith("GMMHMM"):
+            assert all(len(of_state) == 2 for of_state in factors)
+            assert all(
+                (of_state[0] is of_state[1]) == name.endswith("tied")
+                for of_state in factors
+            )
     assert "_estep_factors" not in vars(model)
     assert "_estep_factors" not in vars(pickle.loads(pickle.dumps(model)))
 

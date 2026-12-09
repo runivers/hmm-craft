@@ -4,6 +4,7 @@ import itertools
 import pickle
 import re
 import warnings
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -11,7 +12,12 @@ from numpy.testing import assert_allclose, assert_array_equal
 from scipy import special
 from sklearn.base import clone
 
-from hmmcraft import _hmmc, base, hmm, vhmm
+from hmmcraft import (
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    base,
+    hmm,
+    vhmm,
+)
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
 
 from .test_sequence_lengths import new_hmm
@@ -318,6 +324,9 @@ def test_a_model_pickled_without_its_monitor_mark_keeps_the_monitor(name):
 class StubHMM(BaseHMM):
     """An HMM with hardcoded observation probabilities."""
 
+    log_frameprob: np.ndarray
+    frameprob: np.ndarray
+
     def _compute_log_likelihood(self, X):
         return self.log_frameprob
 
@@ -451,7 +460,7 @@ class TestBaseAgainstWikipedia:
     def test_sample_float_keeps_type_error(self):
         """A float count of at least 1 fails where it did before."""
         with pytest.raises(TypeError):
-            self.hmm.sample(2.0)
+            self.hmm.sample(2.0)  # pyright: ignore[reportArgumentType] float
 
     @pytest.mark.parametrize(
         "n_samples, length",
@@ -505,7 +514,9 @@ class TestBaseConsistentWithGMM:
         n_samples, n_components = self.log_frameprob.shape
         assert_allclose(hmmposteriors.sum(axis=1), np.ones(n_samples))
 
-        norm = special.logsumexp(self.log_frameprob, axis=1)[:, np.newaxis]
+        norm = cast(np.ndarray, special.logsumexp(self.log_frameprob, axis=1))[
+            :, np.newaxis
+        ]
         gmmposteriors = np.exp(
             self.log_frameprob - np.tile(norm, (1, n_components))
         )
@@ -515,7 +526,9 @@ class TestBaseConsistentWithGMM:
         _log_prob, state_sequence = self.hmm.decode(self.log_frameprob)
 
         _n_samples, n_components = self.log_frameprob.shape
-        norm = special.logsumexp(self.log_frameprob, axis=1)[:, np.newaxis]
+        norm = cast(np.ndarray, special.logsumexp(self.log_frameprob, axis=1))[
+            :, np.newaxis
+        ]
         gmmposteriors = np.exp(
             self.log_frameprob - np.tile(norm, (1, n_components))
         )
@@ -699,7 +712,9 @@ def _matrix(a):
         np.array([[0.5, 0.5], [0.2, 0.8]], dtype=np.float32),
         np.array([decimal.Decimal("0.5")] * 2, dtype=object),
         _matrix([[0.5, 0.5], [0.2, 0.7]]),
-        np.ma.array([[0.5, 0.5], [0.2, 0.7]], mask=[[0, 0], [1, 1]]),
+        np.ma.array(
+            [[0.5, 0.5], [0.2, 0.7]], mask=[[False, False], [True, True]]
+        ),
     ],
     ids=[
         "object",
@@ -1119,27 +1134,27 @@ def _hand_built(name):
     it).
     """
     rs = np.random.RandomState(10)
-    if name == "VariationalCategoricalHMM":
-        h = vhmm.VariationalCategoricalHMM(2, init_params="")
-        h.emissionprob_prior_ = np.full((2, 3), 1 / 3)
-        h.emissionprob_posterior_ = np.array(
-            [[2.0, 3.0, 5.0], [5.0, 3.0, 2.0]]
-        )
-        h.emissionprob_ = np.array([[0.2, 0.3, 0.5], [0.5, 0.3, 0.2]])
-        X = rs.randint(0, 3, (20, 1))
-    elif name == "VariationalGaussianHMM":
-        h = vhmm.VariationalGaussianHMM(2, "diag", init_params="")
-        h.means_prior_ = np.zeros((2, 2))
-        h.means_posterior_ = np.array([[0.0, 0.0], [3.0, 3.0]])
-        h.beta_prior_ = np.ones(2)
-        h.beta_posterior_ = np.array([10.0, 10.0])
-        h.dof_prior_ = np.full(2, 2.0)
-        h.dof_posterior_ = np.array([12.0, 12.0])
-        h.scale_prior_ = np.full((2, 2), 1e-3)
-        h.scale_posterior_ = np.full((2, 2), 12.0)
-        h.covars_ = np.ones((2, 2))
-        X = rs.normal(size=(20, 2))
     if name.startswith("Variational"):
+        if name == "VariationalCategoricalHMM":
+            h = vhmm.VariationalCategoricalHMM(2, init_params="")
+            h.emissionprob_prior_ = np.full((2, 3), 1 / 3)
+            h.emissionprob_posterior_ = np.array(
+                [[2.0, 3.0, 5.0], [5.0, 3.0, 2.0]]
+            )
+            h.emissionprob_ = np.array([[0.2, 0.3, 0.5], [0.5, 0.3, 0.2]])
+            X = rs.randint(0, 3, (20, 1))
+        else:
+            h = vhmm.VariationalGaussianHMM(2, "diag", init_params="")
+            h.means_prior_ = np.zeros((2, 2))
+            h.means_posterior_ = np.array([[0.0, 0.0], [3.0, 3.0]])
+            h.beta_prior_ = np.ones(2)
+            h.beta_posterior_ = np.array([10.0, 10.0])
+            h.dof_prior_ = np.full(2, 2.0)
+            h.dof_posterior_ = np.array([12.0, 12.0])
+            h.scale_prior_ = np.full((2, 2), 1e-3)
+            h.scale_posterior_ = np.full((2, 2), 12.0)
+            h.covars_ = np.ones((2, 2))
+            X = rs.normal(size=(20, 2))
         h.startprob_prior_ = np.full(2, 0.5)
         h.startprob_posterior_ = np.array([6.0, 4.0])
         h.transmat_prior_ = np.full((2, 2), 0.5)
@@ -1346,6 +1361,7 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
     for p, value in priors.items():
         assert getattr(model, p) is value
     if name == "GMMHMM":
+        assert isinstance(model, hmm.GMMHMM)
         assert model.covars_prior is None
         assert model.covars_weight is None
     model.fit(right)
@@ -1984,6 +2000,7 @@ def test_infinite_gaussian_state_is_not_refused_on_prediction(
     nothing, so the score is finite and every state is the other one.
     """
     h, X = _hand_built("VariationalGaussianHMM")
+    assert isinstance(h, vhmm.VariationalGaussianHMM)
     if covariance_type == "spherical":
         h.covariance_type = "spherical"
         h.scale_prior_ = np.full(2, 1e-3)
@@ -2692,7 +2709,7 @@ UNDERFLOW_FIT_IDS = [case[0] for case in UNDERFLOW_FIT_CASES]
 
 def _fit_state(model):
     """Every fitted array, ``state_occupancy_`` included, and the history."""
-    state = {
+    state: dict[str, Any] = {
         k: _as_bytes(v)
         for k, v in vars(model).items()
         if k.endswith("_") and k != "monitor_"
@@ -2715,7 +2732,7 @@ def test_scaling_underflow_fits_as_log(case):
     assert "_accumulate_as_log" not in vars(model)
 
 
-def _accumulate_recorder(model, fail_when_log=False):
+def _accumulate_recorder(model, fail_when_log=False) -> Any:
     """
     Make ``model`` record the arguments of each accumulation, with whether
     the log statistics were asked for.
@@ -3340,7 +3357,7 @@ def test_e_step_values_hold_the_sequence_while_it_is_computed(
 
 
 class _RaisingStatistics(hmm.GMMHMM):
-    def _accumulate_sufficient_statistics(self, *args):
+    def _accumulate_sufficient_statistics(self, *args, **kwargs):
         raise RuntimeError("accumulation failed")
 
 
@@ -4186,3 +4203,125 @@ def test_an_object_start_prior_fits_with_finite_values():
     model.fit(X)
     assert np.asarray(model.startprob_).dtype == object
     assert _finite_values(model.startprob_)
+
+
+_STATE = {
+    "_own_monitor",
+    "monitor_",
+    "startprob_",
+    "state_occupancy_",
+    "transmat_",
+}
+_GAUSSIAN = _STATE | {"_covars_", "means_", "n_features"}
+_GMM = _STATE | {
+    "_broadcast_priors",
+    "covars_",
+    "means_",
+    "n_features",
+    "weights_",
+}
+_VARIATIONAL = _STATE | {
+    "startprob_posterior_",
+    "startprob_prior_",
+    "startprob_subnorm_",
+    "transmat_posterior_",
+    "transmat_prior_",
+    "transmat_subnorm_",
+}
+_VARIATIONAL_GAUSSIAN = _VARIATIONAL | {
+    "_covars_",
+    "beta_posterior_",
+    "beta_prior_",
+    "dof_posterior_",
+    "dof_prior_",
+    "means_posterior_",
+    "means_prior_",
+    "n_features",
+    "scale_posterior_",
+    "scale_prior_",
+}
+_VARIATIONAL_CATEGORICAL = _VARIATIONAL | {
+    "emissionprob_",
+    "emissionprob_log_subnorm_",
+    "emissionprob_posterior_",
+    "emissionprob_prior_",
+}
+
+
+@pytest.mark.parametrize(
+    "cls, kwargs, kind, expected",
+    [
+        (hmm.GaussianHMM, {"covariance_type": "diag"}, "gaussian", _GAUSSIAN),
+        (hmm.GaussianHMM, {"covariance_type": "tied"}, "gaussian", _GAUSSIAN),
+        (
+            hmm.GMMHMM,
+            {"n_mix": 2, "covariance_type": "diag"},
+            "gaussian",
+            _GMM,
+        ),
+        (
+            hmm.GMMHMM,
+            {"n_mix": 2, "covariance_type": "tied"},
+            "gaussian",
+            _GMM,
+        ),
+        (
+            vhmm.VariationalGaussianHMM,
+            {"covariance_type": "full"},
+            "gaussian",
+            _VARIATIONAL_GAUSSIAN,
+        ),
+        (
+            vhmm.VariationalGaussianHMM,
+            {"covariance_type": "tied"},
+            "gaussian",
+            _VARIATIONAL_GAUSSIAN,
+        ),
+        (hmm.CategoricalHMM, {}, "categorical", _STATE | {"emissionprob_"}),
+        (
+            hmm.MultinomialHMM,
+            {"n_trials": 5},
+            "multinomial",
+            _STATE | {"emissionprob_", "n_features"},
+        ),
+        (hmm.PoissonHMM, {}, "poisson", _STATE | {"lambdas_", "n_features"}),
+        (
+            vhmm.VariationalCategoricalHMM,
+            {},
+            "categorical",
+            _VARIATIONAL_CATEGORICAL,
+        ),
+    ],
+    ids=[
+        "gaussian-diag",
+        "gaussian-tied",
+        "gmm-diag",
+        "gmm-tied",
+        "variational-gaussian-full",
+        "variational-gaussian-tied",
+        "categorical",
+        "multinomial",
+        "poisson",
+        "variational-categorical",
+    ],
+)
+def test_fitted_model_holds_its_parameters_and_nothing_else(
+    cls, kwargs, kind, expected
+):
+    """
+    Besides its constructor's parameters, a model holds only its monitor
+    before ``fit`` and, after a seeded ``fit``, the fitted parameters of
+    its class: no attribute appears or vanishes.
+    """
+    rng = np.random.RandomState(0)
+    X = {
+        "gaussian": rng.normal(size=(60, 2)),
+        "categorical": rng.randint(0, 3, size=(60, 1)),
+        "multinomial": rng.multinomial(5, [0.2, 0.3, 0.5], size=60),
+        "poisson": rng.poisson(3, size=(60, 2)),
+    }[kind]
+    model = cls(2, random_state=1, n_iter=3, **kwargs)
+    params = set(model.get_params())
+    assert set(vars(model)) - params == {"_own_monitor", "monitor_"}
+    model.fit(X, [20, 40])
+    assert set(vars(model)) - params == expected

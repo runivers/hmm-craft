@@ -1,5 +1,6 @@
 import sys
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -7,7 +8,10 @@ from numpy.testing import assert_allclose
 from scipy import linalg
 from scipy.stats import multivariate_normal
 
-from hmmcraft import _emissionsc, stats
+from hmmcraft import (
+    _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    stats,
+)
 from hmmcraft.hmm import GMMHMM, GaussianHMM
 
 from . import scipy_linalg_converting_by_hand, value_bytes
@@ -871,7 +875,7 @@ def _model(model_class, covariance_type, implementation, X):
     means are rows of ``X``."""
     rs = np.random.RandomState(0)
     n_components, n_mix = 3, 2
-    kwargs = {"n_mix": n_mix} if model_class is GMMHMM else {}
+    kwargs: dict[str, Any] = {"n_mix": n_mix} if model_class is GMMHMM else {}
     model = model_class(
         n_components,
         covariance_type=covariance_type,
