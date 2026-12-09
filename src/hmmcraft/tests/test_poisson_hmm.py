@@ -1,3 +1,4 @@
+import re
 from typing import cast
 
 import numpy as np
@@ -28,11 +29,21 @@ class TestPoissonHMM:
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_attributes(self, implementation):
         h = self.new_hmm(implementation)
-        with pytest.raises(ValueError):
-            h.lambdas_ = []
+        h.lambdas_ = []
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "lambdas_ must have shape (n_components, n_features)"
+            ),
+        ):
             h._check()
-        with pytest.raises(ValueError):
-            h.lambdas_ = np.zeros((self.n_components - 2, self.n_features))
+        h.lambdas_ = np.zeros((self.n_components - 2, self.n_features))
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "lambdas_ must have shape (n_components, n_features)"
+            ),
+        ):
             h._check()
         for value in (np.nan, np.inf, -1.4):
             h = self.new_hmm(implementation)
@@ -364,7 +375,8 @@ class TestPoissonHMM:
             h.fit(self._counts())
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_score_samples(self, implementation, n_samples=1000):
+    def test_score_samples(self, implementation):
+        n_samples = 1000
         h = self.new_hmm(implementation)
         X, state_sequence = h.sample(n_samples)
         assert X.ndim == 2
@@ -375,7 +387,10 @@ class TestPoissonHMM:
         assert_allclose(posteriors.sum(axis=1), np.ones(n_samples))
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_fit(self, implementation, params="stl", n_iter=5):
+    def test_fit(self, implementation):
+        self._check_fit(implementation, "stl")
+
+    def _check_fit(self, implementation, params, n_iter=5):
 
         h = self.new_hmm(implementation)
         h.params = params
@@ -397,10 +412,12 @@ class TestPoissonHMM:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_fit_lambdas(self, implementation):
-        self.test_fit(implementation, "l")
+        self._check_fit(implementation, "l")
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
-    def test_fit_with_init(self, implementation, params="stl", n_iter=5):
+    def test_fit_with_init(self, implementation):
+        params = "stl"
+        n_iter = 5
         lengths = [10] * 10
         h = self.new_hmm(implementation)
         X, _state_sequence = h.sample(sum(lengths))
@@ -435,6 +452,5 @@ class TestPoissonHMM:
 
         assert np.all(np.asarray(aic) > 0)
         assert np.all(np.asarray(bic) > 0)
-        # AIC / BIC pick the right model occasionally
-        # assert ns[np.argmin(aic)] == 2
-        # assert ns[np.argmin(bic)] == 2
+        # AIC and BIC pick the true number of states only now and then
+        # here, so which one they pick is not checked.

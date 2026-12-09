@@ -181,7 +181,7 @@ def test_differences_are_printed_one_per_line_sorted(repo, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("members", "dirs"),
+    "members, dirs",
     [
         pytest.param(None, [TOP, "b-1.0"], id="second-directory"),
         pytest.param(["PKG-INFO"], [TOP], id="file-beside-directory"),
@@ -213,7 +213,7 @@ def test_a_file_outside_any_directory_fails(repo, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("kind", "word"),
+    "kind, word",
     [
         (tarfile.SYMTYPE, "symbolic link"),
         (tarfile.LNKTYPE, "hard link"),

@@ -343,7 +343,8 @@ def test_the_statistic_reports_nothing_in_any_error_state(
         got = _outcome(_emissions._weighted_outer_sum, weights, X)
         assert got == _outcome(np.einsum, ES, weights, X, X)
     outcome, caught = got
-    assert outcome[0] == "array" and caught == []
+    assert outcome[0] == "array"
+    assert caught == []
     assert loop_calls == _route(taken)
 
 
@@ -416,7 +417,8 @@ def test_full_and_tied_fits_are_the_same_with_and_without_the_statistic_loop(
     model.fit(X, lengths)
     with_loop = _continue(copy.deepcopy(model), X, lengths)
     if _emissions._STATISTIC_LOOP:
-        assert "kept" in loop_calls and "none" not in loop_calls
+        assert "kept" in loop_calls
+        assert "none" not in loop_calls
     else:
         assert loop_calls == []
     monkeypatch.setattr(_emissions, "_STATISTIC_LOOP", False)
@@ -630,8 +632,10 @@ def test_poisson_emissions_of_a_hand_written_case(scipy_calls):
     X = np.array([[0, 0]], dtype=np.int64)
     for hook, value in [("log", -3.0), ("pmf", np.exp(-1.0) * np.exp(-2.0))]:
         got = _hook(model, hook)(X)
-        assert got.dtype == np.float64 and got.shape == (1, 1)
-        assert got.flags.c_contiguous and got.flags.writeable
+        assert got.dtype == np.float64
+        assert got.shape == (1, 1)
+        assert got.flags.c_contiguous
+        assert got.flags.writeable
         assert got.tobytes() == np.array([[value]]).tobytes()
     assert scipy_calls == []
 
@@ -765,7 +769,8 @@ def test_a_report_sends_every_state_to_scipy_stats(scipy_calls, name, hook):
     family, X, params, state = _report_case(name)
     with np.errstate(**state):
         want, per_state_calls = _compare(scipy_calls, family, hook, X, params)
-    assert want[0][0] == "array" and want[1] != []
+    assert want[0][0] == "array"
+    assert want[1] != []
     assert per_state_calls == [_per_state_call(family, hook)] * 3
     assert [call for call in scipy_calls if call[1] == 2] == per_state_calls
 
@@ -936,7 +941,9 @@ def test_count_emissions_take_the_shorter_path_in_every_error_state(
         call=lambda kind, flag: handled.append(kind), **ERROR_STATES[state]
     ):
         want, _ = _compare(scipy_calls, family, hook, X, params)
-    assert want[0][0] == "array" and want[1] == [] and handled == []
+    assert want[0][0] == "array"
+    assert want[1] == []
+    assert handled == []
     assert scipy_calls == _shorter_path_calls(family, hook)
 
 
@@ -978,8 +985,10 @@ def test_multinomial_emissions_of_a_hand_written_case(scipy_calls):
     X = np.array([[1, 0], [0, 1]], dtype=np.int64)
     for hook, values in [("log", [[0.0], [-np.inf]]), ("pmf", [[1.0], [0.0]])]:
         got = _hook(model, hook)(X)
-        assert got.dtype == np.float64 and got.shape == (2, 1)
-        assert got.flags.c_contiguous and got.flags.writeable
+        assert got.dtype == np.float64
+        assert got.shape == (2, 1)
+        assert got.flags.c_contiguous
+        assert got.flags.writeable
         assert got.tobytes() == np.array(values).tobytes()
     assert scipy_calls == [("multinomial.logpmf", 3)] * 2
 

@@ -85,7 +85,8 @@ def test_a_count_that_rose_fails_and_is_named(tmp_path, capsys):
     _write(tmp_path, {"x.py": {"I001": 1}})
     status, out = _check(tmp_path, capsys, ("x.py", "I001"), ("x.py", "I001"))
     assert status == 1
-    assert "x.py" in out and "I001" in out
+    assert "x.py" in out
+    assert "I001" in out
     assert "1 to 2" in out
 
 
@@ -116,7 +117,8 @@ def test_rise_and_fall_are_both_reported(tmp_path, capsys):
     _write(tmp_path, {"x.py": {"I001": 2}})
     status, out = _check(tmp_path, capsys, ("x.py", "I001"), ("y.py", "F841"))
     assert status == 1
-    assert "y.py" in out and "x.py" in out
+    assert "y.py" in out
+    assert "x.py" in out
 
 
 def test_update_writes_the_counts_sorted(tmp_path, capsys):

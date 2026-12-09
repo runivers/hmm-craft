@@ -1303,7 +1303,8 @@ def test_only_full_and_tied_gaussian_and_mixture_models_hold_factors(
     with monkeypatch.context() as patch:
         seen = _factors_read_by_the_kernel(patch, model)
         model.fit(X, LENGTHS)
-    assert seen and all((held is not None) == holds for held in seen)
+    assert seen
+    assert all((held is not None) == holds for held in seen)
     if holds:
         _, factors = seen[-1]
         assert len(factors) == 2

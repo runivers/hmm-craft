@@ -420,9 +420,11 @@ def test_factors_are_held_only_for_plain_covariances_that_factor(
     ):
         warnings.simplefilter("always")
         factors = stats._covar_factors(means, covars, covariance_type)
-    assert caught == [] and handled == []
+    assert caught == []
+    assert handled == []
     if held:
-        assert isinstance(factors, list) and len(factors) == len(means)
+        assert isinstance(factors, list)
+        assert len(factors) == len(means)
     else:
         assert factors is None
 
@@ -938,7 +940,8 @@ def test_fits_are_the_same_with_and_without_the_loop(
     with_loop = _fit_outcome(
         _model(model_class, covariance_type, implementation, X), X, lengths
     )
-    assert "kept" in loop_results and "none" not in loop_results
+    assert "kept" in loop_results
+    assert "none" not in loop_results
     monkeypatch.setattr(_emissionsc, "log_density_diag", lambda *args: None)
     without_loop = _fit_outcome(
         _model(model_class, covariance_type, implementation, X), X, lengths

@@ -1,6 +1,4 @@
-"""
-The :mod:`hmmcraft.hmm` module implements hidden Markov models.
-"""
+"""The :mod:`hmmcraft.hmm` module implements hidden Markov models."""
 
 import logging
 import numbers
@@ -31,8 +29,10 @@ COVARIANCE_TYPES = frozenset(("spherical", "diag", "full", "tied"))
 
 def _covars_floor_value(covars_floor):
     """
-    Return ``covars_floor`` as a float, or None; raise ValueError if it is
-    neither None nor a finite real number above 0 (a boolean is not one).
+    Return ``covars_floor`` as a float, or None; raise ValueError if invalid.
+
+    It is invalid when it is neither None nor a finite real number above 0 (a
+    boolean is not one).
     """
     if covars_floor is None:
         return None
@@ -56,9 +56,10 @@ def _covars_floor_value(covars_floor):
 
 def _check_prior_number(name, value, max_ndim, covariance_type=None):
     """
-    Raise ValueError unless the prior *value* is a number: one element, in
-    at most *max_ndim* dimensions, the most the M-step line it enters keeps
-    valid.
+    Raise ValueError unless the prior *value* is a number.
+
+    A number is one element, in at most *max_ndim* dimensions, the most the
+    M-step line it enters keeps valid.
     """
     if np.size(value) == 1 and np.ndim(value) <= max_ndim:
         return
@@ -72,8 +73,10 @@ def _check_prior_number(name, value, max_ndim, covariance_type=None):
 
 def _per_state_column(value, n_components):
     """
-    Return the prior *value* as a column, one entry per state, when it is
-    one-dimensional with *n_components* entries; any other value as given.
+    Return the prior *value* as a column when it has one entry per state.
+
+    That is when it is one-dimensional with *n_components* entries; any other
+    value is returned as given.
     """
     if np.shape(value) == (n_components,):
         return np.asarray(value)[:, None]
@@ -82,9 +85,10 @@ def _per_state_column(value, n_components):
 
 def _check_prior_symmetric(name, value, shape, covariance_type):
     """
-    Raise ValueError unless *value*, broadcast to *shape*, is symmetric in
-    its last two axes as np.allclose tests it, the test the ``covars_``
-    setter applies.
+    Raise ValueError unless *value* is symmetric in its last two axes.
+
+    *value* is broadcast to *shape*, and symmetry is tested as np.allclose
+    tests it, the test the ``covars_`` setter applies.
     """
     b = np.broadcast_to(value, shape)
     # np.allclose's subtraction can overflow: the test adds no
@@ -99,9 +103,11 @@ def _check_prior_symmetric(name, value, shape, covariance_type):
 
 def _covars_pass_on_stack(covars):  # shape and finiteness already tested
     """
-    Return True when every covariance matrix in the native float64 stack
-    *covars* is symmetric and clearly positive definite; False leaves the
-    decision to the tests made one matrix at a time.
+    Return True when every matrix of *covars* is clearly positive definite.
+
+    True when every covariance matrix in the native float64 stack *covars* is
+    symmetric and clearly positive definite; False leaves the decision to the
+    tests made one matrix at a time.
     """
     if (
         type(covars) is not np.ndarray
@@ -216,6 +222,8 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
         n_threads=1,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -431,6 +439,8 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         kmeans_params=None,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -640,8 +650,9 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
 
     def __setstate__(self, state):
         """
-        Restore the model from a pickle, defaulting ``covars_floor`` and
-        ``kmeans_params``.
+        Restore the model from a pickle.
+
+        It defaults ``covars_floor`` and ``kmeans_params``.
         """
         # A model pickled before either existed has no such entry.
         state.setdefault("covars_floor", None)
@@ -717,8 +728,9 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
 
     def _check_priors(self):
         """
-        Raise ValueError for a prior the M-step reads under ``params`` that
-        is not of a form the constructor documents.
+        Raise ValueError for a prior not of a form the constructor documents.
+
+        The priors are those the M-step reads under ``params``.
         """
         # The M-step reads the priors at these shapes; numpy broadcasts
         # others to a wrong model or to an error that names nothing. A
@@ -961,6 +973,8 @@ class GMMHMM(_emissions.BaseGMMHMM):
         kmeans_params=None,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -1309,9 +1323,11 @@ class GMMHMM(_emissions.BaseGMMHMM):
 
     def _covar_prior_defaults(self, nf):
         """
-        Return ``{name: number}``: the ``covars_prior`` and
-        ``covars_weight`` a model of this covariance type takes for *nf*
-        features when they are None; empty for an unknown type.
+        Return ``{name: number}``, the default covariance prior and weight.
+
+        These are the ``covars_prior`` and ``covars_weight`` a model of this
+        covariance type takes for *nf* features when they are None; empty for
+        an unknown type.
         """
         if self.covariance_type == "full":
             return {"covars_prior": 0.0, "covars_weight": -(1.0 + nf + 1.0)}
@@ -1335,8 +1351,10 @@ class GMMHMM(_emissions.BaseGMMHMM):
 
     def _prior_shapes(self, nf):
         """
-        Return ``(name, shape)`` for each prior, in the order they are
-        broadcast: the shape :meth:`fit` stores it with.
+        Return ``(name, shape)`` for each prior.
+
+        The priors are in the order they are broadcast; the shape is the one
+        :meth:`fit` stores it with.
         """
         nc = self.n_components
         nm = self.n_mix
@@ -1360,10 +1378,12 @@ class GMMHMM(_emissions.BaseGMMHMM):
 
     def _priors_for(self, nf):
         """
-        Return ``{name: array}``: each prior broadcast, as a copy, to the
-        shape the M-step reads it with for *nf* features, a covariance
-        prior that is None replaced by the default of the covariance type
-        for the model as it is now. The parameters are read, never written.
+        Return ``{name: array}``: each prior broadcast, as a copy.
+
+        Each is broadcast to the shape the M-step reads it with for *nf*
+        features, a covariance prior that is None replaced by the default of
+        the covariance type for the model as it is now. The parameters are
+        read, never written.
         """
         shapes = self._prior_shapes(nf)
         values = {name: getattr(self, name) for name, _ in shapes}
@@ -1444,10 +1464,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
         self._check_finite("covars_", self.covars_)
 
         # Checking covariances' mathematical correctness
-        if (
-            self.covariance_type == "spherical"
-            or self.covariance_type == "diag"
-        ):
+        if self.covariance_type in ("spherical", "diag"):
             if np.any(self.covars_ < 0):
                 raise ValueError(
                     f"{self.covariance_type!r} mixture covars "
@@ -1676,6 +1693,8 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         n_threads=1,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -1854,6 +1873,8 @@ class PoissonHMM(_emissions.BasePoissonHMM):
         n_threads=1,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -2012,10 +2033,8 @@ class PoissonHMM(_emissions.BasePoissonHMM):
                 # bit, so rewriting it would move fits that set no prior.
                 n = stats["post"].sum()
                 y_bar = stats["obs"] / stats["post"][:, None]
-                # the same as kappa notation (more intuitive) but avoids
-                # divide by 0, where:
-                # kappas = betas / (betas + n)
-                # self.lambdas_ = (
-                #     kappas * (alphas / betas) + (1 - kappas) * y_bar
-                # )
+                # In kappa notation, with kappa equal to betas / (betas + n),
+                # this is kappa times alphas / betas plus 1 - kappa times
+                # y_bar; the form below does not divide by betas, which are
+                # 0 here.
                 self.lambdas_ = (alphas + n * y_bar) / (betas + n)

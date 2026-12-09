@@ -165,7 +165,8 @@ def test_a_count_that_rose_fails_and_is_named(tmp_path, capsys):
         tmp_path, capsys, ("x.py", "reportA"), ("x.py", "reportA")
     )
     assert status == 1
-    assert "x.py" in out and "reportA" in out
+    assert "x.py" in out
+    assert "reportA" in out
     assert "1 to 2" in out
 
 
@@ -202,7 +203,8 @@ def test_rise_and_fall_are_both_reported(tmp_path, capsys):
         tmp_path, capsys, ("x.py", "reportA"), ("y.py", "reportB")
     )
     assert status == 1
-    assert "y.py" in out and "x.py" in out
+    assert "y.py" in out
+    assert "x.py" in out
 
 
 def test_update_writes_the_counts_sorted(tmp_path, capsys):
@@ -376,7 +378,7 @@ def test_read_lock_missing_file_is_a_failure(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("installed", "named"),
+    "installed, named",
     [
         ({"type-pkg": "4.0"}, "other-pkg"),
         ({"type-pkg": "4.1", "other-pkg": "1.2"}, "type-pkg"),
@@ -446,7 +448,8 @@ def test_the_committed_baseline_is_well_formed():
     """
     baseline = ratchet.read_baseline(ratchet.ROOT)
     for name, rules in baseline.items():
-        assert not name.startswith("/") and ".." not in name.split("/")
+        assert not name.startswith("/")
+        assert ".." not in name.split("/")
         assert rules
         for rule, number in rules.items():
             assert re.fullmatch(r"report[A-Z][A-Za-z]+|no-rule", rule)

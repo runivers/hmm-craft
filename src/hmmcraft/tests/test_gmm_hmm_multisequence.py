@@ -7,8 +7,7 @@ from numpy.testing import assert_allclose
 from hmmcraft import hmm
 from hmmcraft.base import ConvergenceMonitor
 
-# Example multi-sequence data, arranged as shape
-# (n_sequences, n_samples, n_features)
+# Example multi-sequence data, of shape (n_sequences, n_samples, n_features).
 #
 # This data is a reduced subset of data_training.npy
 # from issue https://github.com/hmmlearn/hmmlearn/issues/410
@@ -226,7 +225,7 @@ def make_permutations(items):
 )
 @pytest.mark.parametrize("implementation", ["scaling", "log"])
 def test_gmmhmm_multi_sequence_fit_invariant_to_sequence_ordering(
-    covariance_type, implementation, init_params="mcw", verbose=False
+    covariance_type, implementation
 ):
     """
     Sanity check GMM-HMM fit behaviour when run on multiple sequences
@@ -247,6 +246,8 @@ def test_gmmhmm_multi_sequence_fit_invariant_to_sequence_ordering(
     See issue 410 on github:
     https://github.com/hmmlearn/hmmlearn/issues/410
     """
+    init_params = "mcw"
+    verbose = False
     sequence_data = EXAMPLE_SEQUENCES_ISSUE_410_PRUNED
 
     scores = []

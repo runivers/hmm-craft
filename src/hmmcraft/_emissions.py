@@ -54,8 +54,7 @@ _STATISTIC_LOOP = _loop_platform(platform.machine(), sys.maxsize)
 
 def _weighted_outer_sum(posteriors, X):
     """Sum over the samples of posterior * x * x', one matrix per state."""
-    # posteriors: (nt, nc); obs: (nt, nf); obs: (nt, nf)
-    # -> (nc, nf, nf)
+    # posteriors is (nt, nc) and X (nt, nf); the result is (nc, nf, nf).
     # Where the tests compare them, the C++ loop gives the bytes of the
     # einsum below for plain float64 arrays in C order with one row per
     # sample. One state with one feature
@@ -99,7 +98,7 @@ def _special_reports_nothing():
 
 
 def _states_with_nan(values):
-    """The states whose column of ``values`` holds a NaN."""
+    """Return the states whose column of ``values`` holds a NaN."""
     return np.flatnonzero(np.isnan(values).any(axis=0))
 
 
@@ -144,8 +143,12 @@ _MULTINOMIAL_LAST_KEPT = 1e-15
 
 
 def _multinomial_off_1(p):
-    """The rows of the float64 probabilities ``p`` whose sum
-    scipy.stats.multinomial takes as off 1: its own test."""
+    """
+    Return the rows of the float64 probabilities ``p`` that are off 1.
+
+    Those are the rows whose sum scipy.stats.multinomial takes as off 1: its
+    own test.
+    """
     # The comparison alone leaves this block: no report.
     with np.errstate(all="ignore"):
         return np.abs(1 - p.sum(axis=-1)) > _MULTINOMIAL_SUM_TOLERANCE
@@ -153,7 +156,7 @@ def _multinomial_off_1(p):
 
 def _multinomial_p(p):
     """
-    The probabilities to give scipy.stats.multinomial for ``p``.
+    Return the probabilities to give scipy.stats.multinomial for ``p``.
 
     ``p`` itself, unless it is a float64 array of rows of which some, of
     finite non-negative entries, sum further from 1 than scipy's tolerance
@@ -209,8 +212,9 @@ def _make_wrapper(func):
 
 def _n_features_of(model, name):
     """
-    Return the number of features the emission parameter *name* of *model*
-    implies: its number of columns.
+    Return the number of features implied by an emission parameter.
+
+    The parameter is *name* of *model*; the number is its number of columns.
     """
     if not hasattr(model, name):
         raise ValueError(
@@ -229,8 +233,9 @@ def _check_X_n_features(X, n_features):
 
 def _check_X_counts(X):
     """
-    Check that every entry of ``X`` is a count: a non-negative whole
-    number, of any dtype (``2.0`` is a count).
+    Check that every entry of ``X`` is a count.
+
+    A count is a non-negative whole number, of any dtype (``2.0`` is a count).
     """
     invalid = (X < 0) | (X % 1 != 0)
     if invalid.any():
@@ -286,9 +291,10 @@ class BaseCategoricalHMM(_AbstractHMM):
 
     def _kept_n_features(self):
         """
-        Return the number of symbols of the emission parameter that the
-        start of :meth:`fit` keeps, or ``None`` when it draws a new one or
-        the parameter is not set.
+        Return the number of symbols the emission parameter has, or ``None``.
+
+        The emission parameter is the one the start of :meth:`fit` keeps; the
+        result is ``None`` when it draws a new one or the parameter is not set.
         """
         # init_params is read directly: _needs_init logs.
         if "e" in self.init_params:
@@ -317,8 +323,9 @@ class BaseCategoricalHMM(_AbstractHMM):
 
     def _check_and_set_n_features(self, X):
         """
-        Check if ``X`` is a sample from a categorical distribution, i.e. an
-        array of non-negative integers.
+        Check if ``X`` is a sample from a categorical distribution.
+
+        That is, an array of non-negative integers.
         """
         if not np.issubdtype(X.dtype, np.integer):
             raise ValueError("Symbols should be integers")
@@ -536,15 +543,19 @@ class BaseGaussianHMM(_AbstractHMM):
 
     def _needs_sufficient_statistics_for_mean(self):
         """
-        Whether the sufficient statistics needed to update the means are
-        updated during calls to `fit`.
+        Whether the sufficient statistics for the means are updated.
+
+        These are the statistics needed to update the means, updated during
+        calls to `fit`.
         """
         raise NotImplementedError("Must be overriden in subclass")
 
     def _needs_sufficient_statistics_for_covars(self):
         """
-        Whhether the sufficient statistics needed to update the covariances are
-        updated during calls to `fit`.
+        Whether the sufficient statistics for the covariances are updated.
+
+        These are the statistics needed to update the covariances, updated
+        during calls to `fit`.
         """
         raise NotImplementedError("Must be overriden in subclass")
 
@@ -639,8 +650,12 @@ class BaseGMMHMM(BaseHMM):
         )
 
     def _mixture_log_likelihoods(self, X, parts=None):
-        """Each state's log-likelihood; with ``parts``, each state's
-        weighted log-densities and their logsumexp appended to it."""
+        """
+        Return each state's log-likelihood.
+
+        With ``parts``, each state's weighted log-densities and their logsumexp
+        are appended to it.
+        """
         logprobs = np.empty((len(X), self.n_components))
         for i in range(self.n_components):
             log_denses = self._compute_log_weighted_gaussian_densities(X, i)
@@ -716,10 +731,8 @@ class BaseGMMHMM(BaseHMM):
 
         n_samples, _ = X.shape
 
-        # Statistics shapes:
-        # post_comp_mix     (n_samples, n_components, n_mix)
-        # samples           (n_samples, n_features)
-        # centered          (n_samples, n_components, n_mix, n_features)
+        # Shapes: post_comp_mix is (n_samples, n_components, n_mix), X is
+        # (n_samples, n_features).
 
         kept = self._estep_values
         hit = (
@@ -798,8 +811,8 @@ class BaseGMMHMM(BaseHMM):
         cur_weights = self.weights_[state]
         i_gauss = random_state.choice(self.n_mix, p=cur_weights)
         if self.covariance_type == "tied":
-            # self.covars_.shape == (n_components, n_features, n_features)
-            # shouldn't that be (n_mix, ...)?
+            # One matrix per state, shared by its mixture components, as
+            # documented: covars_ is (n_components, n_features, n_features).
             covs = self.covars_
         else:
             covs = self.covars_[:, i_gauss]
@@ -842,8 +855,10 @@ class BaseMultinomialHMM(BaseHMM):
 
     def _get_n_trials(self):
         """
-        Return ``n_trials``, or when it is ``None`` the row totals
-        :meth:`fit` kept from its ``X``.
+        Return ``n_trials``, or the row totals kept by :meth:`fit`.
+
+        The row totals :meth:`fit` kept from its ``X`` are returned when
+        ``n_trials`` is ``None``.
 
         Raises
         ------
@@ -861,9 +876,10 @@ class BaseMultinomialHMM(BaseHMM):
 
     def _check_and_set_n_features(self, X):
         """
-        Check if ``X`` is a sample from a multinomial distribution, i.e. an
-        array of non-negative integers, summing up to n_trials; with
-        ``n_trials=None``, keep its row totals for :meth:`sample`.
+        Check if ``X`` is a sample from a multinomial distribution.
+
+        That is, an array of non-negative integers, summing up to n_trials;
+        with ``n_trials=None``, keep its row totals for :meth:`sample`.
         """
         super()._check_and_set_n_features(X)
         if not np.issubdtype(X.dtype, np.integer) or X.min() < 0:

@@ -4,6 +4,8 @@
 stands for; this file calls the module directly.
 """
 
+import re
+
 import numpy as np
 import pytest
 
@@ -52,10 +54,12 @@ def test_log_density_diag_of_a_hand_written_case():
         np.array([[1.0, 4.0]]),
         np.array([0.5]),
     )
-    # -0.5 * (0.5 + 1 / 1 + 4 / 4)
+    # -0.5 times (0.5 + 1 / 1 + 4 / 4) is -1.25.
     assert type(got) is np.ndarray
-    assert got.dtype == np.float64 and got.shape == (1, 1)
-    assert got.flags.c_contiguous and got.flags.writeable
+    assert got.dtype == np.float64
+    assert got.shape == (1, 1)
+    assert got.flags.c_contiguous
+    assert got.flags.writeable
     assert got[0, 0] == -1.25
 
 
@@ -118,7 +122,7 @@ def test_log_density_diag_refuses_an_array_it_would_have_to_convert(name):
     key, make, text = REFUSED[name]
     arguments = _arguments()
     arguments[key] = make(arguments)
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=re.escape(text)) as error:
         _call(arguments)
     assert type(error.value) is ValueError
     assert str(error.value) == text
@@ -136,7 +140,7 @@ def test_log_density_diag_refuses_an_empty_dimension(
     name, n_samples, n_components, n_features
 ):
     """A dimension of length zero raises ValueError before any loop runs."""
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=re.escape(EMPTY)) as error:
         _emissionsc.log_density_diag(
             np.zeros((n_samples, n_features)),
             np.zeros((n_components, n_features)),
@@ -218,8 +222,10 @@ def test_weighted_outer_sum_of_a_hand_written_case():
     # State 0: 1 * [[1, 2], [2, 4]] + 2 * [[9, 0], [0, 0]]
     # State 1: 0.5 * [[1, 2], [2, 4]] + 0 * [[9, 0], [0, 0]]
     assert type(got) is np.ndarray
-    assert got.dtype == np.float64 and got.shape == (2, 2, 2)
-    assert got.flags.c_contiguous and got.flags.writeable
+    assert got.dtype == np.float64
+    assert got.shape == (2, 2, 2)
+    assert got.flags.c_contiguous
+    assert got.flags.writeable
     assert got.tolist() == [
         [[19.0, 2.0], [2.0, 4.0]],
         [[0.5, 1.0], [1.0, 2.0]],
@@ -307,7 +313,7 @@ def test_weighted_outer_sum_refuses_an_array_it_would_have_to_convert(name):
     key, make, text = STATISTIC_REFUSED[name]
     arguments = _statistic_arguments()
     arguments[key] = make(arguments)
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=re.escape(text)) as error:
         _statistic(arguments)
     assert type(error.value) is ValueError
     assert str(error.value) == text
@@ -325,7 +331,7 @@ def test_weighted_outer_sum_refuses_an_empty_dimension(
     name, n_samples, n_components, n_features
 ):
     """A dimension of length zero raises ValueError before any loop runs."""
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match=re.escape(EMPTY)) as error:
         _emissionsc.weighted_outer_sum(
             np.ones((n_samples, n_components)),
             np.zeros((n_samples, n_features)),

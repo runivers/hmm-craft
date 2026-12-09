@@ -186,8 +186,9 @@ class FakeFetch:
         self.world = {}
         for name, value in world.items():
             if isinstance(value, list):
-                value = _releases(*value)
-            self.world[name] = value
+                self.world[name] = _releases(*value)
+            else:
+                self.world[name] = value
         self.asked = []
 
     def __call__(self, name):
@@ -384,7 +385,7 @@ def test_remedy_without_a_header_still_names_the_pin(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    "text, expected",
     [
         ("a==1.0\n", [("a", "1.0", None)]),
         (
@@ -482,7 +483,7 @@ def test_in_name_matches_its_pin_after_normalisation(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    ("greater", "lesser"),
+    "greater, lesser",
     [
         ("1.10", "1.9"),
         ("1!0.1", "2.0"),
@@ -497,7 +498,7 @@ def test_final_key_orders(greater, lesser):
 
 
 @pytest.mark.parametrize(
-    ("one", "other"),
+    "one, other",
     [("1.0", "1.0.0"), ("1.0-1", "1.0.post1"), ("V1.0", "1.0")],
     ids=["trailing-zeros", "post-spellings", "v-prefix"],
 )
@@ -940,7 +941,7 @@ def test_fetch_asks_the_normalised_url():
 
 
 @pytest.mark.parametrize(
-    ("body", "error"),
+    "body, error",
     [
         (None, urllib.error.URLError("no route")),
         (
@@ -993,7 +994,7 @@ def test_fetch_release_asks_the_latest_release_url():
 
 
 @pytest.mark.parametrize(
-    ("body", "error"),
+    "body, error",
     [
         (None, urllib.error.URLError("no route")),
         (

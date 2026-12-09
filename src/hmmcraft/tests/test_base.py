@@ -1,5 +1,6 @@
 import copy
 import decimal
+import functools
 import itertools
 import pickle
 import re
@@ -233,7 +234,8 @@ def test_a_monitor_assigned_to_the_model_is_kept(name, monitor, capsys):
         False,
     )
     assert assigned.iter == 3
-    assert not out and not err
+    assert not out
+    assert not err
 
 
 @pytest.mark.parametrize("name", _MONITOR_MODELS)
@@ -278,7 +280,7 @@ def test_a_refused_fit_leaves_the_monitor_as_it_was(name):
     model = _monitor_model(name, n_iter=3, tol=-np.inf).fit(_MONITOR_X)
     history = list(model.monitor_.history)
     model.set_params(n_iter=5)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Largest symbol is"):
         model.fit(np.array([[0], [3], [1]]))
     assert model.monitor_.n_iter == 3
     assert model.monitor_.iter == 3
@@ -449,7 +451,8 @@ class TestBaseAgainstWikipedia:
     def test_generate_samples(self):
         _X0, Z0 = self.hmm.sample(n_samples=10)
         _X, Z = self.hmm.sample(n_samples=10, currstate=Z0[-1])
-        assert len(Z0) == len(Z) == 10 and Z[0] == Z0[-1]
+        assert len(Z0) == len(Z) == 10
+        assert Z[0] == Z0[-1]
 
     @pytest.mark.parametrize("n_samples", [0, -1, np.array(0), 0.5, False])
     def test_sample_refuses_fewer_than_one(self, n_samples):
@@ -550,27 +553,41 @@ def test_base_hmm_attributes():
     h.startprob_ = startprob
     assert_allclose(h.startprob_, startprob)
 
-    with pytest.raises(ValueError):
-        h.startprob_ = 2 * startprob
+    h.startprob_ = 2 * startprob
+    with pytest.raises(ValueError, match="startprob_ must sum to 1"):
         h._check()
-    with pytest.raises(ValueError):
-        h.startprob_ = []
+    h.startprob_ = []
+    with pytest.raises(
+        ValueError, match="startprob_ must have length n_components"
+    ):
         h._check()
-    with pytest.raises(ValueError):
-        h.startprob_ = np.zeros((n_components - 2, 2))
+    h.startprob_ = np.zeros((n_components - 2, 2))
+    with pytest.raises(
+        ValueError, match="startprob_ must have length n_components"
+    ):
         h._check()
 
     h.startprob_ = startprob
     h.transmat_ = transmat
     assert_allclose(h.transmat_, transmat)
-    with pytest.raises(ValueError):
-        h.transmat_ = 2 * transmat
+    h.transmat_ = 2 * transmat
+    with pytest.raises(ValueError, match="transmat_ rows must sum to 1"):
         h._check()
-    with pytest.raises(ValueError):
-        h.transmat_ = []
+    h.transmat_ = []
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "transmat_ must have shape (n_components, n_components)"
+        ),
+    ):
         h._check()
-    with pytest.raises(ValueError):
-        h.transmat_ = np.zeros((n_components - 2, n_components))
+    h.transmat_ = np.zeros((n_components - 2, n_components))
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "transmat_ must have shape (n_components, n_components)"
+        ),
+    ):
         h._check()
 
     # Rows that sum to 1 with a negative entry are not distributions.
@@ -1333,6 +1350,21 @@ def test_X_check_writes_nothing(case):
     assert all(vars(model)[k].tobytes() == b for k, b in arrays.items())
 
 
+# Each model refuses an X of the wrong width in its own words.
+WIDTH_REFUSALS = {
+    "MultinomialHMM": re.escape(
+        "emissionprob_ must have shape (n_components, n_features)"
+    ),
+    "PoissonHMM": re.escape(
+        "lambdas_ must have shape (n_components, n_features)"
+    ),
+    "GMMHMM": re.escape(
+        "means_ must have shape (n_components, n_mix, n_features)"
+    ),
+    "GaussianHMM": "X must have n_features=",
+}
+
+
 @pytest.mark.parametrize("before", ["absent", None], ids=["absent", "None"])
 @pytest.mark.parametrize(
     "name", ["MultinomialHMM", "PoissonHMM", "GMMHMM", "GaussianHMM"]
@@ -1350,7 +1382,7 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
     if before is None:
         model.n_features = None
     priors = {p: getattr(model, p) for p in GMM_PRIORS if name == "GMMHMM"}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=WIDTH_REFUSALS[name]):
         model.fit(wrong)
     if name == "GaussianHMM":
         assert model.n_features == 3
@@ -1914,11 +1946,12 @@ def test_refused_prediction_assigns_nothing(name, attr, value, match, method):
     setattr(h, attr, np.array(value))
     snapshot = _snapshot(h)
     assigned = _record_assignments(h)
+    if method == "sample":
+        call = functools.partial(h.sample, 5, random_state=0)
+    else:
+        call = functools.partial(getattr(h, method), X)
     with pytest.raises(ValueError, match=match):
-        if method == "sample":
-            h.sample(5, random_state=0)
-        else:
-            getattr(h, method)(X)
+        call()
     assert assigned == []
     _assert_unchanged(h, snapshot)
 
@@ -2988,7 +3021,9 @@ def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
     h = _impossible()
     with (
         caplog.at_level("WARNING", logger="hmmcraft.base"),
-        pytest.raises(ValueError) as info,
+        pytest.raises(
+            ValueError, match=re.escape(ZERO_PROBABILITY_TEXT)
+        ) as info,
     ):
         call(h, X, lengths)
     assert type(info.value) is ValueError
@@ -3312,7 +3347,7 @@ def test_a_nan_log_likelihood_is_not_probability_zero(caplog):
         h.decode(CYCLE_POSSIBLE, algorithm="viterbi")
     assert _zero_records(caplog) == []
     h.implementation = "scaling"
-    with pytest.raises(ValueError) as info:
+    with pytest.raises(ValueError, match=re.escape(UNDERFLOW_TEXT)) as info:
         h.score_samples(CYCLE_POSSIBLE)
     assert str(info.value) == UNDERFLOW_TEXT
     assert info.value.__cause__ is None
@@ -4007,7 +4042,7 @@ VI_LETTER_CASES = [
 
 
 @pytest.mark.parametrize(
-    ("kind", "params", "n_iter"),
+    "kind, params, n_iter",
     VI_LETTER_CASES,
     ids=["-".join(map(str, case)) for case in VI_LETTER_CASES],
 )
@@ -4082,7 +4117,7 @@ VI_RETURNING_CASES = [
 
 @pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
 @pytest.mark.parametrize(
-    ("kind", "params", "n_iter"),
+    "kind, params, n_iter",
     VI_RETURNING_CASES,
     ids=["-".join(map(str, case)) for case in VI_RETURNING_CASES],
 )
@@ -4122,7 +4157,7 @@ VI_REFIT_CASES = [
 
 
 @pytest.mark.parametrize(
-    ("kind", "params", "n_iter"),
+    "kind, params, n_iter",
     VI_REFIT_CASES,
     ids=["-".join(map(str, case)) for case in VI_REFIT_CASES],
 )

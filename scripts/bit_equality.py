@@ -463,8 +463,8 @@ def make_underflow_data(data):
 
 def _digest(*arrays):
     h = hashlib.sha256()
-    for a in arrays:
-        a = np.ascontiguousarray(a)
+    for array in arrays:
+        a = np.ascontiguousarray(array)
         h.update(f"{a.dtype}{a.shape}".encode())
         h.update(a.tobytes())
     return h.hexdigest()
@@ -1892,8 +1892,8 @@ def dump(package, out, load_pickles=None, n_threads=1):
             )
         # Last, so the cases above keep their file numbers.
         data.update(make_underflow_data(data))
-        for case in build_underflow_cases():
-            case = _threaded(case, n_threads)
+        for built in build_underflow_cases():
+            case = _threaded(built, n_threads)
             family = data[case["data"]]
             lengths = family["lengths"].tolist()
             if case["step"] == "predict":

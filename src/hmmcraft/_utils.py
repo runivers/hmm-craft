@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+from scipy import linalg
 
 
 def logdet(a):
@@ -41,10 +42,11 @@ def split_X_lengths(X, lengths):
 
 def kmeans_options(kmeans_params):
     """
-    Return the keyword arguments of the ``KMeans`` that start a model,
-    other than ``n_clusters`` and ``random_state``: ``n_init=10`` updated
-    with *kmeans_params*, in a new dict. Raise ValueError if
-    *kmeans_params* is neither None nor a mapping, or holds ``n_clusters``
+    Return the keyword arguments of the ``KMeans`` that start a model.
+
+    The arguments, other than ``n_clusters`` and ``random_state``, are
+    ``n_init=10`` updated with *kmeans_params*, in a new dict. Raise ValueError
+    if *kmeans_params* is neither None nor a mapping, or holds ``n_clusters``
     or ``random_state``, which the model sets.
     """
     # n_init is given, as hmmlearn 0.3.3 gives it: scikit-learn 1.2 and 1.3
@@ -74,9 +76,10 @@ _LAPACK_DTYPES = {"e": np.dtype(np.float32), "g": np.dtype(np.float64)}
 
 def as_lapack_dtype(a):
     """
-    Return the array *a* converted as scipy.linalg converts it before LAPACK
-    when its dtype is float16, or long double with every value finite and
-    within float64's range; any other input unchanged.
+    Return *a* converted as scipy.linalg converts it before LAPACK.
+
+    It is converted when its dtype is float16, or long double with every value
+    finite and within float64's range; any other input unchanged.
 
     scipy tests that an array is finite before it converts it. Converted
     first, a long double value beyond float64's range would become infinite
@@ -100,8 +103,6 @@ def as_lapack_dtype(a):
 # Copied from scikit-learn 0.19.
 def _validate_covars(covars, covariance_type, n_components):
     """Do basic checks on matrix covariance sizes and values."""
-    from scipy import linalg
-
     if covariance_type == "spherical":
         if len(covars) != n_components:
             raise ValueError("'spherical' covars have length n_components")
@@ -164,9 +165,10 @@ _FORMS = {
 
 def _one_matrix_per_state(covars, covariance_type, n_components):
     """
-    Whether *covars* has the shape ``covars_`` returns, given to a type
-    other than ``full``: ``(n_components, n_dim, n_dim)``, ``n_dim`` at
-    least 1.
+    Whether *covars* has the shape ``covars_`` returns.
+
+    Given to a type other than ``full``, that shape is ``(n_components, n_dim,
+    n_dim)``, ``n_dim`` at least 1.
     """
     return (
         covariance_type in _FORMS
@@ -178,9 +180,11 @@ def _one_matrix_per_state(covars, covariance_type, n_components):
 
 def _covars_from_full(covars, covariance_type, n_components):
     """
-    Return the covariances *covars*, one full matrix per state as
-    ``covars_`` returns them, in the layout ``covariance_type`` stores, or
-    None if they are not of that shape or do not have the type's form.
+    Return the covariances *covars* in the layout ``covariance_type`` stores.
+
+    *covars* is one full matrix per state, as ``covars_`` returns them. The
+    result is None if they are not of that shape or do not have the type's
+    form.
 
     The form is tested exactly, by comparisons: off the diagonal every
     entry is zero (``spherical``, ``diag``), the diagonal of each matrix
@@ -208,8 +212,9 @@ def _covars_from_full(covars, covariance_type, n_components):
 
 def _covars_to_store(covars, covariance_type, n_components):
     """
-    Return the array the ``covars_`` setter stores for *covars* (an array
-    the setter owns), or raise ValueError.
+    Return the array the ``covars_`` setter stores for *covars*, or raise.
+
+    The array is one the setter owns; the error raised is a ValueError.
 
     One full matrix per state, as ``covars_`` returns them, is stored in
     the type's layout when it has the type's form (``_covars_from_full``);

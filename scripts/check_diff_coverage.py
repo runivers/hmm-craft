@@ -88,9 +88,10 @@ def python_report(data, mapping=None):
     ``mapping[1]``.
     """
     report = {}
-    for name, entry in data["files"].items():
-        if mapping and name.startswith(mapping[0] + "/"):
-            name = mapping[1] + name[len(mapping[0]) :]
+    for path, entry in data["files"].items():
+        name = path
+        if mapping and path.startswith(mapping[0] + "/"):
+            name = mapping[1] + path[len(mapping[0]) :]
         lines = {}
         for number in entry["executed_lines"]:
             lines[number] = [True]

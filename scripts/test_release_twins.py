@@ -52,10 +52,10 @@ def run_blocks(text, step_name=STEP_NAME):
         block = []
         if run is not None:
             key = _indent(lines[run])
-            for line in lines[run + 1 :]:
-                if line.strip() and _indent(line) <= key:
+            for row in lines[run + 1 :]:
+                if row.strip() and _indent(row) <= key:
                     break
-                block.append(line)
+                block.append(row)
             while block and not block[-1].strip():
                 block.pop()
         indents = [_indent(line) for line in block if line.strip()]

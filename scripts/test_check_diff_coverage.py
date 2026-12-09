@@ -128,7 +128,7 @@ def _pair(repo, added, name=PY, base_text="a = 0\n"):
 
 
 @pytest.mark.parametrize(
-    ("diff", "expected"),
+    "diff, expected",
     [
         pytest.param(
             "+++ b/p.py\n@@ -3,0 +4,3 @@\n", {"p.py": {4, 5, 6}}, id="range"
@@ -193,7 +193,7 @@ def test_lines_below_ninety_percent_fail_and_are_named(repo):
 
 
 @pytest.mark.parametrize(
-    ("missed", "not_taken", "code"),
+    "missed, not_taken, code",
     [
         pytest.param([11], (), 0, id="lines-9-of-10"),
         pytest.param([10, 11], (), 1, id="lines-8-of-10"),

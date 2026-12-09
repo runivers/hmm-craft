@@ -65,11 +65,12 @@ _ZERO_PROBABILITY = (
 
 def _raise_unless_finite(log_prob, underflow):
     """
-    Raise when *log_prob*, the log-probability the log functions give a
-    sequence whose scaled forward pass raised *underflow*, is not finite:
-    for -inf, a ValueError saying the sequence has probability zero, caused
-    by *underflow*; otherwise *underflow* again. Do nothing when *underflow*
-    is None.
+    Raise when *log_prob* is not finite after an underflow.
+
+    *log_prob* is the log-probability the log functions give a sequence whose
+    scaled forward pass raised *underflow*. For -inf, raise a ValueError saying
+    the sequence has probability zero, caused by *underflow*; otherwise raise
+    *underflow* again. Do nothing when *underflow* is None.
     """
     if underflow is None or np.isfinite(log_prob):
         return
@@ -116,9 +117,10 @@ def _warn_zero_probability(zero, n_sequences):
 
 def _filtered_log(fwdlattice):
     """
-    Return the filtered posteriors of a forward lattice in log space: each
-    row normalised on its own, so row ``t`` depends on the samples up to
-    ``t`` only. Modifies *fwdlattice* in place.
+    Return the filtered posteriors of a forward lattice in log space.
+
+    Each row is normalised on its own, so row ``t`` depends on the samples up
+    to ``t`` only. Modifies *fwdlattice* in place.
     """
     log_normalize(fwdlattice, axis=1)
     with np.errstate(under="ignore"):
@@ -127,16 +129,17 @@ def _filtered_log(fwdlattice):
 
 def _filtered_scaling(fwdlattice):
     """
-    Return the filtered posteriors of a scaled forward lattice, whose rows
-    the kernel already divided by their sums: each row normalised again,
-    as the smoothed posteriors are. Modifies *fwdlattice* in place.
+    Return the filtered posteriors of a scaled forward lattice.
+
+    The kernel already divided the rows by their sums; each row is normalised
+    again, as the smoothed posteriors are. Modifies *fwdlattice* in place.
     """
     normalize(fwdlattice, axis=1)
     return fwdlattice
 
 
 def _reports_as_errors() -> dict[str, Any]:
-    """numpy's error state with each report it would make as an error."""
+    """Return numpy's error state with every report made an error."""
     # The Poisson and multinomial hooks run their shorter lines in this
     # state. numpy has something to report for those lines when it has for
     # scipy.stats: the same operations on the same values. Each report the
@@ -155,8 +158,9 @@ def _reports_as_errors() -> dict[str, Any]:
 
 def _n_threads_value(n_threads):
     """
-    Return ``n_threads`` as an int; raise ValueError if it is not an
-    integer of at least 1 (a boolean is not one).
+    Return ``n_threads`` as an int; raise ValueError if it is not valid.
+
+    It is valid when it is an integer of at least 1 (a boolean is not one).
     """
     if (
         isinstance(n_threads, (bool, np.bool_))
@@ -172,10 +176,11 @@ def _n_threads_value(n_threads):
 
 def _usable_processors():
     """
-    Return the number of processors this process may run on, as Python
-    reports it, or None when it reports none: ``os.process_cpu_count()``
-    where it exists, else the size of the scheduling affinity mask
-    (``os.sched_getaffinity(0)``), else ``os.cpu_count()``.
+    Return the number of processors this process may run on, or None.
+
+    Python's report is used: ``os.process_cpu_count()`` where it exists, else
+    the size of the scheduling affinity mask (``os.sched_getaffinity(0)``),
+    else ``os.cpu_count()``; None when it reports none.
     """
     # Looked up by name, not by version: process_cpu_count is new in
     # Python 3.13, and sched_getaffinity is missing on some platforms.
@@ -269,10 +274,11 @@ def _all_finite(value):
 
 def _non_finite_fit_message(first, last, hint):
     """
-    The message of the error :meth:`_AbstractHMM.fit` raises when it ends
-    with a value of its M-step that is not finite: *first* and *last* are
-    (name, iteration) of the first such value of the streak and of the
-    last M-step, *hint* a sentence or an empty string.
+    Return the message of the error :meth:`_AbstractHMM.fit` raises.
+
+    It raises it when it ends with a value of its M-step that is not finite:
+    *first* and *last* are (name, iteration) of the first such value of the
+    streak and of the last M-step, *hint* a sentence or an empty string.
     """
     since = (
         ", and every M-step since left a value that is not finite"
@@ -288,16 +294,19 @@ def _non_finite_fit_message(first, last, hint):
 
 def _over_total(posterior):
     """
-    Return Dirichlet concentrations over their total, the mean of the
-    distribution: the ``startprob_`` of a variational model.
+    Return Dirichlet concentrations over their total.
+
+    That is the mean of the distribution: the ``startprob_`` of a variational
+    model.
     """
     return posterior / posterior.sum()
 
 
 def _over_row_totals(posterior):
     """
-    Return each row of Dirichlet concentrations over its total: the
-    ``transmat_`` and ``emissionprob_`` of a variational model.
+    Return each row of Dirichlet concentrations over its total.
+
+    That is the ``transmat_`` and ``emissionprob_`` of a variational model.
     """
     return posterior / posterior.sum(axis=1)[:, None]
 
@@ -356,6 +365,8 @@ class ConvergenceMonitor:
 
     def __init__(self, tol, n_iter, verbose):
         """
+        Initialize the monitor.
+
         Parameters
         ----------
         tol : double
@@ -488,8 +499,9 @@ class _ConvertedAttribute(Generic[_T]):
 
 class _AbstractHMM(BaseEstimator):
     """
-    Base class for Hidden Markov Models learned via Expectation-Maximization
-    and Variational Bayes.
+    Base class for Hidden Markov Models.
+
+    They are learned via Expectation-Maximization and Variational Bayes.
     """
 
     # What the start of fit derives from X; a fit refused before its first
@@ -527,6 +539,8 @@ class _AbstractHMM(BaseEstimator):
         n_threads=1,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -585,7 +599,6 @@ class _AbstractHMM(BaseEstimator):
             integer of at least 1 (a boolean is not one) raises ValueError
             in :meth:`fit`.
         """
-
         self.n_components = n_components
         self.params = params
         self.init_params = init_params
@@ -708,7 +721,7 @@ class _AbstractHMM(BaseEstimator):
 
     def _score(self, X, lengths=None, *, compute_posteriors, filtered=False):
         """
-        Helper for `score`, `score_samples` and `predict_proba`.
+        Score *X* for `score`, `score_samples` and `predict_proba`.
 
         Compute the log probability under the model, as well as posteriors if
         *compute_posteriors* is True (otherwise, an empty array is returned
@@ -744,9 +757,11 @@ class _AbstractHMM(BaseEstimator):
         underflow=None,
     ):
         """
-        Compute the log probability under the model, as well as posteriors if
-        *compute_posteriors* is True (otherwise, an empty array is returned
-        for the latter): filtered if *filtered* is True, else smoothed.
+        Compute the log probability and, if asked, the posteriors.
+
+        The posteriors are computed if *compute_posteriors* is True (otherwise,
+        an empty array is returned for them): filtered if *filtered* is True,
+        else smoothed.
 
         *underflow* is the error the scaled forward pass raised for *X*;
         when the log-likelihood of a sequence is not finite, the error that
@@ -1266,8 +1281,10 @@ class _AbstractHMM(BaseEstimator):
 
     def _get_n_features(self):
         """
-        Return the number of features: :attr:`n_features` when it is set,
-        else the number the emission parameters imply.
+        Return the number of features.
+
+        That is :attr:`n_features` when it is set, else the number the emission
+        parameters imply.
 
         Raises
         ------
@@ -1320,8 +1337,9 @@ class _AbstractHMM(BaseEstimator):
 
     def _emissions_give_n_features(self, n_features):
         """
-        Return whether the emission parameter gives *n_features*; a missing
-        or malformed parameter gives no number.
+        Return whether the emission parameter gives *n_features*.
+
+        A missing or malformed parameter gives no number.
         """
         if n_features is _ABSENT or n_features is None:
             return False
@@ -1332,8 +1350,10 @@ class _AbstractHMM(BaseEstimator):
 
     def _value_after_refused_fit(self, name, before, current):
         """
-        Return the value a refused :meth:`fit` leaves for *name*: by
-        default *before*, its value before the call (``_ABSENT``: none).
+        Return the value a refused :meth:`fit` leaves for *name*.
+
+        By default it is *before*, its value before the call (``_ABSENT``:
+        none).
         """
         return before
 
@@ -1350,9 +1370,10 @@ class _AbstractHMM(BaseEstimator):
 
     def _get_n_fit_scalars_per_param(self):
         """
-        Return a mapping of fittable parameter names (as in ``self.params``)
-        to the number of corresponding scalar parameters that will actually be
-        fitted.
+        Return a mapping of fittable parameter names to scalar counts.
+
+        The names are those of ``self.params``; the counts are those of the
+        corresponding scalar parameters that will actually be fitted.
 
         This is used to detect whether the user did not pass enough data points
         for a non-degenerate fit.
@@ -1361,8 +1382,9 @@ class _AbstractHMM(BaseEstimator):
 
     def _check_sum_1(self, name, value=None):
         """
-        Check that an array describes one or more distributions: each row
-        sums to 1 and has no negative entry.
+        Check that an array describes one or more distributions.
+
+        Each row sums to 1 and has no negative entry.
 
         Parameters
         ----------
@@ -1404,8 +1426,10 @@ class _AbstractHMM(BaseEstimator):
 
     def _non_finite_mstep_value(self):
         """
-        Return the name of the first value the M-step :meth:`fit` has just
-        run left with NaN or an infinity, or ``None`` when every one is
+        Return the name of the first value the M-step left not finite.
+
+        The M-step is the one :meth:`fit` has just run; a value is not finite
+        when it holds NaN or an infinity. Return ``None`` when every value is
         finite.
 
         The values are those of ``_mstep_values`` whose letter is in
@@ -1423,9 +1447,11 @@ class _AbstractHMM(BaseEstimator):
 
     def _non_finite_hint(self, name) -> str:
         """
-        Return a sentence for the error :meth:`fit` raises when *name* was
-        the first value not finite, or an empty string: a fact about the
-        model that is read now, never a cause, which fit does not record.
+        Return a sentence for the error :meth:`fit` raises, or an empty string.
+
+        The sentence is for when *name* was the first value not finite: a fact
+        about the model that is read now, never a cause, which fit does not
+        record.
         """
         return ""
 
@@ -1446,8 +1472,9 @@ class _AbstractHMM(BaseEstimator):
     @staticmethod
     def _check_nonnegative(name, value):
         """
-        Check that an array has no negative entry; zeros, ``-0.0``
-        included, are valid.
+        Check that an array has no negative entry.
+
+        Zeros, ``-0.0`` included, are valid.
 
         Raises
         ------
@@ -1463,8 +1490,10 @@ class _AbstractHMM(BaseEstimator):
     @staticmethod
     def _check_shape(name, value, shape, also=(), broadcast=False):
         """
-        Check that an array has the given shape, or one of the shapes in
-        ``also``, which the message does not name.
+        Check that an array has the given shape.
+
+        One of the shapes in ``also``, which the message does not name, passes
+        as well.
 
         With ``broadcast``, a shape passes when ``np.broadcast_to`` takes
         it to one of them without adding an axis.
@@ -1510,8 +1539,9 @@ class _AbstractHMM(BaseEstimator):
 
     def _store_checked(self):
         """
-        Store what follows from the parameters :meth:`_check` has just
-        validated; called by :meth:`fit` only, never on a prediction.
+        Store what follows from the parameters :meth:`_check` has validated.
+
+        Called by :meth:`fit` only, never on a prediction.
 
         A model may also test there the values that only :meth:`fit`
         reads. The default tests ``n_threads`` and stores nothing.
@@ -1521,8 +1551,9 @@ class _AbstractHMM(BaseEstimator):
 
     def _check_for_prediction(self):
         """
-        Test the values that only a prediction reads; called after
-        :meth:`_check` by every prediction, never by :meth:`fit`.
+        Test the values that only a prediction reads.
+
+        Called after :meth:`_check` by every prediction, never by :meth:`fit`.
 
         The default tests nothing.
 
@@ -1697,7 +1728,6 @@ class _AbstractHMM(BaseEstimator):
         fwdlattice, bwdlattice : array, shape (n_samples, n_components)
             forward and backward probabilities.
         """
-
         impl = self._by_implementation(
             log=self._accumulate_sufficient_statistics_log,
             scaling=self._accumulate_sufficient_statistics_scaling,
@@ -1718,8 +1748,9 @@ class _AbstractHMM(BaseEstimator):
         self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
     ):
         """
-        Implementation of `_accumulate_sufficient_statistics`
-        for ``implementation = "log"``.
+        Implement `_accumulate_sufficient_statistics`.
+
+        For ``implementation = "scaling"``.
         """
         stats["nobs"] += 1
         if "s" in self.params:
@@ -1741,8 +1772,9 @@ class _AbstractHMM(BaseEstimator):
         self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
     ):
         """
-        Implementation of `_accumulate_sufficient_statistics`
-        for ``implementation = "log"``.
+        Implement `_accumulate_sufficient_statistics`.
+
+        For ``implementation = "log"``.
         """
         stats["nobs"] += 1
         if "s" in self.params:
@@ -1792,17 +1824,21 @@ class _AbstractHMM(BaseEstimator):
 
     def _lattice_by_rows(self, X) -> bool:
         """
-        Whether one call of the E-step's emission hook on the rows *X* of
-        several sequences gives each row the values a call on its own
+        Return whether the emission hook may be called on several sequences.
+
+        That is, whether one call of the E-step's emission hook on the rows *X*
+        of several sequences gives each row the values a call on its own
         sequence gives. The default does not know.
         """
         return False
 
     def _compute_estep_factors(self) -> Any:
         """
-        What every sequence's emission hook may read back while an E-step
-        computes by blocks, computed once before the first block from the
-        parameters alone, or None. The default holds nothing.
+        Return what every sequence's emission hook may read back, or None.
+
+        It is read while an E-step computes by blocks, and computed once
+        before the first block from the parameters alone. The default holds
+        nothing.
         """
 
     def _estep_sequence(
@@ -1817,13 +1853,14 @@ class _AbstractHMM(BaseEstimator):
         xi_sum=None,
     ):
         """
-        Accumulate the statistics of the sequence *sub_X*, number *index*,
-        whose five arrays ``compute(sub_X)`` gives; add its posteriors to
-        *occupancy*, and *index* to *fallen* when it was computed with the
-        log functions under ``implementation="scaling"``. *values* is the
-        list ``_estep_values`` holds meanwhile; *xi_sum*, when not None, the
-        transition sums ``_estep_xi_sum`` holds meanwhile, unless the
-        sequence falls back. Return its log-likelihood.
+        Accumulate the statistics of the sequence *sub_X*, number *index*.
+
+        Its five arrays are those ``compute(sub_X)`` gives. Add its posteriors
+        to *occupancy*, and *index* to *fallen* when it was computed with the
+        log functions under ``implementation="scaling"``. *values* is the list
+        ``_estep_values`` holds meanwhile; *xi_sum*, when not None, the
+        transition sums ``_estep_xi_sum`` holds meanwhile, unless the sequence
+        falls back. Return its log-likelihood.
         """
         # Written through vars: a subclass's __setattr__ never sees it.
         vars(self)["_estep_values"] = values
@@ -1869,9 +1906,11 @@ class _AbstractHMM(BaseEstimator):
 
     def _estep_block(self, impl, X, sub_Xs, n_threads=1):
         """
-        Compute the emission matrix, the forward and backward passes and the
-        posteriors of the sequences *sub_Xs*, stacked in the rows *X*, on
-        at most *n_threads* threads, a validated count.
+        Compute the emission matrix, the passes and posteriors of sequences.
+
+        The emission matrix, the forward and backward passes and the posteriors
+        are those of the sequences *sub_Xs*, stacked in the rows *X*, on at
+        most *n_threads* threads, a validated count.
 
         Return, for each sequence, a function giving its five arrays as
         *impl* does, the list ``_estep_values`` holds for it, and its
@@ -2046,10 +2085,11 @@ class _AbstractHMM(BaseEstimator):
 
     def _set_missing_estimates(self, mstep_runs):
         """
-        Set the point estimates a prediction reads that are not set and
-        that no M-step of this :meth:`fit` will set. :meth:`fit` calls it
-        once the start has passed its checks, before the first iteration;
-        *mstep_runs* tells whether an iteration follows.
+        Set the point estimates a prediction reads that are not set.
+
+        That is the estimates that no M-step of this :meth:`fit` will set.
+        :meth:`fit` calls it once the start has passed its checks, before the
+        first iteration; *mstep_runs* tells whether an iteration follows.
 
         The default sets nothing: the start sets every parameter.
         """
@@ -2102,6 +2142,8 @@ class BaseHMM(_AbstractHMM):
         n_threads=1,
     ):
         """
+        Initialize the model.
+
         Parameters
         ----------
         n_components : int
@@ -2240,9 +2282,11 @@ class BaseHMM(_AbstractHMM):
 
     def _estep_inputs(self):
         """
-        The start probabilities, the transition matrix and the emission
-        hooks (log-probabilities, probabilities) that :meth:`_fit_log` and
-        :meth:`_fit_scaling` use.
+        Return the arrays and hooks that the fit functions use.
+
+        These are the start probabilities, the transition matrix and the
+        emission hooks (log-probabilities, probabilities) that :meth:`_fit_log`
+        and :meth:`_fit_scaling` use.
         """
         return (
             self.startprob_,
@@ -2315,8 +2359,9 @@ class BaseHMM(_AbstractHMM):
 
     def _check(self):
         """
-        Validate model parameters before fitting or predicting; reads the
-        model and writes nothing.
+        Validate model parameters before fitting or predicting.
+
+        It reads the model and writes nothing.
 
         Raises
         ------
@@ -2532,8 +2577,10 @@ class VariationalBaseHMM(_AbstractHMM):
 
     def _estep_inputs(self):
         """
-        The subnormalized start probabilities and transition matrix and the
-        emission hooks (log-probabilities, probabilities) that
+        Return the subnormalized parameters and emission hooks for the fits.
+
+        These are the subnormalized start probabilities and transition matrix
+        and the emission hooks (log-probabilities, probabilities) that
         :meth:`_fit_log` and :meth:`_fit_scaling` use.
         """
         return (
@@ -2545,8 +2592,9 @@ class VariationalBaseHMM(_AbstractHMM):
 
     def _check(self):
         """
-        Validate the shapes of the model parameters before fitting or
-        predicting; reads the model and writes nothing.
+        Validate the shapes of the parameters before fitting or predicting.
+
+        It reads the model and writes nothing.
 
         The values are tested where they are read: those only :meth:`fit`
         reads by :meth:`_store_checked`, those only a prediction reads by
@@ -2646,8 +2694,9 @@ class VariationalBaseHMM(_AbstractHMM):
         self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
     ):
         """
-        Implementation of `_accumulate_sufficient_statistics`
-        for ``implementation = "log"``.
+        Implement `_accumulate_sufficient_statistics`.
+
+        For ``implementation = "scaling"``.
         """
         stats["nobs"] += 1
         if "s" in self.params:
@@ -2670,8 +2719,9 @@ class VariationalBaseHMM(_AbstractHMM):
         self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
     ):
         """
-        Implementation of `_accumulate_sufficient_statistics`
-        for ``implementation = "log"``.
+        Implement `_accumulate_sufficient_statistics`.
+
+        For ``implementation = "log"``.
         """
         stats["nobs"] += 1
         if "s" in self.params:
@@ -2693,8 +2743,9 @@ class VariationalBaseHMM(_AbstractHMM):
 
     def _estep_begin(self):
         """
-        Update the subnormalized model parameters.  Called at the beginning of
-        each iteration of fit()
+        Update the subnormalized model parameters.
+
+        Called at the beginning of each iteration of fit().
         """
         startprob_log_subnorm = special.digamma(
             self.startprob_posterior_
@@ -2726,9 +2777,10 @@ class VariationalBaseHMM(_AbstractHMM):
 
     def _is_missing(self, letter, name, mstep_runs):
         """
-        Whether the estimate *name* is not set and no M-step of this fit
-        will set it: its *letter* is not in ``params``, or no iteration
-        runs.
+        Return whether the estimate *name* stays unset.
+
+        It is not set and no M-step of this fit will set it: its *letter* is
+        not in ``params``, or no iteration runs.
         """
         return not hasattr(self, name) and not (
             mstep_runs and letter in self.params
@@ -2743,8 +2795,7 @@ class VariationalBaseHMM(_AbstractHMM):
 
     def _compute_lower_bound(self, curr_logprob):
         """
-        Compute the Variational Lower Bound of the model as currently
-        configured.
+        Compute the Variational Lower Bound as currently configured.
 
         Following the pattern elsewhere, derived implementations should call
         this method to get the contribution of the current log_prob,

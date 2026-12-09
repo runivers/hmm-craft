@@ -106,17 +106,20 @@ class GaussianHMMTestMixin:
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_bad_covariance_type(self, implementation):
-        with pytest.raises(ValueError):
-            h = hmm.GaussianHMM(
-                20,
-                implementation=implementation,
-                covariance_type="badcovariance_type",
-            )
-            h.means_ = self.means
+        h = hmm.GaussianHMM(
+            20,
+            implementation=implementation,
+            covariance_type="badcovariance_type",
+        )
+        h.means_ = self.means
+        with pytest.raises(
+            ValueError,
+            match=(
+                "covariance_type must be one of "
+                "'spherical', 'tied', 'diag', 'full'"
+            ),
+        ):
             h.covars_ = []
-            h.startprob_ = self.startprob
-            h.transmat_ = self.transmat
-            h._check()
 
     @pytest.mark.parametrize("method", ["score", "decode", "sample", "fit"])
     @pytest.mark.parametrize(
@@ -408,10 +411,9 @@ class GaussianHMMTestMixin:
         lengths = [10] * 10
         X, _state_sequence = h.sample(sum(lengths), random_state=self.prng)
 
-        # Mess up the parameters and see if we can re-learn them.
-        # TODO: change the params and uncomment the check
+        # The parameters are not changed before the fit, so whether the
+        # log-likelihood increases is not checked: the fit has to run.
         h.fit(X, lengths=lengths)
-        # assert_log_likelihood_increasing(h, X, lengths, n_iter)
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_criterion(self, implementation):
@@ -446,9 +448,8 @@ class GaussianHMMTestMixin:
         # The log-likelihood can be positive here, so the AIC can be negative.
         assert np.all(np.isfinite(aic))
         assert np.all(np.greater(bic, aic))
-        # AIC / BIC pick the right model occasionally
-        # assert ns[np.argmin(aic)] == self.n_components
-        # assert ns[np.argmin(bic)] == self.n_components
+        # AIC and BIC pick the true number of states only now and then
+        # here, so which one they pick is not checked.
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_fit_ignored_init_warns(self, implementation, caplog):

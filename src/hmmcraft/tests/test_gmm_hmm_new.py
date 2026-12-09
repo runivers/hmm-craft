@@ -265,8 +265,8 @@ class GMMHMMTestMixin:
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_check_bad_covariance_type(self, implementation):
         h = self.new_hmm(implementation)
-        with pytest.raises(ValueError):
-            h.covariance_type = "bad_covariance_type"
+        h.covariance_type = "bad_covariance_type"
+        with pytest.raises(ValueError, match="covariance_type must be one of"):
             h._check()
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
@@ -404,8 +404,8 @@ class GMMHMMTestMixin:
         h.means_ *= 1000  # this will put gaussians very far apart
         X, _states = h.sample(n_samples)
 
-        # this should not raise
-        # "ValueError: array must not contain infs or NaNs"
+        # Neither call may raise a ValueError saying that the array must
+        # not contain infs or NaNs.
         h._init(X, [1000])
         h.fit(X)
 
@@ -456,9 +456,8 @@ class GMMHMMTestMixin:
 
         assert np.all(np.asarray(aic) > 0)
         assert np.all(np.asarray(bic) > 0)
-        # AIC / BIC pick the right model occasionally
-        # assert ns[np.argmin(aic)] == self.n_components
-        # assert ns[np.argmin(bic)] == self.n_components
+        # AIC and BIC pick the true number of states only now and then
+        # here, so which one they pick is not checked.
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     @pytest.mark.parametrize("params", ["stmcw", "mc", "c"])
@@ -974,7 +973,8 @@ def _start_means(X, random_state, covariance_type="diag", n_components=2):
 
 class TestGMMHMM_MultiSequence:
     @pytest.mark.parametrize("covtype", ["diag", "spherical", "tied", "full"])
-    def test_chunked(sellf, covtype, init_params="mcw"):
+    def test_chunked(sellf, covtype):
+        init_params = "mcw"
         np.random.seed(0)
         gmm: Any = create_random_gmm(3, 2, covariance_type=covtype, prng=0)
         gmm.covariances_ = gmm.covars_
@@ -1588,8 +1588,7 @@ def _weight_updates(weights_prior, mix_mass, errstate):
             [[0.25, 4.5], [3.0, 5.0], [0.0, 2.5]],
             [[0.0, 1.0], [2.5 / 7.0, 4.5 / 7.0], [0.0, 1.0]],
         ),
-        # numerators: [-0.375, 0.125] with a total of -0.25, [2.5, 4.5],
-        # [4, 12]
+        # numerators: [-0.375, 0.125] (total -0.25), [2.5, 4.5], [4, 12]
         (
             0.5,
             [[0.125, 0.625], [3.0, 5.0], [4.5, 12.5]],

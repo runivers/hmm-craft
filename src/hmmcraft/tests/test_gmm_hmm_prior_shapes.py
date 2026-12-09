@@ -259,7 +259,7 @@ def test_undocumented_prior_shape_raises(covariance_type, prior, shape):
     does not end in n_mix, and an array of shape (n_components,) for every
     prior whose M-step shape is (n_components, n_mix).
     """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="could not be broadcast"):
         _fit(covariance_type, **{prior: np.full(shape, NUMBERS[prior])})
 
 
@@ -323,7 +323,12 @@ def test_type_change_after_a_refusal_fits_as_a_new_model():
     rs = np.random.RandomState(0)
     model = _started("tied", rs.normal(size=(1, 2, 3)))
     X4 = rs.normal(size=(50, 4))
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "means_ must have shape (n_components, n_mix, n_features)"
+        ),
+    ):
         model.fit(X4)
     means = rs.normal(size=(1, 2, 4))
     model.covariance_type = "full"
@@ -353,7 +358,12 @@ def test_refit_at_another_width_fits_as_a_new_model(covariance_type):
     model = _started(covariance_type, means)
     X1 = rs.normal(size=(50, 1))
     X3 = rs.normal(size=(50, 3))
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "means_ must have shape (n_components, n_mix, n_features)"
+        ),
+    ):
         model.fit(X1)
     model.n_features = 3
     model.fit(X3)

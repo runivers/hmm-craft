@@ -15,6 +15,8 @@ Unreleased
   names hmmlearn and the runivers organization.
 - Documented: CITATION.cff gives the Zenodo DOI and the maintainer's name; README.rst says how to
   cite.
+- Documented: the hook that accumulates statistics under ``implementation="scaling"`` no longer
+  says it is for ``"log"``; the summary of each docstring in the package is one line.
 
 Version 0.6.0
 ~~~~~~~~~~~~~

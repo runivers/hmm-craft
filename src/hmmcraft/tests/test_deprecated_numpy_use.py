@@ -253,7 +253,8 @@ def test_as_lapack_dtype_converts_float16_and_long_double(build, dtype):
     with np.errstate(all="call", call=lambda kind, flag: handled.append(kind)):
         got = _utils.as_lapack_dtype(a)
     want = a.astype(dtype)
-    assert got is not a and handled == []
+    assert got is not a
+    assert handled == []
     assert (got.dtype, got.shape, got.strides, got.tobytes()) == (
         want.dtype,
         want.shape,
@@ -301,7 +302,8 @@ def test_as_lapack_dtype_returns_other_inputs_as_given(build):
     handled = []
     with np.errstate(all="call", call=lambda kind, flag: handled.append(kind)):
         got = _utils.as_lapack_dtype(a)
-    assert got is a and handled == []
+    assert got is a
+    assert handled == []
 
 
 def _array(a):

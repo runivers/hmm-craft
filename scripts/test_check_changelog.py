@@ -183,7 +183,7 @@ def test_added_or_deleted_package_file_counts(repo, kind):
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "code"),
+    "old, new, code",
     [
         pytest.param(HMM, "src/hmmcraft/tests/hmm.py", 1, id="out-of-package"),
         pytest.param(
@@ -265,7 +265,7 @@ def test_base_merged_into_the_branch_is_not_counted(repo):
 
 
 @pytest.mark.parametrize(
-    ("path", "code"),
+    "path, code",
     [
         pytest.param("src/hmmcraft/a b é.py", 1, id="package"),
         pytest.param("src/hmmcraft/tests/a b é.py", 0, id="tests"),
@@ -282,7 +282,7 @@ def test_package_path_with_space_and_non_ascii(repo, path, code):
 
 
 @pytest.mark.parametrize(
-    ("path", "expected"),
+    "path, expected",
     [
         ("src/hmmcraft/hmm.py", True),
         ("src/hmmcraft/tests/x.py", False),

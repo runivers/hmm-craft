@@ -106,12 +106,14 @@ def assert_log_likelihood_increasing(h, X, lengths, n_iter):
         # the bound must never fall (beyond rounding) and must rise.
         diff = np.diff(lower_bounds)
         value = np.finfo(float).eps ** (1 / 2)
-        assert diff.min() >= -value and diff.max() > value, (
+        message = (
             f"Lower bound decreasing or not increasing:\n"
             f"lower_bounds={lower_bounds}\n"
             f"diff={diff}\n"
             f"threshold={value}\n"
         )
+        assert diff.min() >= -value, message
+        assert diff.max() > value, message
         return
 
     # XXX the rounding is necessary because LL can oscillate in the

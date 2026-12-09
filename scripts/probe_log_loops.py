@@ -29,16 +29,17 @@ import sys
 
 import numpy as np
 
+try:
+    from numpy._core import _multiarray_umath as umath
+except ImportError:  # numpy 1.x
+    from numpy.core import _multiarray_umath as umath
+
 N_VALUES = 100_000
 STRIDE = 4  # elements: the diagonal of a 3x3 matrix
 
 
 def cpu_tables():
     """Return numpy's dispatch targets and its CPU feature table."""
-    try:
-        from numpy._core import _multiarray_umath as umath
-    except ImportError:  # numpy 1.x
-        from numpy.core import _multiarray_umath as umath
     return umath.__cpu_dispatch__, umath.__cpu_features__
 
 

@@ -1,6 +1,7 @@
 import itertools
 import math
 import numbers
+import re
 import warnings
 from typing import Any
 
@@ -152,28 +153,28 @@ class _TestGaussian:
             50, 10, model=get_mcgrory_titterington(), rs=random_state
         )
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                random_state=random_state,
-                covariance_type="incorrect",
-                implementation=implementation,
-            )
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            random_state=random_state,
+            covariance_type="incorrect",
+            implementation=implementation,
+        )
+        with pytest.raises(ValueError, match="incorrect is invalid"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                random_state=random_state,
-                covariance_type="incorrect",
-                init_params="",
-                implementation=implementation,
-            )
-            model.startprob_ = np.asarray([0.25, 0.25, 0.25, 0.25])
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            random_state=random_state,
+            covariance_type="incorrect",
+            init_params="",
+            implementation=implementation,
+        )
+        model.startprob_ = np.asarray([0.25, 0.25, 0.25, 0.25])
+        with pytest.raises(ValueError, match="incorrect is invalid"):
             model.score(sequences, lengths)
 
         # Manually setup means - should converge
@@ -193,69 +194,85 @@ class _TestGaussian:
         assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Means have wrong shape
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                random_state=random_state,
-                init_params="stc",
-                covariance_type=self.covariance_type,
-                implementation=implementation,
-            )
-            model.means_prior_ = [[1], [1], [1]]
-            model.means_posterior_ = [[1], [1], [1], [1]]
-            model.beta_prior_ = [1, 1, 1, 1]
-            model.beta_posterior_ = [1, 1, 1, 1]
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            random_state=random_state,
+            init_params="stc",
+            covariance_type=self.covariance_type,
+            implementation=implementation,
+        )
+        model.means_prior_ = [[1], [1], [1]]
+        model.means_posterior_ = [[1], [1], [1], [1]]
+        model.beta_prior_ = [1, 1, 1, 1]
+        model.beta_posterior_ = [1, 1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "means_prior_ have shape (n_components, n_features)"
+            ),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                random_state=random_state,
-                init_params="stc",
-                covariance_type=self.covariance_type,
-                implementation=implementation,
-            )
-            model.means_prior_ = [[1], [1], [1], [1]]
-            model.means_posterior_ = [[1], [1], [1]]
-            model.beta_prior_ = [1, 1, 1, 1]
-            model.beta_posterior_ = [1, 1, 1, 1]
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            random_state=random_state,
+            init_params="stc",
+            covariance_type=self.covariance_type,
+            implementation=implementation,
+        )
+        model.means_prior_ = [[1], [1], [1], [1]]
+        model.means_posterior_ = [[1], [1], [1]]
+        model.beta_prior_ = [1, 1, 1, 1]
+        model.beta_posterior_ = [1, 1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "means_posterior_ must have shape (n_components, n_features)"
+            ),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # beta's have wrong shape
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                random_state=random_state,
-                init_params="stc",
-                covariance_type=self.covariance_type,
-                implementation=implementation,
-            )
-            model.means_prior_ = [[1], [1], [1], [1]]
-            model.means_posterior_ = [[2], [1], [3], [4]]
-            model.beta_prior_ = [1, 1, 1]
-            model.beta_posterior_ = [1, 1, 1, 1]
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            random_state=random_state,
+            init_params="stc",
+            covariance_type=self.covariance_type,
+            implementation=implementation,
+        )
+        model.means_prior_ = [[1], [1], [1], [1]]
+        model.means_posterior_ = [[2], [1], [3], [4]]
+        model.beta_prior_ = [1, 1, 1]
+        model.beta_posterior_ = [1, 1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("beta_prior_ have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                random_state=random_state,
-                init_params="stc",
-                covariance_type=self.covariance_type,
-                implementation=implementation,
-            )
-            model.means_prior_ = [[1], [1], [1], [1]]
-            model.means_posterior_ = [[2], [1], [3], [4]]
-            model.beta_prior_ = [1, 1, 1, 1]
-            model.beta_posterior_ = [1, 1, 1]
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            random_state=random_state,
+            init_params="stc",
+            covariance_type=self.covariance_type,
+            implementation=implementation,
+        )
+        model.means_prior_ = [[1], [1], [1], [1]]
+        model.means_posterior_ = [[2], [1], [3], [4]]
+        model.beta_prior_ = [1, 1, 1, 1]
+        model.beta_posterior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("beta_posterior_ must have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
 
@@ -286,37 +303,45 @@ class TestFull(_TestGaussian):
         )
 
         # dof's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_prior_ = [1, 1, 1]
+        model = self.new_for_init(implementation)
+        model.dof_prior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("dof_prior_ have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_posterior_ = [1, 1, 1]
+        model = self.new_for_init(implementation)
+        model.dof_posterior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("dof_posterior_ must have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # scales's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_prior_ = [[[2.0]], [[2.0]], [[2.0]]]
+        model = self.new_for_init(implementation)
+        model.scale_prior_ = [[[2.0]], [[2.0]], [[2.0]]]
+        with pytest.raises(ValueError, match="scale_prior_ must have shape"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_posterior_ = [[2.0]], [[2.0]], [[2.0]]  # this is wrong
+        model = self.new_for_init(implementation)
+        model.scale_posterior_ = [[2.0]], [[2.0]], [[2.0]]  # this is wrong
+        with pytest.raises(
+            ValueError, match="scale_posterior_ must have shape"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Manually setup covariance
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                init_params="stm",
-                covariance_type="incorrect",
-                implementation=implementation,
-            )
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            init_params="stm",
+            covariance_type="incorrect",
+            implementation=implementation,
+        )
+        with pytest.raises(ValueError, match="incorrect is invalid"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Set priors correctly via params
@@ -386,41 +411,45 @@ class TestTied(_TestGaussian):
         )
 
         # dof's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_prior_ = [1]
+        model = self.new_for_init(implementation)
+        model.dof_prior_ = [1]
+        with pytest.raises(ValueError, match="dof_prior_ should be numeric"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_posterior_ = [1]
+        model = self.new_for_init(implementation)
+        model.dof_posterior_ = [1]
+        with pytest.raises(
+            ValueError, match="dof_posterior_ should be numeric"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # scales's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_prior_ = [[[2]]]
+        model = self.new_for_init(implementation)
+        model.scale_prior_ = [[[2]]]
+        with pytest.raises(ValueError, match="scale_prior_ must have shape"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_posterior_ = [
-                [[2.0]],
-                [[2.0]],
-                [[2.0]],
-            ]  # this is wrong
+        model = self.new_for_init(implementation)
+        model.scale_posterior_ = [
+            [[2.0]],
+            [[2.0]],
+            [[2.0]],
+        ]  # this is wrong
+        with pytest.raises(
+            ValueError, match="scale_posterior_ must have shape"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Manually setup covariance
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                init_params="stm",
-                covariance_type="incorrect",
-                implementation=implementation,
-            )
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            init_params="stm",
+            covariance_type="incorrect",
+            implementation=implementation,
+        )
+        with pytest.raises(ValueError, match="incorrect is invalid"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Set priors correctly via params
@@ -515,37 +544,45 @@ class TestSpherical(_TestGaussian):
         )
 
         # dof's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_prior_ = [1, 1, 1]
+        model = self.new_for_init(implementation)
+        model.dof_prior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("dof_prior_ have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_posterior_ = [1, 1, 1]
+        model = self.new_for_init(implementation)
+        model.dof_posterior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("dof_posterior_ must have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # scales's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_prior_ = [2, 2, 2]
+        model = self.new_for_init(implementation)
+        model.scale_prior_ = [2, 2, 2]
+        with pytest.raises(ValueError, match="scale_prior_ must have shape"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_posterior_ = [2, 2, 2]  # this is wrong
+        model = self.new_for_init(implementation)
+        model.scale_posterior_ = [2, 2, 2]  # this is wrong
+        with pytest.raises(
+            ValueError, match="scale_posterior_ must have shape"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Manually setup covariance
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                init_params="stm",
-                covariance_type="incorrect",
-                implementation=implementation,
-            )
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            init_params="stm",
+            covariance_type="incorrect",
+            implementation=implementation,
+        )
+        with pytest.raises(ValueError, match="incorrect is invalid"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Set priors correctly via params
@@ -615,35 +652,43 @@ class TestDiagonal(_TestGaussian):
         )
 
         # dof's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_prior_ = [1, 1, 1]
+        model = self.new_for_init(implementation)
+        model.dof_prior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("dof_prior_ have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.dof_posterior_ = [1, 1, 1]
+        model = self.new_for_init(implementation)
+        model.dof_posterior_ = [1, 1, 1]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("dof_posterior_ must have shape (n_components,)"),
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # scales's have wrong shape
-        with pytest.raises(ValueError):
-            model = self.new_for_init(implementation)
-            model.scale_prior_ = [[2], [2], [2]]
+        model = self.new_for_init(implementation)
+        model.scale_prior_ = [[2], [2], [2]]
+        with pytest.raises(ValueError, match="scale_prior_ must have shape"):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
-        with pytest.raises(ValueError):
-            model = vhmm.VariationalGaussianHMM(
-                4,
-                n_iter=500,
-                tol=1e-9,
-                init_params="stm",
-                covariance_type=self.covariance_type,
-                implementation=implementation,
-            )
-            model.dof_prior_ = [1, 1, 1, 1]
-            model.dof_posterior_ = [1, 1, 1, 1]
-            model.scale_prior_ = [[2], [2], [2], [2]]
-            model.scale_posterior_ = [[2, 2, 2]]  # this is wrong
+        model = vhmm.VariationalGaussianHMM(
+            4,
+            n_iter=500,
+            tol=1e-9,
+            init_params="stm",
+            covariance_type=self.covariance_type,
+            implementation=implementation,
+        )
+        model.dof_prior_ = [1, 1, 1, 1]
+        model.dof_posterior_ = [1, 1, 1, 1]
+        model.scale_prior_ = [[2], [2], [2], [2]]
+        model.scale_posterior_ = [[2, 2, 2]]  # this is wrong
+        with pytest.raises(
+            ValueError, match="scale_posterior_ must have shape"
+        ):
             assert_log_likelihood_increasing(model, sequences, lengths, 10)
 
         # Set priors correctly via params
@@ -762,7 +807,10 @@ def test_score_after_a_width_refusal_and_wider_posteriors():
     that width set by hand score ``X`` as the model they come from.
     """
     model, wider, X4 = _width_refusal()
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match=re.escape("means_prior_ have shape (n_components, n_features)"),
+    ):
         model.fit(X4)
     _copy_fitted(wider, model)
     assert model.score(X4) == wider.score(X4)
@@ -777,7 +825,10 @@ def test_spherical_covars_after_a_refused_fit_is_as_before():
     model, _, X4 = _width_refusal("spherical")
     before = model.covars_
     assert before.shape == (2, 3, 3)
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match=re.escape("means_prior_ have shape (n_components, n_features)"),
+    ):
         model.fit(X4)
     after = model.covars_
     assert after.shape == before.shape
@@ -838,7 +889,7 @@ def _copy_posteriors(source, model):
             setattr(model, name, value)
 
 
-@pytest.mark.parametrize(("params", "n_iter"), [("stm", 5), ("stmc", 0)])
+@pytest.mark.parametrize("params, n_iter", [("stm", 5), ("stmc", 0)])
 @pytest.mark.parametrize(
     "covariance_type", ["full", "diag", "spherical", "tied"]
 )
@@ -900,7 +951,8 @@ class _FullMStepAsWritten(vhmm.VariationalGaussianHMM):
     def _do_mstep(self, stats):
         super(vhmm.VariationalGaussianHMM, self)._do_mstep(stats)
         assert self.covariance_type == "full"
-        assert "c" in self.params and "m" not in self.params
+        assert "c" in self.params
+        assert "m" not in self.params
         means_prior = np.asarray(self.means_prior_)
         means = np.asarray(self.means_posterior_)
         dof = np.asarray(self.dof_prior_) + stats["post"]
@@ -1282,7 +1334,13 @@ def test_unusable_full_scales_reports_nothing(name, state):
             unusable = vhmm._unusable_full_scales(scale[None], np.array([5.0]))
     assert unusable.tolist() == [expected]
     if expected:
-        with np.errstate(all="ignore"), pytest.raises(ValueError):
+        with (
+            np.errstate(all="ignore"),
+            pytest.raises(
+                ValueError,
+                match="'covars' must be symmetric, positive-definite",
+            ),
+        ):
             hmm_stats.log_multivariate_normal_density(
                 np.zeros((1, len(scale))),
                 np.zeros((1, len(scale))),
@@ -1434,7 +1492,12 @@ def test_full_mstep_that_keeps_a_refused_matrix_reports_as_written(
         == written
     )
     assert written[1] == []
-    with np.errstate(all="ignore"), pytest.raises(ValueError):
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(
+            ValueError, match="'covars' must be symmetric, positive-definite"
+        ),
+    ):
         hmm_stats.log_multivariate_normal_density(
             np.zeros((1, 2)),
             np.zeros((1, 2)),
@@ -1619,7 +1682,8 @@ class _DiagonalMStepAsWritten(vhmm.VariationalGaussianHMM):
     def _do_mstep(self, stats):
         super(vhmm.VariationalGaussianHMM, self)._do_mstep(stats)
         assert self.covariance_type in ("diag", "spherical")
-        assert "c" in self.params and "m" not in self.params
+        assert "c" in self.params
+        assert "m" not in self.params
         means_prior = np.asarray(self.means_prior_)
         means = np.asarray(self.means_posterior_)
         dof = np.asarray(self.dof_prior_) + stats["post"]

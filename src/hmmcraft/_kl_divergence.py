@@ -1,4 +1,4 @@
-"""
+"""KL divergences between probability distributions.
 
 All implementations are based upon the following:
     http://www.fil.ion.ucl.ac.uk/~wpenny/publications/densities.ps
@@ -12,7 +12,7 @@ from . import _utils
 
 def kl_dirichlet(q, p):
     """
-    KL Divergence between two dirichlet distributions
+    KL Divergence between two dirichlet distributions.
 
     KL(q || p) = ln [gamma(q)/gamma(p)] - sum [ ln [gamma(q_j)/gamma(p_j)]
                  - (q_j - p_j) (digamma(q_j) - digamma(p_j)]
@@ -42,12 +42,11 @@ def kl_normal_distribution(mean_q, variance_q, mean_p, variance_p):
 
 def kl_multivariate_normal_distribution(mean_q, covar_q, mean_p, covar_p):
     """
-    KL Divergence of two Multivariate Normal Distribtuions
+    KL Divergence of two Multivariate Normal Distributions.
 
     q(x) = Normal(x; mean_q, variance_q)
     p(x) = Normal(x; mean_p, variance_p)
     """
-
     # Ensure arrays
     mean_q = np.asarray(mean_q)
     covar_q = np.asarray(covar_q)
@@ -72,7 +71,7 @@ def kl_multivariate_normal_distribution(mean_q, covar_q, mean_p, covar_p):
 
 def kl_gamma_distribution(b_q, c_q, b_p, c_p):
     """
-    KL Divergence between two gamma distributions
+    KL Divergence between two gamma distributions.
 
     q(x) = Gamma(x; b_q, c_q)
     p(x) = Gamma(x; b_p, c_p)
@@ -90,7 +89,7 @@ def kl_gamma_distribution(b_q, c_q, b_p, c_p):
 
 def kl_wishart_distribution(dof_q, scale_q, dof_p, scale_p):
     """
-    KL Divergence between two Wishart Distributions
+    KL Divergence between two Wishart Distributions.
 
     q(x) = Wishart(R|dof_q, scale_q)
     p(x) = Wishart(R|dof_p, scale_p)
@@ -117,6 +116,8 @@ def kl_wishart_distribution(dof_q, scale_q, dof_p, scale_p):
 
 def _E(dof, scale):
     r"""
+    Return the expectation of the log determinant of a Wishart variable.
+
     $L(a, B) = \int \mathcal{Wishart}(\Gamma; a, B) \log |\Gamma| d\Gamma$
     """
     return (

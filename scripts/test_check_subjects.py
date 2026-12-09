@@ -137,7 +137,7 @@ def test_unknown_type_fails(repo):
 
 
 @pytest.mark.parametrize(
-    ("length", "code"),
+    "length, code",
     [(71, 0), (72, 1), (100, 1)],
     ids=["71-passes", "72-fails", "100-fails"],
 )
@@ -311,7 +311,7 @@ def test_cherry_pick_line_must_be_exact(repo, line):
 
 
 @pytest.mark.parametrize(
-    ("subject", "passes"),
+    "subject, passes",
     [
         *[(f"{t}: a", True) for t in check_subjects.TYPES],
         ("fix: run the k-means start on one thread", True),

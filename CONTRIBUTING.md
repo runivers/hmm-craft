@@ -95,12 +95,23 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    prints each excluded line a pull request adds.
 
 3. Keep every Python line under 80 characters, as upstream does. CI also runs
-   `ruff check .` (pyflakes, syntax errors, a docstring on every public
-   module, class and function of the package, and ruff's bugbear, numpy,
-   performance, return, simplification, comprehension, pie, ruff and
-   pyupgrade rules), `ruff format --check .` (the formatter's style) and a
-   check that no other style finding is added to a file. With the ruff
-   version CI uses
+   `ruff check .` (pyflakes, syntax errors, the docstring rules of the `D`
+   family in numpy's convention, ruff's bugbear, numpy, performance,
+   return, simplification, comprehension, pie, ruff and pyupgrade rules,
+   and the commented-out code (`ERA`), pytest style (`PT`), pylint (`PL`)
+   and unused argument (`ARG`) families), `ruff format --check .` (the
+   formatter's style) and a check that no other style finding is added to
+   a file. The docstring rules apply in full to the package; tests and
+   scripts are exempt; the examples, `doc/` and `setup.py` need no
+   docstring, and the examples skip the two rules that read a gallery page
+   title (a blank line after the summary, a final period). A comment that
+   ruff reads as code is reworded or deleted. In a test, `pytest.raises`
+   holds only the statement that raises and, for a broad exception such as
+   `ValueError`, names the expected message with `match=` (through
+   `re.escape` when the text holds regex characters); several parameter
+   names of `pytest.mark.parametrize` are one comma-separated string. Ten
+   pylint and unused-argument rules are ignored, each with its reason in
+   `pyproject.toml`. With the ruff version CI uses
    (`pip install --require-hashes -r ci/lint_requirements.txt`; another
    version can count or format differently):
 

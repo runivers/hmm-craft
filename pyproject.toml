@@ -87,37 +87,71 @@ fallback_version = "0+unknown"
 line-length = 79
 
 [tool.ruff.lint]
-# ruff's classic set (syntax errors and pyflakes), D1, which asks for a
-# docstring on every public module, class, function and method, the
+# ruff's classic set (syntax errors and pyflakes), D, the pydocstyle
+# rules in numpy's convention (a docstring on every public module, class,
+# function and method, a one-line summary in the imperative, ended by a
+# period and followed by a blank line, and numpydoc's section layout), the
 # bugbear (B), numpy (NPY), performance (PERF), return (RET),
-# simplification (SIM), comprehension (C4), pie (PIE), ruff (RUF) and
-# pyupgrade (UP) rules, and BLE001 and TRY004, which
+# simplification (SIM), comprehension (C4), pie (PIE), ruff (RUF),
+# pyupgrade (UP), commented-out code (ERA), pytest style (PT), pylint (PL)
+# and unused argument (ARG) rules, and BLE001 and TRY004, which
 # scripts/check_ruff_baseline.py also counts, so that their noqa comments
 # are used. CI runs `ruff check .` with it, and the baseline check counts
 # the wider findings.
 select = [
-    "E4", "E7", "E9", "F", "D1", "B", "NPY", "PERF",
+    "E4", "E7", "E9", "F", "D", "B", "NPY", "PERF",
     "RET", "SIM", "C4", "PIE", "RUF", "UP", "BLE001", "TRY004",
+    "ERA", "PT", "PL", "ARG",
 ]
 # numpydoc documents __init__ in the class docstring. SIM300 reads X, the
 # data, as a constant because it is upper case.
-ignore = ["D107", "SIM300"]
+ignore = [
+    "D107",
+    "SIM300",
+    # A literal compared with a shape, a dimension or a test's expected
+    # value reads better than a constant named for one use.
+    "PLR2004",
+    # The estimators keep hmmlearn's scikit-learn-style parameter lists and
+    # branch on the covariance type: the counts of arguments, branches,
+    # returns and statements follow that API.
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
+    # A lambda that only forwards a call gives functools.wraps a new
+    # function to fill in, or keeps a table of callables uniform.
+    "PLW0108",
+    # A hook, an override or a callback keeps the signature it implements,
+    # and pytest passes a fixture by its argument's name: an unused
+    # argument there is part of an interface.
+    "ARG001", "ARG002", "ARG005",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.flake8-pytest-style]
+# Several parameter names are given as one comma-separated string.
+parametrize-names-type = "csv"
 
 [tool.ruff.lint.per-file-ignores]
-# Test functions are named for what they check. The tests seed and read
-# numpy's global generator; another generator would draw other data.
-"src/hmmcraft/tests/**" = ["D1", "NPY002"]
-# Command-line tools, documented by their usage text, and their tests.
-"scripts/**" = ["D1"]
+# Test docstrings are read in the source only, never rendered; one says
+# what the test checks. The tests seed and read numpy's global generator;
+# another generator would draw other data.
+"src/hmmcraft/tests/**" = ["D", "NPY002"]
+# Command-line tools, documented by their usage text, and their tests;
+# their docstrings are read in the source only, never rendered.
+"scripts/**" = ["D"]
 # The bit-equality check seeds numpy's global generator before each model,
 # since hmmlearn 0.3.3's GMMHMM start draws from it, and records its state;
-# its tests check that state.
-"scripts/bit_equality.py" = ["NPY002"]
+# its tests check that state. Its dump imports scipy, scikit-learn and
+# threadpoolctl only after it has checked the thread variables, and its
+# compare step never does.
+"scripts/bit_equality.py" = ["NPY002", "PLC0415"]
 "scripts/test_bit_equality.py" = ["NPY002"]
 # The Sphinx configuration.
 "doc/**" = ["D1"]
 # Gallery scripts, documented by their header; their helpers are local.
-"examples/**" = ["D1"]
+# sphinx-gallery's page title is a line and its underline, which takes no
+# blank line after it and no period.
+"examples/**" = ["D1", "D205", "D400"]
 # The casino example draws its starting transitions from numpy's global
 # generator; another generator would draw other ones.
 "examples/plot_casino.py" = ["NPY002"]

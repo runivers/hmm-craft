@@ -127,8 +127,11 @@ def _log_multivariate_normal_density_tied(X, means, covars, factors=None):
 
 
 def _cholesky_log_det(cv, nf, min_covar):
-    """The lower Cholesky factor of ``cv``, as ``linalg.cholesky`` returns
-    it, and the log-determinant of ``cv``."""
+    """
+    Return the lower Cholesky factor and the log-determinant of ``cv``.
+
+    The factor is as ``linalg.cholesky`` returns it.
+    """
     try:
         cv_chol = linalg.cholesky(_utils.as_lapack_dtype(cv), lower=True)
     except linalg.LinAlgError:
@@ -178,8 +181,10 @@ def _log_multivariate_normal_density_full(
 
 def _covar_factors(means, covars, covariance_type, min_covar=1.0e-7):
     """
-    The Cholesky factor and log-determinant of each state's covariance, as
-    the ``full`` and ``tied`` log-densities compute them, or None.
+    Return the Cholesky factor and log-determinant of each state's covariance.
+
+    Each is computed as the ``full`` and ``tied`` log-densities compute it, or
+    None.
 
     Return a list of ``_cholesky_log_det`` pairs, one per state (``tied``:
     the one pair for every state), to be given to the density with the

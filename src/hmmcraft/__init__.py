@@ -1,10 +1,4 @@
-"""
-hmmcraft
-========
-
-``hmmcraft`` is a set of algorithms for learning and inference of
-Hidden Markov Models.
-"""
+"""A set of algorithms for learning and inference of Hidden Markov Models."""
 
 import importlib.metadata
 
