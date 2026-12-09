@@ -6,6 +6,7 @@ title: hmm-craft
 type: software
 version: "0.6.0"
 date-released: "2026-12-05"
+doi: 10.5281/zenodo.24984890
 abstract: >-
   A fork of hmmlearn: hidden Markov models with a scikit-learn like API.
 authors:
@@ -21,7 +22,9 @@ authors:
     family-names: Lee
   - given-names: Matthew
     family-names: Danielson
-  - alias: rudolfmleziva
+  - given-names: Rudolf
+    family-names: Mleziva
+    alias: rudolfmleziva
 repository-code: "https://github.com/runivers/hmm-craft"
 license: BSD-3-Clause
 keywords:

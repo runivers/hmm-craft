@@ -187,6 +187,14 @@ See ``CONTRIBUTING.md`` before opening an issue or a pull request,
 ``SECURITY.md`` to report a security problem, and ``CODE_OF_CONDUCT.md`` for
 the rules of the project's spaces.
 
+Citing
+======
+
+``CITATION.cff`` holds the citation metadata; GitHub shows it under "Cite this
+repository". Each release is archived on Zenodo under the DOI
+`10.5281/zenodo.24984890 <https://doi.org/10.5281/zenodo.24984890>`_, which
+names all versions and resolves to the newest.
+
 Licence
 =======
 
