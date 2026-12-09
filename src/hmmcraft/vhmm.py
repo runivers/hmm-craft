@@ -3,6 +3,7 @@
 import logging
 import math
 import numbers
+from typing import Any, ClassVar
 
 import numpy as np
 from scipy import special
@@ -413,15 +414,17 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         super()._init(X, lengths)
         random_state = check_random_state(self.random_state)
         if self._needs_init("e", "emissionprob_posterior_"):
-            emissionprob_init = 1 / self.n_features
+            n_features = self.n_features
+            assert n_features is not None  # set by super()._init
+            emissionprob_init = 1 / n_features
             if self.emissionprob_prior is not None:
                 emissionprob_init = self.emissionprob_prior
             self.emissionprob_prior_ = np.full(
-                (self.n_components, self.n_features), emissionprob_init
+                (self.n_components, n_features), emissionprob_init
             )
             self.emissionprob_posterior_ = (
                 random_state.dirichlet(
-                    alpha=[emissionprob_init] * self.n_features,
+                    alpha=[emissionprob_init] * n_features,
                     size=self.n_components,
                 )
                 * sum(lengths)
@@ -834,8 +837,13 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     means_posterior_ = _ConvertedAttribute(_as_float_array)
     beta_prior_ = _ConvertedAttribute(_as_float_array)
     beta_posterior_ = _ConvertedAttribute(_as_float_array)
-    dof_prior_ = _ConvertedAttribute(_as_dof)
-    dof_posterior_ = _ConvertedAttribute(_as_dof)
+    # A number or an array, by covariance_type: no type tells which.
+    dof_prior_: ClassVar[_ConvertedAttribute[Any]] = _ConvertedAttribute(
+        _as_dof
+    )
+    dof_posterior_: ClassVar[_ConvertedAttribute[Any]] = _ConvertedAttribute(
+        _as_dof
+    )
     scale_prior_ = _ConvertedAttribute(_as_float_array)
     scale_posterior_ = _ConvertedAttribute(_as_float_array)
     _mstep_values = (

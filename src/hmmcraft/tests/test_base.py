@@ -4186,3 +4186,125 @@ def test_an_object_start_prior_fits_with_finite_values():
     model.fit(X)
     assert np.asarray(model.startprob_).dtype == object
     assert _finite_values(model.startprob_)
+
+
+_STATE = {
+    "_own_monitor",
+    "monitor_",
+    "startprob_",
+    "state_occupancy_",
+    "transmat_",
+}
+_GAUSSIAN = _STATE | {"_covars_", "means_", "n_features"}
+_GMM = _STATE | {
+    "_broadcast_priors",
+    "covars_",
+    "means_",
+    "n_features",
+    "weights_",
+}
+_VARIATIONAL = _STATE | {
+    "startprob_posterior_",
+    "startprob_prior_",
+    "startprob_subnorm_",
+    "transmat_posterior_",
+    "transmat_prior_",
+    "transmat_subnorm_",
+}
+_VARIATIONAL_GAUSSIAN = _VARIATIONAL | {
+    "_covars_",
+    "beta_posterior_",
+    "beta_prior_",
+    "dof_posterior_",
+    "dof_prior_",
+    "means_posterior_",
+    "means_prior_",
+    "n_features",
+    "scale_posterior_",
+    "scale_prior_",
+}
+_VARIATIONAL_CATEGORICAL = _VARIATIONAL | {
+    "emissionprob_",
+    "emissionprob_log_subnorm_",
+    "emissionprob_posterior_",
+    "emissionprob_prior_",
+}
+
+
+@pytest.mark.parametrize(
+    "cls, kwargs, kind, expected",
+    [
+        (hmm.GaussianHMM, {"covariance_type": "diag"}, "gaussian", _GAUSSIAN),
+        (hmm.GaussianHMM, {"covariance_type": "tied"}, "gaussian", _GAUSSIAN),
+        (
+            hmm.GMMHMM,
+            {"n_mix": 2, "covariance_type": "diag"},
+            "gaussian",
+            _GMM,
+        ),
+        (
+            hmm.GMMHMM,
+            {"n_mix": 2, "covariance_type": "tied"},
+            "gaussian",
+            _GMM,
+        ),
+        (
+            vhmm.VariationalGaussianHMM,
+            {"covariance_type": "full"},
+            "gaussian",
+            _VARIATIONAL_GAUSSIAN,
+        ),
+        (
+            vhmm.VariationalGaussianHMM,
+            {"covariance_type": "tied"},
+            "gaussian",
+            _VARIATIONAL_GAUSSIAN,
+        ),
+        (hmm.CategoricalHMM, {}, "categorical", _STATE | {"emissionprob_"}),
+        (
+            hmm.MultinomialHMM,
+            {"n_trials": 5},
+            "multinomial",
+            _STATE | {"emissionprob_", "n_features"},
+        ),
+        (hmm.PoissonHMM, {}, "poisson", _STATE | {"lambdas_", "n_features"}),
+        (
+            vhmm.VariationalCategoricalHMM,
+            {},
+            "categorical",
+            _VARIATIONAL_CATEGORICAL,
+        ),
+    ],
+    ids=[
+        "gaussian-diag",
+        "gaussian-tied",
+        "gmm-diag",
+        "gmm-tied",
+        "variational-gaussian-full",
+        "variational-gaussian-tied",
+        "categorical",
+        "multinomial",
+        "poisson",
+        "variational-categorical",
+    ],
+)
+def test_fitted_model_holds_its_parameters_and_nothing_else(
+    cls, kwargs, kind, expected
+):
+    """
+    Besides its constructor's parameters, a model holds only its monitor
+    before ``fit`` and, after a seeded ``fit``, the fitted parameters of
+    its class: no attribute appears or vanishes.
+    """
+    rng = np.random.RandomState(0)
+    X = {
+        "gaussian": rng.normal(size=(60, 2)),
+        "categorical": rng.randint(0, 3, size=(60, 1)),
+        "multinomial": rng.multinomial(5, [0.2, 0.3, 0.5], size=60),
+        "poisson": rng.poisson(3, size=(60, 2)),
+    }[kind]
+    model = cls(2, random_state=1, n_iter=3, **kwargs)
+    params = set(model.get_params())
+    assert set(vars(model)) - params == {"_own_monitor", "monitor_"}
+    model.fit(X, [20, 40])
+    assert set(vars(model)) - params == expected

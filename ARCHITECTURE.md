@@ -330,10 +330,15 @@ to float arrays, except that its degrees of freedom keep a number as given
 (a `tied` model's) and convert anything else.
 The value is kept in the instance's `__dict__` under the parameter's own name,
 so `vars(model)` and a pickle hold what a plain attribute would.
+The classes that read a parameter only their subclasses set (`_AbstractHMM`
+and the emission classes) declare it with a class annotation and no value,
+for the type checker: an annotation makes no attribute, so a model has each
+parameter only once it is set.
 `_AbstractHMM.__setstate__` assigns these parameters again, so a pickle that
 holds one as a list loads it as an array. `_check` therefore only reads.
 The `covars_` of `GaussianHMM` and `VariationalGaussianHMM` is a property over
-`_covars_`: it returns one full matrix per state (`fill_covars`); its setter
+`_covars_`: it returns one full matrix per state (`fill_covars`, which raises
+`ValueError` for a `covariance_type` it does not know); its setter
 stores a copy, reduced to the type's layout when it is given one full matrix
 per state of the type's form (`_utils._covars_to_store`), and the M-steps
 write `_covars_` directly.

@@ -8,7 +8,17 @@ import os
 import string
 import sys
 from collections import deque
-from typing import Any, cast
+from collections.abc import Callable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Self,
+    TypeVar,
+    cast,
+    overload,
+)
 
 import numpy as np
 from scipy import linalg, special
@@ -19,7 +29,10 @@ from sklearn.utils.validation import (
     check_random_state,
 )
 
-from . import _hmmc, _utils
+from . import (
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    _utils,
+)
 from . import _kl_divergence as _kl
 from .utils import log_normalize, normalize
 
@@ -122,7 +135,7 @@ def _filtered_scaling(fwdlattice):
     return fwdlattice
 
 
-def _reports_as_errors():
+def _reports_as_errors() -> dict[str, Any]:
     """numpy's error state with each report it would make as an error."""
     # The Poisson and multinomial hooks run their shorter lines in this
     # state. numpy has something to report for those lines when it has for
@@ -426,7 +439,10 @@ class ConvergenceMonitor:
         )
 
 
-class _ConvertedAttribute:
+_T = TypeVar("_T")
+
+
+class _ConvertedAttribute(Generic[_T]):
     """
     A model parameter converted to an array when it is assigned.
 
@@ -437,11 +453,17 @@ class _ConvertedAttribute:
     ``hasattr`` too.
     """
 
-    def __init__(self, convert):
+    def __init__(self, convert: Callable[[Any], _T]):
         self._convert = convert
 
     def __set_name__(self, owner, name):
         self._name = name
+
+    @overload
+    def __get__(self, instance: None, owner: Any = None) -> Self: ...
+
+    @overload
+    def __get__(self, instance: object, owner: Any = None) -> _T: ...
 
     def __get__(self, instance, owner=None):
         if instance is None:
@@ -454,7 +476,7 @@ class _ConvertedAttribute:
                 f"{self._name!r}"
             ) from None
 
-    def __set__(self, instance, value):
+    def __set__(self, instance, value: Any):
         instance.__dict__[self._name] = self._convert(value)
 
     def __delete__(self, instance):
@@ -479,6 +501,17 @@ class _AbstractHMM(BaseEstimator):
     # M-step (_non_finite_mstep_value) and raises when it ends with one
     # that is not finite.
     _mstep_values: tuple[tuple[str, str], ...] = ()
+    # Set by the subclasses and by fit, read here. An annotation without a
+    # value makes no attribute: a model has each only once it is set.
+    startprob_: ClassVar[_ConvertedAttribute[np.ndarray]]
+    transmat_: ClassVar[_ConvertedAttribute[np.ndarray]]
+    monitor_: ConvergenceMonitor
+
+    if TYPE_CHECKING:
+        # Defined by the subclasses (BaseHMM, VariationalBaseHMM).
+        def _init(self, X, lengths) -> None: ...
+
+        def _estep_inputs(self) -> tuple[Any, Any, Any, Any]: ...
 
     def __init__(
         self,
@@ -1620,7 +1653,7 @@ class _AbstractHMM(BaseEstimator):
     # what the statistics hook reads back for it; never kept on an instance.
     # In a block, the list of a sequence whose emission hook is called on
     # its own is set for that call and again for its statistics.
-    _estep_values = None
+    _estep_values: list[Any] | None = None
 
     # None, except while _do_estep accumulates a sequence whose transition
     # sums the block call computed (above one thread): then that sequence's
@@ -2436,6 +2469,7 @@ class VariationalBaseHMM(_AbstractHMM):
                 startprob_init = self.startprob_prior
 
             self.startprob_prior_ = np.full(nc, startprob_init)
+            assert lengths is not None  # fit passes them
             self.startprob_posterior_ = random_state.dirichlet(
                 np.full(nc, uniform_prior)
             ) * len(lengths)
@@ -2451,6 +2485,7 @@ class VariationalBaseHMM(_AbstractHMM):
             self.transmat_posterior_ = random_state.dirichlet(
                 np.full(nc, uniform_prior), size=nc
             )
+            assert lengths is not None  # fit passes them
             self.transmat_posterior_ *= sum(lengths) / nc
 
         n_fit_scalars_per_param = self._get_n_fit_scalars_per_param()

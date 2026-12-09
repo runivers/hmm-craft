@@ -76,6 +76,11 @@ def fill_covars(covars, covariance_type="full", n_components=1, n_features=1):
     -------
     array, shape (n_components, n_features, n_features)
         The covariance matrix of each state.
+
+    Raises
+    ------
+    ValueError
+        If `covariance_type` is not one of the four.
     """
     if covariance_type == "full":
         return covars
@@ -102,4 +107,6 @@ def fill_covars(covars, covariance_type="full", n_components=1, n_features=1):
         eye = np.eye(n_features)[np.newaxis, :, :]
         covars = covars[:, np.newaxis, np.newaxis]
         return eye * covars
-    return None
+    raise ValueError(
+        "covariance_type must be one of 'spherical', 'tied', 'diag', 'full'"
+    )

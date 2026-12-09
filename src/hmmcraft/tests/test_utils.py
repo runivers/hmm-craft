@@ -101,6 +101,16 @@ def test_fill_covars():
     )
 
 
+def test_fill_covars_unknown_type_raises():
+    """A ``covariance_type`` other than the four raises ``ValueError``."""
+    with pytest.raises(
+        ValueError,
+        match="covariance_type must be one of 'spherical', 'tied', 'diag', "
+        "'full'",
+    ):
+        fill_covars(np.ones((3, 2)), "bad", 3, 2)
+
+
 def test_fill_covars_spherical_start_layout_is_exact():
     # One variance repeated over the features is that variance, not the mean
     # of the copies, which can differ from it in the last bit.

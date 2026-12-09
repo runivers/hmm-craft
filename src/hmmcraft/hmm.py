@@ -329,8 +329,10 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
         random_state = check_random_state(self.random_state)
 
         if self._needs_init("e", "emissionprob_"):
+            n_features = self.n_features
+            assert n_features is not None  # set by super()._init
             self.emissionprob_ = random_state.rand(
-                self.n_components, self.n_features
+                self.n_components, n_features
             )
             normalize(self.emissionprob_, axis=1)
 
@@ -1597,6 +1599,11 @@ class GMMHMM(_emissions.BaseGMMHMM):
                 )
                 c_n += stats["c_n"]
                 c_d = (stats["post_sum"] + nm + nus + nf + 1)[:, None, None]
+
+            else:
+                raise ValueError(
+                    f"covariance_type must be one of {COVARIANCE_TYPES}"
+                )
 
             # 0 / 0: a denominator that is exactly zero under a numerator
             # that is. Comparisons set no floating-point flag.

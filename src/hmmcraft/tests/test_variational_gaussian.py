@@ -2290,3 +2290,29 @@ def test_replaced_diagonal_mstep_reports_as_written(name, state):
         assert outcome[0] == quiet[0] != written[0]
     reported = report is not None and report in str(written)
     assert reported == (report is not None and state != "ignore")
+
+
+@pytest.mark.parametrize(
+    "covariance_type", ["spherical", "diag", "full", "tied"]
+)
+def test_covars_of_an_unknown_covariance_type_raise(covariance_type):
+    """
+    A fitted model whose ``covariance_type`` is then set to an unknown value
+    raises ``ValueError`` naming the four types on reading ``covars_``,
+    ``hasattr`` included; ``score`` and ``fit`` raise ``ValueError``
+    ("bad is invalid").
+    """
+    X = np.random.RandomState(10).normal(size=(100, 2))
+    model = vhmm.VariationalGaussianHMM(
+        3, covariance_type, n_iter=5, random_state=0
+    ).fit(X)
+    model.covariance_type = "bad"
+    message = "covariance_type must be one of 'spherical', 'tied', 'diag'"
+    with pytest.raises(ValueError, match=message):
+        _ = model.covars_
+    with pytest.raises(ValueError, match=message):
+        hasattr(model, "covars_")
+    with pytest.raises(ValueError, match="bad is invalid"):
+        model.score(X)
+    with pytest.raises(ValueError, match="bad is invalid"):
+        model.fit(X)

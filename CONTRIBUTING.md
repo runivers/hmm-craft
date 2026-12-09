@@ -153,9 +153,8 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
    CI also runs pyright, a type checker, in its basic mode over
    `src/hmmcraft` (`[tool.pyright]` in `pyproject.toml`) and fails when a
    file has more errors of a rule than `ci/pyright_baseline.json` records, or
-   fewer. The package has no type annotations, and the baseline holds the
-   errors of the tree when the check was added. With the versions CI uses, in
-   an environment of their own:
+   fewer. The baseline holds the errors not fixed yet. With the versions CI
+   uses, in an environment of their own:
 
        pip install --require-hashes --only-binary :all: \
          -r ci/type_requirements.txt
@@ -163,8 +162,10 @@ Report a security problem as described in `SECURITY.md`, not in an issue.
 
    The script uses the Python that runs it, for pyright and for the packages
    it reads, and stops if that environment does not match the lock. A new
-   error is fixed in the code; a `# type: ignore` comment is not used. After
-   fixing errors, lower the baseline with
+   error is fixed in the code. A `# pyright: ignore[rule]` comment, with its
+   reason on the same line, is used only where the code is right and pyright
+   cannot see it, such as the import of a compiled module. After fixing
+   errors, lower the baseline with
    `python -I scripts/check_pyright_baseline.py --update` and commit it.
    `--update --allow-rise` may raise it, only in a commit that changes
    `ci/type_requirements.txt` and the baseline and nothing else.

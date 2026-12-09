@@ -1508,3 +1508,31 @@ def test_tied_stack_the_tied_test_accepts_is_stored_as_given():
     assert _dtype_shape_bytes(h.score(X)) == _dtype_shape_bytes(
         expected.score(X)
     )
+
+
+@pytest.mark.parametrize(
+    "covariance_type", ["spherical", "diag", "full", "tied"]
+)
+def test_covars_of_an_unknown_covariance_type_raise(covariance_type):
+    """
+    A fitted model whose ``covariance_type`` is then set to an unknown value
+    raises ``ValueError`` naming the four types on reading ``covars_``,
+    ``hasattr`` included; ``score`` raises the type check's ``ValueError``
+    and ``fit`` raises ``KeyError``.
+    """
+    X = np.random.RandomState(10).normal(size=(100, 2))
+    model = hmm.GaussianHMM(3, covariance_type, random_state=0).fit(X)
+    model.covariance_type = "bad"
+    message = "covariance_type must be one of 'spherical', 'tied', 'diag'"
+    with pytest.raises(ValueError, match=message):
+        _ = model.covars_
+    with pytest.raises(ValueError, match=message):
+        hasattr(model, "covars_")
+    # The type check's message: its set of types prints in a per-process
+    # order.
+    with pytest.raises(
+        ValueError, match="covariance_type must be one of frozenset"
+    ):
+        model.score(X)
+    with pytest.raises(KeyError, match="bad"):
+        model.fit(X)

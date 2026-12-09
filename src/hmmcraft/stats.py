@@ -3,7 +3,10 @@
 import numpy as np
 from scipy import linalg
 
-from . import _emissionsc, _utils
+from . import (
+    _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    _utils,
+)
 
 _FLOAT64 = np.dtype(np.float64)
 
@@ -51,7 +54,7 @@ def log_multivariate_normal_density(X, means, covars, covariance_type="diag"):
     )
 
 
-def _read_as_is(a, ndim, dtype=_FLOAT64):
+def _read_as_is(a, ndim, dtype: np.dtype = _FLOAT64):
     """Whether ``a`` is read as it is: a plain C-ordered ``dtype`` array.
 
     The dtype must be ``dtype`` itself, not one that compares equal to it:
