@@ -14,13 +14,18 @@ import os
 import platform
 import sys
 import warnings
+from typing import Any, cast
 
 import numpy as np
 import pytest
 import scipy.stats
 from scipy import special
 
-from hmmcraft import _emissions, _emissionsc, stats
+from hmmcraft import (
+    _emissions,
+    _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    stats,
+)
 from hmmcraft.base import BaseHMM
 from hmmcraft.hmm import (
     GMMHMM,
@@ -568,7 +573,7 @@ def _poisson_inputs(n_samples, n_components, n_features, dtype=np.int64):
     return X, lambdas
 
 
-def _multinomial_inputs(n_samples, n_components, n_features, totals=5):
+def _multinomial_inputs(n_samples, n_components, n_features, totals: Any = 5):
     """Seeded probabilities, and counts drawn from them: ``totals`` trials
     in every row, or a number of its own in each ("per row"), the first
     row all zeros."""
@@ -1484,7 +1489,7 @@ def density_calls(monkeypatch):
 
 
 # numpy's default error state; this test package sets every report to "warn".
-DEFAULT_STATE = {
+DEFAULT_STATE: dict[str, Any] = {
     "divide": "warn",
     "over": "warn",
     "under": "ignore",
@@ -1585,6 +1590,7 @@ def _estep(model, X, lengths, state):
     context); the warnings (category, text, file name) and the calls of an
     error handler."""
     handled = []
+    got: Any
     with (
         warnings.catch_warnings(record=True) as caught,
         np.errstate(call=lambda kind, flag: handled.append(kind), **state),
@@ -1790,11 +1796,14 @@ def test_densities_wider_or_narrower_than_n_mix_give_hmmlearn_outcome(
 class _OtherWeightsForTheLikelihood:
     """Scores with equal mixture weights, and keeps its own for the rest."""
 
+    n_mix: int
+    weights_: np.ndarray
+
     def _compute_log_likelihood(self, X):
         weights = self.weights_
         self.weights_ = np.full_like(weights, 1 / self.n_mix)
         try:
-            return super()._compute_log_likelihood(X)
+            return cast(Any, super())._compute_log_likelihood(X)
         finally:
             self.weights_ = weights
 
@@ -1806,14 +1815,18 @@ class _CountedDensities:
 
     def _compute_log_weighted_gaussian_densities(self, X, i_comp):
         type(self).counted += 1
-        return super()._compute_log_weighted_gaussian_densities(X, i_comp)
+        return cast(Any, super())._compute_log_weighted_gaussian_densities(
+            X, i_comp
+        )
 
 
 class _StatisticsOfACopy:
     """Accumulates the statistics of a copy of each sequence."""
 
     def _accumulate_sufficient_statistics(self, stats, X, *args):
-        super()._accumulate_sufficient_statistics(stats, X.copy(), *args)
+        cast(Any, super())._accumulate_sufficient_statistics(
+            stats, X.copy(), *args
+        )
 
 
 @pytest.mark.parametrize("implementation", ["log", "scaling"])

@@ -50,6 +50,9 @@ def get_sequences(length, N, model, rs=None):
 
 
 class _TestGaussian:
+    covariance_type: str
+    test_fit_mcgrory_titterington1d_mean: float
+
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_random_fit(
         self,

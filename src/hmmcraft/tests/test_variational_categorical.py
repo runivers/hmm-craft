@@ -64,8 +64,6 @@ class TestVariationalCategorical:
             init_params="",
             implementation=implementation,
         )
-        model.pi_prior_ = np.full((4,), 0.25)
-        model.pi_posterior_ = np.full((4,), 7 / 4)
         model.transmat_prior_ = np.full((4, 4), 0.25)
         model.transmat_posterior_ = np.full((4, 4), 7 / 4)
         model.emissionprob_prior_ = np.full((4, 3), 1 / 3)

@@ -4,6 +4,7 @@ import itertools
 import pickle
 import re
 import warnings
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -11,7 +12,12 @@ from numpy.testing import assert_allclose, assert_array_equal
 from scipy import special
 from sklearn.base import clone
 
-from hmmcraft import _hmmc, base, hmm, vhmm
+from hmmcraft import (
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    base,
+    hmm,
+    vhmm,
+)
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
 
 from .test_sequence_lengths import new_hmm
@@ -318,6 +324,9 @@ def test_a_model_pickled_without_its_monitor_mark_keeps_the_monitor(name):
 class StubHMM(BaseHMM):
     """An HMM with hardcoded observation probabilities."""
 
+    log_frameprob: np.ndarray
+    frameprob: np.ndarray
+
     def _compute_log_likelihood(self, X):
         return self.log_frameprob
 
@@ -451,7 +460,7 @@ class TestBaseAgainstWikipedia:
     def test_sample_float_keeps_type_error(self):
         """A float count of at least 1 fails where it did before."""
         with pytest.raises(TypeError):
-            self.hmm.sample(2.0)
+            self.hmm.sample(2.0)  # pyright: ignore[reportArgumentType] float
 
     @pytest.mark.parametrize(
         "n_samples, length",
@@ -505,7 +514,9 @@ class TestBaseConsistentWithGMM:
         n_samples, n_components = self.log_frameprob.shape
         assert_allclose(hmmposteriors.sum(axis=1), np.ones(n_samples))
 
-        norm = special.logsumexp(self.log_frameprob, axis=1)[:, np.newaxis]
+        norm = cast(np.ndarray, special.logsumexp(self.log_frameprob, axis=1))[
+            :, np.newaxis
+        ]
         gmmposteriors = np.exp(
             self.log_frameprob - np.tile(norm, (1, n_components))
         )
@@ -515,7 +526,9 @@ class TestBaseConsistentWithGMM:
         _log_prob, state_sequence = self.hmm.decode(self.log_frameprob)
 
         _n_samples, n_components = self.log_frameprob.shape
-        norm = special.logsumexp(self.log_frameprob, axis=1)[:, np.newaxis]
+        norm = cast(np.ndarray, special.logsumexp(self.log_frameprob, axis=1))[
+            :, np.newaxis
+        ]
         gmmposteriors = np.exp(
             self.log_frameprob - np.tile(norm, (1, n_components))
         )
@@ -699,7 +712,9 @@ def _matrix(a):
         np.array([[0.5, 0.5], [0.2, 0.8]], dtype=np.float32),
         np.array([decimal.Decimal("0.5")] * 2, dtype=object),
         _matrix([[0.5, 0.5], [0.2, 0.7]]),
-        np.ma.array([[0.5, 0.5], [0.2, 0.7]], mask=[[0, 0], [1, 1]]),
+        np.ma.array(
+            [[0.5, 0.5], [0.2, 0.7]], mask=[[False, False], [True, True]]
+        ),
     ],
     ids=[
         "object",
@@ -1346,6 +1361,7 @@ def test_fit_after_a_refused_fit_equals_a_fresh_fit(name, before):
     for p, value in priors.items():
         assert getattr(model, p) is value
     if name == "GMMHMM":
+        assert isinstance(model, hmm.GMMHMM)
         assert model.covars_prior is None
         assert model.covars_weight is None
     model.fit(right)
@@ -1984,6 +2000,7 @@ def test_infinite_gaussian_state_is_not_refused_on_prediction(
     nothing, so the score is finite and every state is the other one.
     """
     h, X = _hand_built("VariationalGaussianHMM")
+    assert isinstance(h, vhmm.VariationalGaussianHMM)
     if covariance_type == "spherical":
         h.covariance_type = "spherical"
         h.scale_prior_ = np.full(2, 1e-3)
@@ -2692,7 +2709,7 @@ UNDERFLOW_FIT_IDS = [case[0] for case in UNDERFLOW_FIT_CASES]
 
 def _fit_state(model):
     """Every fitted array, ``state_occupancy_`` included, and the history."""
-    state = {
+    state: dict[str, Any] = {
         k: _as_bytes(v)
         for k, v in vars(model).items()
         if k.endswith("_") and k != "monitor_"
@@ -2715,7 +2732,7 @@ def test_scaling_underflow_fits_as_log(case):
     assert "_accumulate_as_log" not in vars(model)
 
 
-def _accumulate_recorder(model, fail_when_log=False):
+def _accumulate_recorder(model, fail_when_log=False) -> Any:
     """
     Make ``model`` record the arguments of each accumulation, with whether
     the log statistics were asked for.

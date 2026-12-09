@@ -92,6 +92,7 @@ def _shape_assignments_in(source):
                 if isinstance(leaf, ast.Attribute) and leaf.attr == "shape"
             ]
         if _is_setattr_of_shape(node):
+            assert isinstance(node, ast.Call)
             found.append(node.lineno)
     return sorted(found)
 

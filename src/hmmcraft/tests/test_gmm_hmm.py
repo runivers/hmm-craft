@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -11,9 +13,12 @@ from . import assert_log_likelihood_increasing, make_covar_matrix, normalized
 pytestmark = pytest.mark.xfail()
 
 
-def create_random_gmm(n_mix, n_features, covariance_type, prng=0):
+def create_random_gmm(
+    n_mix, n_features, covariance_type, prng: int | np.random.RandomState = 0
+):
     prng = check_random_state(prng)
-    g = GaussianMixture(n_mix, covariance_type=covariance_type)
+    # GaussianMixture has no covars_ (old API).
+    g: Any = GaussianMixture(n_mix, covariance_type=covariance_type)
     g.means_ = prng.randint(-20, 20, (n_mix, n_features))
     g.covars_ = make_covar_matrix(covariance_type, n_mix, n_features)
     g.weights_ = normalized(prng.rand(n_mix))
@@ -21,6 +26,8 @@ def create_random_gmm(n_mix, n_features, covariance_type, prng=0):
 
 
 class GMMHMMTestMixin:
+    covariance_type: str  # set by subclasses
+
     def setup_method(self, method):
         self.prng = np.random.RandomState(9)
         self.n_components = 3
@@ -42,7 +49,10 @@ class GMMHMMTestMixin:
             )
 
     def test_score_samples_and_decode(self):
-        h = hmm.GMMHMM(self.n_components, covariance_type=self.covariance_type)
+        # GMMHMM has no gmms_ (old API); the module xfails.
+        h: Any = hmm.GMMHMM(
+            self.n_components, covariance_type=self.covariance_type
+        )
         h.startprob_ = self.startprob
         h.transmat_ = self.transmat
         h.gmms_ = self.gmms
@@ -65,7 +75,10 @@ class GMMHMMTestMixin:
         assert_allclose(stateseq, refstateseq)
 
     def test_sample(self, n_samples=1000):
-        h = hmm.GMMHMM(self.n_components, covariance_type=self.covariance_type)
+        # GMMHMM has no gmms_ (old API); the module xfails.
+        h: Any = hmm.GMMHMM(
+            self.n_components, covariance_type=self.covariance_type
+        )
         h.startprob_ = self.startprob
         h.transmat_ = self.transmat
         h.gmms_ = self.gmms
@@ -75,7 +88,8 @@ class GMMHMMTestMixin:
 
     @pytest.mark.parametrize("params", ["stmwc", "wt", "m"])
     def test_fit(self, params, n_iter=5):
-        h = hmm.GMMHMM(
+        # GMMHMM has no gmms_ (old API); the module xfails.
+        h: Any = hmm.GMMHMM(
             self.n_components,
             covariance_type=self.covariance_type,
             covars_prior=1.0,

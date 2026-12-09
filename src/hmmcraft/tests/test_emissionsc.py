@@ -7,7 +7,9 @@ stands for; this file calls the module directly.
 import numpy as np
 import pytest
 
-from hmmcraft import _emissionsc
+from hmmcraft import (
+    _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
+)
 
 N_SAMPLES, N_COMPONENTS, N_FEATURES = 3, 2, 4
 

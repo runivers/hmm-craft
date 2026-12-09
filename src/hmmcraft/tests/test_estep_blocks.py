@@ -14,12 +14,21 @@ import os
 import pickle
 import sys
 import warnings
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
 from scipy import linalg, special
 
-from hmmcraft import _emissions, _hmmc, base, hmm, stats, vhmm
+from hmmcraft import (
+    _emissions,
+    _hmmc,  # pyright: ignore[reportAttributeAccessIssue] C++
+    base,
+    hmm,
+    stats,
+    vhmm,
+)
 from hmmcraft.base import BaseHMM
 
 from . import value_bytes
@@ -93,10 +102,10 @@ def _data(n_rows=N_ROWS):
     return continuous, symbols, counts, multinomial
 
 
-def _variants():
+def _variants() -> list[tuple[str, Callable[[int, str], Any], np.ndarray]]:
     """(id, factory(n_components, implementation), X): 16 model variants."""
     continuous, symbols, counts, multinomial = _data()
-    common = {"n_iter": N_ITER, "random_state": 0}
+    common: dict[str, Any] = {"n_iter": N_ITER, "random_state": 0}
     variants = [
         (
             f"GaussianHMM-{cov}",
@@ -268,7 +277,7 @@ def _estep(model, X, lengths, state):
 
     def estep():
         stats, logprob = model._do_estep(X, lengths)
-        got = {
+        got: dict[str, Any] = {
             name: value_bytes(np.asarray(value))
             for name, value in stats.items()
         }
