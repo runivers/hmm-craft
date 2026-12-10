@@ -759,7 +759,8 @@ def test_runs_case_by_release(since, package, version, runs):
 
 
 def test_split_by_release_keeps_the_index():
-    """The cases a release lacks are left out with their ``since``; the
+    """A case is left out of a release older than its ``since``, the first
+    release that runs it, and of hmmlearn's, with its ``since`` recorded; the
     others keep the index they had in the full list."""
     cases = [
         fit_case("a")["meta"],
@@ -2054,6 +2055,87 @@ def test_ci_script_allows_the_entries_of_its_reference():
     assert not [x for x in commands if "--load-pickles" in x]
 
 
+@pytest.mark.parametrize(
+    "version, refused",
+    [
+        ("0.6.0", True),
+        ("0.5.0", True),
+        ("0.7.0", False),
+        ("0.10.0", False),
+        ("0.7.0.dev3", False),
+        ("0.6.0.dev3", False),
+        ("0.6.0.post3+g0123abc", False),
+        ("0.6.0.post3+g0123abc.d20260101", False),
+        ("0+unknown", False),
+    ],
+)
+def test_a_release_older_than_since_is_refused(version, refused):
+    """A fork that is a release older than ``since`` is refused, with a
+    message naming both versions; that release, a newer one and a build
+    between two releases are not."""
+    refusal = be.fork_version_refusal(version, "0.7.0")
+    if refused:
+        assert f"hmm-craft {version} " in refusal
+        assert " 0.7.0" in refusal
+    else:
+        assert refusal is None
+
+
+@pytest.mark.parametrize("version", ["0.5.0", "0.6.0", FORK_BUILD])
+def test_no_since_refuses_no_version(version):
+    """Cases that name no first release refuse no version."""
+    assert be.fork_version_refusal(version, None) is None
+
+
+@pytest.mark.parametrize(
+    "sinces, newest",
+    [
+        (["0.9.0", "0.10.0", None], "0.10.0"),
+        (["0.6.0", "0.6.0"], "0.6.0"),
+        ([None], None),
+        ([], None),
+    ],
+)
+def test_newest_since_compares_releases_as_numbers(sinces, newest):
+    """The newest ``since`` of the cases, by release number, not text."""
+    cases = [{} if s is None else {"since": s} for s in sinces]
+    assert be.newest_since(cases) == newest
+
+
+def test_cli_check_version_refuses_a_release_older_than_the_cases(capsys):
+    """``check-version`` exits 1 and names both versions for a release older
+    than the newest ``since`` of the cases, and 0 for that release and a
+    build between two releases."""
+    since = be.newest_since(be.build_cases())
+    assert be.main(["check-version", "0.5.0"]) == 1
+    err = capsys.readouterr().err
+    assert "hmm-craft 0.5.0 " in err
+    assert f" {since}" in err
+    assert be.main(["check-version", since]) == 0
+    assert be.main(["check-version", FORK_BUILD]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_ci_script_refuses_a_fork_older_than_its_cases():
+    """The blocking comparison asks ``check-version`` about the fork's
+    version once it has read it, before any dump, and exits on a refusal."""
+    commands = [
+        line
+        for line in _script("ci_bit_equality.sh").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    (read,) = [
+        i for i, x in enumerate(commands) if x.startswith("fork_version=")
+    ]
+    (call,) = [i for i, x in enumerate(commands) if "check-version" in x]
+    dumps = [i for i, x in enumerate(commands) if "bit_equality.py dump" in x]
+    assert read < call - 1 < min(dumps)
+    assert commands[call - 1 : call + 1] == [
+        '"$work/fork/bin/python" -I "$root/scripts/bit_equality.py" \\',
+        '    check-version "$fork_version" || exit 1',
+    ]
+
+
 def test_every_entry_names_hmmlearn_or_the_ci_reference():
     """Each entry is a difference from hmmlearn 0.3.3 or from the release
     the blocking comparison uses: moving that reference leaves an entry of
@@ -2317,9 +2399,15 @@ def test_e8_fails_outside_its_shape(tmp_path, change, key):
 
 
 @pytest.mark.parametrize(
-    "zero", [0.0, [0.0, 0.0, 0.0]], ids=["scalar", "array"]
+    "zero",
+    [0.0, [0.0, 0.0, 0.0], None],
+    ids=["scalar", "array", "none"],
 )
 def test_e8_does_not_apply_to_a_poisson_fit_without_a_prior(tmp_path, zero):
+    """
+    E8 excuses nothing in a ``PoissonHMM`` fit whose prior parameters are
+    zero, as a scalar or an array, or ``None``.
+    """
     ref, fork = poisson_prior_pair(prior=zero, weight=zero)
     result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
     assert result.code == 1
