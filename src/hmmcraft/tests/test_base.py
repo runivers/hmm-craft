@@ -3655,9 +3655,15 @@ def _poisson_without_mass(n_iter, **kwargs):
     return model, np.array([[1, 0], [2, 1], [1, 3], [1, 1]]), None
 
 
-def _gaussian(n_iter, covariance_type="diag", params="stmc", **kwargs):
+def _gaussian(
+    n_iter,
+    covariance_type="diag",
+    params="stmc",
+    cls=hmm.GaussianHMM,
+    **kwargs,
+):
     model = _with_start(
-        hmm.GaussianHMM(
+        cls(
             2,
             covariance_type,
             init_params="",
@@ -3668,9 +3674,11 @@ def _gaussian(n_iter, covariance_type="diag", params="stmc", **kwargs):
         )
     )
     model.means_ = np.array([[0.5], [4.5]])
-    model.covars_ = {"diag": np.ones((2, 1)), "full": np.ones((2, 1, 1))}[
-        covariance_type
-    ]
+    model.covars_ = {
+        "diag": np.ones((2, 1)),
+        "full": np.ones((2, 1, 1)),
+        "tied": np.ones((1, 1)),
+    }[covariance_type]
     return model, NON_FINITE_POINTS, None
 
 
@@ -3798,12 +3806,23 @@ def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
         model.fit(X, lengths)
     message = str(raised.value)
     assert ("every M-step since" in message) == (n_iter > 1)
-    assert re.search(rf"\bended at iteration {n_iter}\b", message)
+    if n_iter == 1:
+        assert "; fit ended after that M-step." in message
+        assert message.count("iteration 1") == 1
+    else:
+        assert re.search(rf"\bended at iteration {n_iter}\b", message)
     if name == "CategoricalHMM-infinite-startprob_prior":
         # No entry below 1: the sentence on the prior is left out.
         assert "startprob_prior" not in message
     assert model.monitor_.iter == n_iter
     assert not _finite_values(getattr(model, first))
+
+
+def _far_mean_full(n_iter, cls=hmm.GaussianHMM):
+    # State 1 is so far from every sample that it gets no posterior mass.
+    model, X, _ = _gaussian(n_iter, "full", "c", cls)
+    model.means_ = np.array([[0.5], [1e6]])
+    return model, X
 
 
 def test_full_covariance_without_mass_raises_naming_it():
@@ -3812,8 +3831,7 @@ def test_full_covariance_without_mass_raises_naming_it():
     is infinite after the first M-step, and a fit of one iteration raises
     naming ``covars_``. Error state ``all="ignore"``.
     """
-    model, X, _ = _gaussian(1, "full", "c")
-    model.means_ = np.array([[0.5], [1e6]])
+    model, X = _far_mean_full(1)
     with (
         np.errstate(all="ignore"),
         pytest.raises(ValueError, match=r"^covars_\b.*\biteration 1\b"),
@@ -3821,18 +3839,120 @@ def test_full_covariance_without_mass_raises_naming_it():
         model.fit(X)
 
 
-def test_an_e_step_error_after_a_non_finite_m_step_is_kept():
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: _far_mean_full(3), id="full-state-without-mass"),
+        pytest.param(
+            lambda: _gaussian(2, "tied", covars_prior=np.inf)[:2],
+            id="tied-infinite-covars_prior",
+        ),
+    ],
+)
+def test_an_e_step_error_after_a_non_finite_m_step_is_named(build):
     """
-    The same fit with three iterations stops in its second E-step on
-    SciPy's error for an infinite covariance: ``fit`` raises that error, as
-    before. Error state ``all="ignore"``.
+    A ``full`` or ``tied`` fit whose covariance is not finite after the
+    first M-step stops in the second E-step on SciPy's error: ``fit``
+    raises the ``ValueError`` naming ``covars_`` and that E-step, with
+    SciPy's error as its cause. Error state ``all="ignore"``.
     """
-    model, X, _ = _gaussian(3, "full", "c")
-    model.means_ = np.array([[0.5], [1e6]])
+    model, X = build()
     with (
         np.errstate(all="ignore"),
-        pytest.raises(ValueError, match="must not contain infs or NaNs"),
+        pytest.raises(
+            ValueError,
+            match=r"^covars_\b.*\bfit ended in the E-step of iteration 2\.$",
+        ) as raised,
     ):
+        model.fit(X)
+    cause = raised.value.__cause__
+    assert type(cause) is ValueError
+    assert "must not contain infs or NaNs" in str(cause)
+    assert model.monitor_.iter == 1
+
+
+def _full_states_without_mass(n_iter):
+    model = hmm.GaussianHMM(
+        3,
+        "full",
+        means_weight=1,
+        init_params="mc",
+        n_iter=n_iter,
+        random_state=0,
+    )
+    model.startprob_ = np.array([1.0, 0.0, 0.0])
+    model.transmat_ = np.eye(3)
+    return model, np.random.RandomState(10).normal(size=(100, 1))
+
+
+@pytest.mark.parametrize("n_iter", [1, 2])
+def test_full_e_step_error_after_a_non_finite_m_step_is_named(n_iter):
+    """
+    Three ``full`` states, two of which never receive mass: their
+    covariance is not finite after the first M-step. One iteration raises
+    at the end of the loop, naming the iteration once; two raise in the
+    second E-step, naming it, with SciPy's error as the cause. Error state
+    ``all="ignore"``.
+    """
+    model, X = _full_states_without_mass(n_iter)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=r"^covars_ was not finite") as raised,
+    ):
+        model.fit(X)
+    message = str(raised.value)
+    start = (
+        "covars_ was not finite (NaN or infinite) after the M-step of "
+        "iteration 1; fit ended "
+    )
+    cause = raised.value.__cause__
+    if n_iter == 1:
+        assert message == start + "after that M-step."
+        assert message.count("iteration") == 1
+        assert cause is None
+    else:
+        assert message == start + "in the E-step of iteration 2."
+        assert type(cause) is ValueError
+        assert str(cause) == "array must not contain infs or NaNs"
+    assert model.monitor_.iter == 1
+
+
+def test_an_e_step_error_with_finite_parameters_is_raised_as_before():
+    """
+    An E-step error after M-steps that left every value finite, here a
+    sequence of probability zero under ``"scaling"`` in the first E-step,
+    is raised as it is, with its own cause.
+    """
+    model = _with_start(
+        hmm.CategoricalHMM(
+            2, init_params="", n_iter=2, implementation="scaling"
+        )
+    )
+    model.emissionprob_ = np.array([[1.0, 0.0], [1.0, 0.0]])
+    with pytest.raises(
+        ValueError, match=rf"^{re.escape(base._ZERO_PROBABILITY)}$"
+    ) as raised:
+        model.fit(np.array([[0], [1], [0]]))
+    assert str(raised.value.__cause__).startswith(
+        "forward pass failed with underflow"
+    )
+
+
+class _EStepRaisingFloatingPointError(hmm.GaussianHMM):
+    def _do_estep(self, X, lengths):
+        if not _finite_values(self.covars_):
+            raise FloatingPointError("invalid value")
+        return super()._do_estep(X, lengths)
+
+
+def test_only_a_value_error_of_the_e_step_is_named():
+    """
+    An E-step error that is not a ``ValueError``, here a
+    ``FloatingPointError``, after a covariance that is not finite is raised
+    as it is. Error state ``all="ignore"``.
+    """
+    model, X = _far_mean_full(3, _EStepRaisingFloatingPointError)
+    with np.errstate(all="ignore"), pytest.raises(FloatingPointError):
         model.fit(X)
     assert model.monitor_.iter == 1
 

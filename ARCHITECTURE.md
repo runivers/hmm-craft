@@ -101,6 +101,7 @@ flowchart TD
     G -- yes --> N{"a value of the last<br/>M-step not finite?"}
     N -- no --> H["return self"]
     N -- yes --> V["raise ValueError"]
+    D -- "ValueError after a value not finite" --> V
 ```
 
 After each M-step, `fit` reads the values that M-step wrote, as the class
@@ -108,14 +109,16 @@ lists them in `_mstep_values`: pairs of a letter of `params` and the
 attribute that update assigns, in the order the M-step computes them. Only
 those whose letter is in `params` are read, and an attribute the M-step never
 assigned is skipped. The test is the comparison `_check_finite` makes, so it
-sets no floating-point flag. Nothing is raised inside the loop: a value can
-be infinite after one M-step and finite after the next, and such a fit
-returns. When the last M-step left a value that is not finite, `fit` raises
-`ValueError` after the loop, naming the value that was first not finite
-since the M-steps last left every one finite, with its iteration, and the
-first such value after the last M-step; `_non_finite_hint` may add a
-sentence. An error raised in the loop, by an E-step or under the caller's
-error state, propagates as before.
+sets no floating-point flag. Nothing is raised inside the loop for the values
+themselves: a value can be infinite after one M-step and finite after the
+next, and such a fit returns. When the last M-step left a value that is not
+finite, `fit` raises `ValueError` after the loop, naming the value that was
+first not finite since the M-steps last left every one finite, with its
+iteration, and the first such value after the last M-step; `_non_finite_hint`
+may add a sentence. An E-step that raises `ValueError` after the last M-step
+left a value that is not finite ends the fit with that error, raised from the
+E-step's; any other error raised in the loop, by an E-step or under the
+caller's error state, propagates as before.
 
 `_do_estep` splits `X` by `lengths` and, for each sequence:
 

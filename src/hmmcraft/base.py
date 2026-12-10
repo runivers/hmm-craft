@@ -272,23 +272,32 @@ def _all_finite(value):
     return bool(np.all(np.abs(value) < np.inf))
 
 
-def _non_finite_fit_message(first, last, hint):
+def _non_finite_fit_message(first, last, hint, estep=None):
     """
     Return the message of the error :meth:`_AbstractHMM.fit` raises.
 
     It raises it when it ends with a value of its M-step that is not finite:
     *first* and *last* are (name, iteration) of the first such value of the
-    streak and of the last M-step, *hint* a sentence or an empty string.
+    streak and of the last M-step, *hint* a sentence or an empty string,
+    *estep* the iteration whose E-step raised, or None when the loop ended.
     """
+    streak = last[1] > first[1]
     since = (
         ", and every M-step since left a value that is not finite"
-        if last[1] > first[1]
+        if streak
         else ""
     )
+    if estep is not None:
+        end = f"fit ended in the E-step of iteration {estep}"
+    elif streak:
+        end = f"fit ended at iteration {last[1]}"
+    else:
+        end = "fit ended after that M-step"
+    if streak:
+        end += f" with {last[0]} not finite"
     return (
         f"{first[0]} was not finite (NaN or infinite) after the M-step of "
-        f"iteration {first[1]}{since}; fit ended at iteration {last[1]} "
-        f"with {last[0]} not finite.{hint}"
+        f"iteration {first[1]}{since}; {end}.{hint}"
     )
 
 
@@ -1136,10 +1145,12 @@ class _AbstractHMM(BaseEstimator):
             finite since the M-steps last left every one finite, and the
             iteration; the model holds the parameters and ``monitor_`` as
             the loop left them. A fit whose parameters are finite after its
-            last M-step returns, whatever its earlier iterations, and an
-            error raised before the loop ends, such as the
-            ``FloatingPointError`` of ``np.errstate(all="raise")``, is
-            raised there.
+            last M-step returns, whatever its earlier iterations. When an
+            E-step raises ``ValueError`` after the M-step before it left
+            such a value, ``fit`` raises this error from it, naming the
+            iteration of that E-step; any other error raised before the loop
+            ends, such as the ``FloatingPointError`` of
+            ``np.errstate(all="raise")``, is raised there.
         """
         # Refuse an invalid number of states before anything is computed
         # or written.
@@ -1193,7 +1204,23 @@ class _AbstractHMM(BaseEstimator):
         with np.errstate(all="ignore"):
             self._set_missing_estimates(mstep_runs=bool(iterations))
         for iteration in iterations:
-            stats, curr_logprob = self._do_estep(X, lengths)
+            try:
+                stats, curr_logprob = self._do_estep(X, lengths)
+            except ValueError as exc:
+                # An E-step that cannot use a value the last M-step left
+                # not finite raises; name that value, from the E-step's
+                # error. Any other error, and any error after finite
+                # values, is raised as it is.
+                if first is None or last is None:
+                    raise
+                raise ValueError(
+                    _non_finite_fit_message(
+                        first,
+                        last,
+                        self._non_finite_hint(first[0]),
+                        estep=iteration,
+                    )
+                ) from exc
 
             # Compute lower bound before updating model parameters
             lower_bound = self._compute_lower_bound(curr_logprob)

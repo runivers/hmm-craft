@@ -70,6 +70,7 @@ import logging
 import os
 import pickle
 import platform
+import re
 import sys
 import warnings
 from collections import Counter, namedtuple
@@ -107,7 +108,7 @@ Named = namedtuple("Named", "reference item what")
 HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
 
 # id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
-# never given twice; the last given is E14.
+# never given twice; the last given is E15.
 EXCEPTIONS = {
     "E1": Named(
         HMMLEARN_REFERENCE,
@@ -204,6 +205,14 @@ EXCEPTIONS = {
             "raises an error that says so"
         ),
     ),
+    "E15": Named(
+        "hmmcraft 0.6.0",
+        "hmm-craft issue 135",
+        (
+            "an error of the E-step after an M-step left a parameter not "
+            "finite is raised as the error that names it"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -221,6 +230,21 @@ ZERO_PROBABILITY_ERROR = [
         "zero under the model (its log-probability is -inf)"
     ),
 ]
+
+# The error 0.6.0's fit raises where E15 applies: numpy's finiteness check,
+# called by SciPy's factorization of a covariance in the E-step.
+NOT_FINITE_INPUT_ERROR = ["ValueError", "array must not contain infs or NaNs"]
+# The message of this package's error where E15 applies, matched whole: the
+# parameter first not finite and the M-step that left it, the streak and the
+# parameter of the last M-step when they differ, the E-step that raised, and
+# the sentence a model may add.
+NAMED_E_STEP_ERROR = re.compile(
+    r"\w+ was not finite \(NaN or infinite\) after the M-step of "
+    r"iteration (?P<first>[1-9]\d*)"
+    r"(?P<streak>, and every M-step since left a value that is not finite)?"
+    r"; fit ended in the E-step of iteration (?P<estep>[1-9]\d*)"
+    r"(?P<last> with \w+ not finite)?\.(?: [^\n]+)?"
+)
 
 FORK_ONLY_ARRAYS = ("state_occupancy_",)
 FORK_ONLY_PARAMS = {
@@ -2212,6 +2236,23 @@ def _map_sum(posteriors, lengths, logged):
     return np.asarray(total)
 
 
+def _names_the_e_step(message):
+    """
+    Whether ``message`` is this package's error for an E-step that raised
+    after an M-step left a parameter not finite, with its iterations
+    consistent: the E-step follows the M-step of the first such value, right
+    after it unless every M-step since left one, as the streak says.
+    """
+    match = NAMED_E_STEP_ERROR.fullmatch(message)
+    if match is None:
+        return False
+    streak = match["streak"] is not None
+    if streak != (match["last"] is not None):
+        return False
+    first, estep = int(match["first"]), int(match["estep"])
+    return estep > first + 1 if streak else estep == first + 1
+
+
 class _Case:
     """What is compared for one case, and the exceptions that may excuse it."""
 
@@ -2284,6 +2325,8 @@ class _Case:
             self._rule_e7()
         if "E14" in allow and self._e14_applies():
             self._rule_e14()
+        if "E15" in allow and self.meta["kind"] == "fit":
+            self._rule_e15()
         e4_clean = False
         if self.pending and "E4" in allow and self._e4_applies():
             e4_clean = self._rule_e4()
@@ -2458,6 +2501,23 @@ class _Case:
                 and self.fork["errors"].get(step) == ZERO_PROBABILITY_ERROR
             ):
                 self.excuse("E14", key)
+
+    # E15 ----------------------------------------------------------------
+
+    def _rule_e15(self):
+        # Only the error of the fit is excused, and only from numpy's error
+        # for an array not finite to the error naming the parameter: every
+        # array of the case and every other error stays compared.
+        key = "errors:fit"
+        fork = self.fork["errors"].get("fit")
+        if (
+            key in self.pending
+            and self.ref["errors"].get("fit") == NOT_FINITE_INPUT_ERROR
+            and fork is not None
+            and fork[0] == "ValueError"
+            and _names_the_e_step(fork[1])
+        ):
+            self.excuse("E15", key)
 
     # E8 -----------------------------------------------------------------
 

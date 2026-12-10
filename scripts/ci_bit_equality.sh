@@ -15,7 +15,7 @@
 # point there) and built with the same compiler and build settings as the
 # package, so a difference comes from the change and not from the build. The
 # comparison allows only the exceptions that allow lists, those named against
-# that release in scripts/bit_equality.py (none now): every other difference
+# that release in scripts/bit_equality.py (E15 now): every other difference
 # fails. No pickled model is loaded: a model saved by one minor release is not
 # promised to load in another (RELEASING.md). Both environments get the same
 # Python and the same numpy, scipy, scikit-learn and threadpoolctl; `compare`
@@ -36,7 +36,7 @@ ref_commit=6089cf08aa8851a40394f1aec2dbe8f5eeb61004
 ref_version=${ref_tag#v}
 # The exceptions named against ref_tag, comma-separated; emptied when ref_tag
 # moves (RELEASING.md).
-allow=
+allow=E15
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 case $cell in floor | latest) ;; *) echo "unknown cell: $cell" >&2; exit 2 ;; esac
