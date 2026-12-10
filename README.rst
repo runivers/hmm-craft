@@ -74,9 +74,7 @@ What differs from hmmlearn 0.3.3
 * A ``GaussianHMM`` that updates covariances but not means (``params``
   containing ``"c"`` without ``"m"``) now estimates its covariances. What
   hmmlearn 0.3.3 returned there was not an estimate, or raised; the exact
-  result, for the default priors, is in ``DIFFERENCES.md``. This and the next
-  eight items change fits without an option; ``DIFFERENCES.md`` lists every
-  difference.
+  result, for the default priors, is in ``DIFFERENCES.md``.
 * The ``full`` and ``tied`` Gaussian log-densities no longer depend on where
   memory is placed. With NumPy before 2.0.2 on a CPU with AVX-512, hmmlearn
   0.3.3's last bits there could depend on it; this package's can differ from
@@ -142,16 +140,20 @@ What differs from hmmlearn 0.3.3
   ones, gave its kernel a sequence without samples, and it then indexed outside
   its arrays.
 
-Up to 0.6.0, apart from these, the fits of this package were checked to equal
-hmmlearn 0.3.3's to the bit, on the synthetic data, with the versions, the
-seeds and the single thread given in the result table of ``DIFFERENCES.md``.
-0.6.0 is the last release held to hmmlearn 0.3.3. After 0.6.0, each release
-is checked to equal the release before it to the bit, on the same data and
-seeds with one thread, and every difference from it is named in
-``CHANGES.rst`` and ``DIFFERENCES.md``. Nothing is claimed beyond these
+Apart from the names and the supported versions, ``DIFFERENCES.md`` lists every
+difference.
+
+Up to 0.6.0, apart from the differences above, the fits of this package were
+checked to equal hmmlearn 0.3.3's to the bit, on the synthetic data, with the
+versions, the seeds and the single thread given in the result table of
+``DIFFERENCES.md``. 0.6.0 is the last release held to hmmlearn 0.3.3. After
+0.6.0, each release is checked to equal the release before it to the bit, on
+the same data and seeds with one thread, and every difference from it is named
+in ``CHANGES.rst`` and ``DIFFERENCES.md``. Nothing is claimed beyond these
 checks. Until 1.0 the comparison with hmmlearn 0.3.3 still runs beside that
 check, as a report that does not block a change. ``DIFFERENCES.md`` describes
-both comparisons. Every change is listed in ``CHANGES.rst``.
+both comparisons. ``CHANGES.rst`` lists every change that a user of the package
+sees.
 
 Installation
 ============
