@@ -180,6 +180,10 @@ if [ "$got" != "$ref_version" ]; then
         "expected $ref_version" >&2
     exit 1
 fi
+# The fork must not be a release older than a case's first release: its dump
+# would leave that case out, and the comparison would pass without it.
+"$work/fork/bin/python" -I "$root/scripts/bit_equality.py" \
+    check-version "$fork_version" || exit 1
 
 cd "$root"
 echo "== suite"

@@ -220,7 +220,9 @@ exception below must excuse its own difference and nothing else.
   for any other reason makes the two dumps not comparable. The cases of the
   branches 0.6.0 added (the last under "Fits") name 0.6.0: the check against
   the previous release compares them, and the comparison with hmmlearn 0.3.3
-  leaves them out.
+  leaves them out. The check against the previous release refuses this package
+  when it is a release older than a case's first release: its dump would leave
+  that case out (`check-version` in `scripts/bit_equality.py`).
 
 ### Exceptions of the comparison with the previous release
 

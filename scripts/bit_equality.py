@@ -43,9 +43,13 @@ A fit case may name the first release of this package that runs it
 dump of hmmlearn, or of an older release (a version of three numbers),
 leaves it out and records it, whether or not it could fit it, and
 ``compare`` reports it apart from the differences, without comparing it.
-Only hmmlearn's dump writes the pickled models, and ``--load-pickles`` takes
-only such a dump: a model pickled by one minor release of this package is not
-promised to load in another (``RELEASING.md``).
+``check-version VERSION`` exits 1, with a message naming both versions,
+when this package at VERSION is a release older than the newest ``since``
+of the cases: its dump would leave those cases out, and ``compare`` would
+pass without comparing them. Only hmmlearn's dump writes the pickled models,
+and ``--load-pickles`` takes only such a dump: a model pickled by one minor
+release of this package is not promised to load in another
+(``RELEASING.md``).
 
 ``--n-threads N`` fits this package's models with ``n_threads=N`` (default
 1, the value the comparison with hmmlearn uses; hmmlearn has no such
@@ -1831,6 +1835,29 @@ def runs_case(since, package, version):
     return release is None or release >= _release(since)
 
 
+def newest_since(cases):
+    """The newest ``since`` of ``cases``, or ``None`` if none names one."""
+    sinces = [case["since"] for case in cases if case.get("since")]
+    return max(sinces, key=_release, default=None)
+
+
+def fork_version_refusal(version, since):
+    """
+    Why this package at ``version`` cannot be checked against its cases
+    whose newest first release is ``since``, or ``None`` if it can.
+
+    A release older than ``since`` would leave those cases out of its dump,
+    and ``compare`` would report them without comparing them. A build
+    between two releases runs every case and is never refused.
+    """
+    if runs_case(since, "hmmcraft", version):
+        return None
+    return (
+        f"hmm-craft {version} is a release older than {since}, the first "
+        "release of some of the cases: its dump would leave them out"
+    )
+
+
 def _split_by_release(fits, package, version):
     """
     Split ``(index, case)`` pairs into those ``package`` at ``version`` runs
@@ -3173,7 +3200,17 @@ def main(argv=None):
     p.add_argument("ref")
     p.add_argument("fork")
     p.add_argument("--allow", default="")
+    p = sub.add_parser("check-version")
+    p.add_argument("version")
     args = parser.parse_args(argv)
+    if args.command == "check-version":
+        refusal = fork_version_refusal(
+            args.version, newest_since(build_cases())
+        )
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return 1
+        return 0
     if args.command == "dump":
         if args.n_threads < 1:
             parser.error("--n-threads must be at least 1")
