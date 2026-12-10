@@ -185,6 +185,8 @@ fail-under-branch = "91"
 
 [tool.pytest.ini_options]
 addopts = "--doctest-glob=*.rst"
+# An empty parameter list fails collection instead of skipping its test.
+empty_parameter_set_mark = "fail_at_collect"
 filterwarnings = [
     "error",
     "ignore::DeprecationWarning",

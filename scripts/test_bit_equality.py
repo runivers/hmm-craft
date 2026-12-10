@@ -759,7 +759,8 @@ def test_runs_case_by_release(since, package, version, runs):
 
 
 def test_split_by_release_keeps_the_index():
-    """The cases a release lacks are left out with their ``since``; the
+    """A case is left out of a release older than its ``since``, the first
+    release that runs it, and of hmmlearn's, with its ``since`` recorded; the
     others keep the index they had in the full list."""
     cases = [
         fit_case("a")["meta"],
@@ -2398,9 +2399,15 @@ def test_e8_fails_outside_its_shape(tmp_path, change, key):
 
 
 @pytest.mark.parametrize(
-    "zero", [0.0, [0.0, 0.0, 0.0]], ids=["scalar", "array"]
+    "zero",
+    [0.0, [0.0, 0.0, 0.0], None],
+    ids=["scalar", "array", "none"],
 )
 def test_e8_does_not_apply_to_a_poisson_fit_without_a_prior(tmp_path, zero):
+    """
+    E8 excuses nothing in a ``PoissonHMM`` fit whose prior parameters are
+    zero, as a scalar or an array, or ``None``.
+    """
     ref, fork = poisson_prior_pair(prior=zero, weight=zero)
     result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
     assert result.code == 1
