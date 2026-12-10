@@ -108,7 +108,7 @@ Named = namedtuple("Named", "reference item what")
 HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
 
 # id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
-# never given twice; the last given is E15.
+# never given twice; the last given is E16.
 EXCEPTIONS = {
     "E1": Named(
         HMMLEARN_REFERENCE,
@@ -213,6 +213,14 @@ EXCEPTIONS = {
             "finite is raised as the error that names it"
         ),
     ),
+    "E16": Named(
+        "hmmcraft 0.6.0",
+        "hmm-craft issue 164",
+        (
+            "a sequence of probability zero with implementation='scaling' "
+            "raises an error that names it"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -222,8 +230,18 @@ UNDERFLOW_ERROR = [
         "implementation='log' instead"
     ),
 ]
-# The error this package raises where E14 applies.
+# The error this package raises where E14 and E16 apply, matched whole: in
+# each case the sequence of probability zero is the first of its sequences.
 ZERO_PROBABILITY_ERROR = [
+    "ValueError",
+    (
+        "forward pass failed with underflow; a sequence has probability "
+        "zero under the model (the first at index 0; its log-probability is "
+        "-inf)"
+    ),
+]
+# The error 0.6.0 raises where E16 applies, without the index.
+ZERO_PROBABILITY_ERROR_060 = [
     "ValueError",
     (
         "forward pass failed with underflow; a sequence has probability "
@@ -2327,6 +2345,8 @@ class _Case:
             self._rule_e14()
         if "E15" in allow and self.meta["kind"] == "fit":
             self._rule_e15()
+        if "E16" in allow and self._e14_applies():
+            self._rule_e16()
         e4_clean = False
         if self.pending and "E4" in allow and self._e4_applies():
             e4_clean = self._rule_e4()
@@ -2518,6 +2538,21 @@ class _Case:
             and _names_the_e_step(fork[1])
         ):
             self.excuse("E15", key)
+
+    # E16 ----------------------------------------------------------------
+
+    def _rule_e16(self):
+        # Only the error of each step E14 may excuse, and only from 0.6.0's
+        # probability-zero error to the one naming the sequence: every array
+        # of the case and every other error stays compared.
+        for step in _E14_STEPS[self.meta["step"]]:
+            key = "errors:" + step
+            if (
+                key in self.pending
+                and self.ref["errors"].get(step) == ZERO_PROBABILITY_ERROR_060
+                and self.fork["errors"].get(step) == ZERO_PROBABILITY_ERROR
+            ):
+                self.excuse("E16", key)
 
     # E8 -----------------------------------------------------------------
 

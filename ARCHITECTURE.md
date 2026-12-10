@@ -118,7 +118,13 @@ iteration, and the first such value after the last M-step; `_non_finite_hint`
 may add a sentence. An E-step that raises `ValueError` after the last M-step
 left a value that is not finite ends the fit with that error, raised from the
 E-step's; any other error raised in the loop, by an E-step or under the
-caller's error state, propagates as before.
+caller's error state, propagates as before. In both endings, when the E-step
+of the iteration whose M-step first left such a value gave a sequence a
+log-probability of -inf, the message names that iteration and the first such
+sequence by its index, before the hint: `fit` gives each E-step an empty
+list, `_estep_zero`, to which `_estep_sequence` appends the index of each
+sequence of log-probability -inf, and keeps the first index of that
+iteration's list.
 
 `_do_estep` splits `X` by `lengths` and, for each sequence:
 
@@ -206,7 +212,10 @@ the log forward pass gives the sequence a log-likelihood of minus infinity, a
 `ValueError` whose message starts with the same words and says the sequence
 has probability zero is raised before the backward pass, with the original
 error as its cause (`_raise_unless_finite`); a NaN raises the original error
-again. One warning is logged per E-step in
+again. The hooks are given one sequence, so the caller, which knows its index
+in `lengths`, raises that error again naming the index, with the same cause
+(`_raise_naming_the_sequence`, called by `_estep_sequence` and by
+`_score_scaling` for the predictions). One warning is logged per E-step in
 which a sequence fell back. The other sequences are computed as before, in
 `lengths` order. In a block, `estep_scaling` flags such a sequence instead
 of raising; `_do_estep` then calls `forward_scaling` on that sequence's
@@ -252,13 +261,14 @@ sequence-by-sequence E-step and the predictions factor at each call.
 bytes, with its warnings and errors; `tests/test_emissions.py` compares a
 `GMMHMM` state's weighted densities with and without them in the same way.
 
-The four attributes the E-step sets on the instance while it runs
+The five attributes the E-step sets on the instance while it runs
 (`_ESTEP_ATTRIBUTES`: `_estep_values`, `_estep_factors`, `_accumulate_as_log`,
-`_estep_xi_sum`) are no part of the model. `_AbstractHMM.__getstate__` copies
-scikit-learn's state, the instance's own `__dict__`, and leaves them out of
-the copy, so a pickle, `copy.copy` or `copy.deepcopy` taken while `fit` runs
-holds none and the running E-step keeps its own; `__setstate__` drops them
-from a state that holds them, as one written during `fit` by 0.5.0 could.
+`_estep_xi_sum`, `_estep_zero`) are no part of the model.
+`_AbstractHMM.__getstate__` copies scikit-learn's state, the instance's own
+`__dict__`, and leaves them out of the copy, so a pickle, `copy.copy` or
+`copy.deepcopy` taken while `fit` runs holds none and the running E-step
+keeps its own; `__setstate__` drops them from a state that holds them, as one
+written during `fit` by 0.5.0 could.
 
 `_do_estep` also sums the posteriors into `state_occupancy_`, the expected
 number of samples in each state. `BaseHMM` returns the summed log-likelihood

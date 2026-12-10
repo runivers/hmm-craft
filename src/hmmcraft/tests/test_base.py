@@ -2501,11 +2501,12 @@ UNDERFLOW_TEXT = (
     "forward pass failed with underflow; consider using "
     "implementation='log' instead"
 )
-# The error raised in its place when the log functions give the sequence a
-# log-probability of -inf.
+# The error raised in its place when the log functions give a sequence a
+# log-probability of -inf, with the index of the first such sequence of X to
+# fill in.
 ZERO_PROBABILITY_TEXT = (
     "forward pass failed with underflow; a sequence has probability zero "
-    "under the model (its log-probability is -inf)"
+    "under the model (the first at index {}; its log-probability is -inf)"
 )
 
 
@@ -2836,7 +2837,13 @@ def test_scaling_underflow_flag_is_cleared_when_accumulation_raises():
 
 # The attributes the E-step sets on the model while it runs.
 E_STEP_ATTRIBUTES = frozenset(
-    ("_estep_values", "_estep_factors", "_accumulate_as_log", "_estep_xi_sum")
+    (
+        "_estep_values",
+        "_estep_factors",
+        "_accumulate_as_log",
+        "_estep_xi_sum",
+        "_estep_zero",
+    )
 )
 COPIERS = {
     "pickle": lambda model: pickle.loads(pickle.dumps(model)),
@@ -2880,8 +2887,8 @@ def _assert_same_state(copied, model):
 @pytest.mark.parametrize("name", PICKLE_CASES)
 def test_a_state_holding_e_step_attributes_loads_without_them(name):
     """
-    A pickled state holding the four attributes the E-step sets while it
-    runs, as one written during ``fit`` by hmm-craft 0.5.0 could, loads
+    A pickled state holding every attribute the E-step sets while it runs
+    (one written during ``fit`` by hmm-craft 0.5.0 could hold four), loads
     without them and without changing the caller's dict, and the loaded
     model fits and scores as a new model given the same parameters.
     """
@@ -2896,7 +2903,9 @@ def test_a_state_holding_e_step_attributes_loads_without_them(name):
         _estep_factors=factors,
         _accumulate_as_log=True,
         _estep_xi_sum=np.ones((fitted.n_components, fitted.n_components)),
+        _estep_zero=[0],
     )
+    assert set(state) >= E_STEP_ATTRIBUTES
     given = dict(state)
     loaded = type(fitted).__new__(type(fitted))
     loaded.__setstate__(state)
@@ -2982,58 +2991,135 @@ def _impossible(implementation="scaling"):
 IMPOSSIBLE = np.array([[0], [1], [2], [1], [0]])
 
 
-@pytest.mark.parametrize("lengths", [None, [2, 5]], ids=["alone", "second"])
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda h, X, n: h.score(X, n),
-        lambda h, X, n: h.score_samples(X, n),
-        lambda h, X, n: h.predict_proba(X, n),
-        lambda h, X, n: h.predict_proba(X, n, filtered=True),
-        lambda h, X, n: h.decode(X, n, algorithm="map"),
-        lambda h, X, n: h.aic(X, n),
-        lambda h, X, n: h.fit(X, n),
-    ],
-    ids=[
-        "score",
-        "score_samples",
-        "predict_proba",
-        "predict_proba-filtered",
-        "decode-map",
-        "aic",
-        "fit",
-    ],
-)
-def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
-    call, lengths, caplog
-):
+# The calls that raise under implementation="scaling" for an impossible
+# sequence.
+SCALING_ZERO_CALLS = {
+    "score": lambda h, X, n: h.score(X, n),
+    "score_samples": lambda h, X, n: h.score_samples(X, n),
+    "predict_proba": lambda h, X, n: h.predict_proba(X, n),
+    "predict_proba-filtered": (
+        lambda h, X, n: h.predict_proba(X, n, filtered=True)
+    ),
+    "decode-map": lambda h, X, n: h.decode(X, n, algorithm="map"),
+    "aic": lambda h, X, n: h.aic(X, n),
+    "fit": lambda h, X, n: h.fit(X, n),
+}
+
+
+def _assert_scaling_zero_error(call, X, lengths, index, caplog):
     """
-    A sequence the log functions give a log-probability of -inf raises a
-    ValueError that starts with the kernel's underflow text and says the
-    sequence has probability zero, with the kernel's error as its cause and
-    no warning or log record of probability zero first.
+    ``call`` of ``_impossible()`` on ``X`` raises the ValueError naming the
+    sequence at ``index``, the kernel's error its cause, and logs no record
+    of probability zero first.
     """
-    X = (
-        IMPOSSIBLE
-        if lengths is None
-        else np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE])
-    )
     h = _impossible()
+    text = ZERO_PROBABILITY_TEXT.format(index)
     with (
         caplog.at_level("WARNING", logger="hmmcraft.base"),
-        pytest.raises(
-            ValueError, match=re.escape(ZERO_PROBABILITY_TEXT)
-        ) as info,
+        pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as info,
     ):
         call(h, X, lengths)
     assert type(info.value) is ValueError
-    assert str(info.value) == ZERO_PROBABILITY_TEXT
+    assert str(info.value) == text
     assert base._is_scaling_underflow(info.value)
     cause = info.value.__cause__
     assert type(cause) is ValueError
     assert str(cause) == UNDERFLOW_TEXT
     assert _zero_records(caplog) == []
     assert "_accumulate_as_log" not in vars(h)
+
+
+@pytest.mark.parametrize("lengths", [None, [2, 5]], ids=["alone", "second"])
+@pytest.mark.parametrize(
+    "call", list(SCALING_ZERO_CALLS.values()), ids=list(SCALING_ZERO_CALLS)
+)
+def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
+    call, lengths, caplog
+):
+    """
+    A sequence the log functions give a log-probability of -inf raises a
+    ValueError that starts with the kernel's underflow text, says the
+    sequence has probability zero and gives its index among the sequences
+    of ``X`` (0 alone, 1 after a possible one), with the kernel's error as
+    its cause and no warning or log record of probability zero first.
+    """
+    X = (
+        IMPOSSIBLE
+        if lengths is None
+        else np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE])
+    )
+    index = 0 if lengths is None else 1
+    _assert_scaling_zero_error(call, X, lengths, index, caplog)
+
+
+@pytest.mark.parametrize(
+    "call", list(SCALING_ZERO_CALLS.values()), ids=list(SCALING_ZERO_CALLS)
+)
+def test_scaling_probability_zero_names_the_first_such_sequence(call, caplog):
+    """
+    Of four sequences, two possible ones then two impossible ones, the
+    error names index 2, the first impossible one.
+    """
+    X = np.concatenate(
+        [IMPOSSIBLE[:2], IMPOSSIBLE[:2], IMPOSSIBLE, IMPOSSIBLE]
+    )
+    _assert_scaling_zero_error(call, X, [2, 2, 5, 5], 2, caplog)
+
+
+class _OtherValueError(ValueError):
+    pass
+
+
+def _caused(error, cause):
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda u: _caused(ValueError(base._ZERO_PROBABILITY), None),
+        lambda u: _caused(
+            ValueError(base._ZERO_PROBABILITY), ValueError(UNDERFLOW_TEXT)
+        ),
+        lambda u: _caused(ValueError(UNDERFLOW_TEXT), u),
+        lambda u: _caused(ValueError(base._ZERO_PROBABILITY + "."), u),
+        lambda u: _caused(_OtherValueError(base._ZERO_PROBABILITY), u),
+    ],
+    ids=[
+        "no-cause",
+        "another-underflow",
+        "other-text",
+        "longer-text",
+        "subclass",
+    ],
+)
+def test_only_the_probability_zero_error_of_that_underflow_is_renamed(build):
+    """
+    ``_raise_naming_the_sequence`` returns, leaving the caller to raise the
+    error as it is, unless the error is a ``ValueError`` (not a subclass)
+    whose whole message is the unindexed probability-zero text and whose
+    cause is the very underflow error given.
+    """
+    underflow = ValueError(UNDERFLOW_TEXT)
+    assert (
+        base._raise_naming_the_sequence(build(underflow), underflow, 3) is None
+    )
+
+
+def test_the_probability_zero_error_of_that_underflow_is_renamed():
+    """
+    The probability-zero error caused by the underflow given is raised again
+    as a ``ValueError`` naming the index, with that underflow as its cause.
+    """
+    underflow = ValueError(UNDERFLOW_TEXT)
+    error = _caused(ValueError(base._ZERO_PROBABILITY), underflow)
+    text = ZERO_PROBABILITY_TEXT.format(3)
+    with pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as raised:
+        base._raise_naming_the_sequence(error, underflow, 3)
+    assert type(raised.value) is ValueError
+    assert str(raised.value) == text
+    assert raised.value.__cause__ is underflow
 
 
 def _underflow_records(caplog):
@@ -3351,6 +3437,135 @@ def test_a_nan_log_likelihood_is_not_probability_zero(caplog):
         h.score_samples(CYCLE_POSSIBLE)
     assert str(info.value) == UNDERFLOW_TEXT
     assert info.value.__cause__ is None
+
+
+# The cycle fitted on two sequences, the second of probability zero: the first
+# M-step divides 0 by 0 in startprob_, and every M-step after it.
+CYCLE_FIT_X = np.concatenate(
+    [np.tile(CYCLE_POSSIBLE, (5, 1)), CYCLE_IMPOSSIBLE]
+)
+CYCLE_FIT_LENGTHS = [15, 2]
+CYCLE_FIT_ZERO_TEXT = (
+    "startprob_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 1, and every M-step since left a value that is not finite; "
+    "fit ended at iteration 10 with startprob_ not finite. In the E-step of "
+    "iteration 1, a sequence had probability zero under the model (the "
+    "first at index 1; its log-probability was -inf)."
+)
+START_PRIOR_HINT = (
+    " startprob_prior has an entry below 1: the start update sets to zero "
+    "each state whose start probability is 0 and each state in which no "
+    "more sequences are expected to start than 1 minus its prior, and has "
+    "nothing to normalize when that is every state."
+)
+
+
+def _cycle_with_start_prior(implementation):
+    h = _cycle(implementation)
+    h.startprob_prior = 0.5
+    return h
+
+
+# id, implementation, model, call, its message, the text of its cause or
+# None.
+CYCLE_FIT_ZERO_CASES = [
+    ("log-fit", "log", _cycle, "fit", CYCLE_FIT_ZERO_TEXT, None),
+    (
+        "log-fit-startprob_prior",
+        "log",
+        _cycle_with_start_prior,
+        "fit",
+        CYCLE_FIT_ZERO_TEXT + START_PRIOR_HINT,
+        None,
+    ),
+    (
+        "scaling-score_samples",
+        "scaling",
+        _cycle,
+        "score_samples",
+        ZERO_PROBABILITY_TEXT.format(1),
+        UNDERFLOW_TEXT,
+    ),
+    (
+        "scaling-fit",
+        "scaling",
+        _cycle,
+        "fit",
+        ZERO_PROBABILITY_TEXT.format(1),
+        UNDERFLOW_TEXT,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "implementation, build, call, message, cause",
+    [case[1:] for case in CYCLE_FIT_ZERO_CASES],
+    ids=[case[0] for case in CYCLE_FIT_ZERO_CASES],
+)
+def test_fit_and_scaling_name_the_sequence_of_probability_zero(
+    implementation, build, call, message, cause
+):
+    """
+    The cycle on two sequences, the second of probability zero. Under
+    ``"log"``, ``fit`` raises the ``ValueError`` naming ``startprob_``, then
+    the iteration whose E-step gave that sequence a log-probability of -inf
+    and its index, before the sentence on a start prior below 1. Under
+    ``"scaling"``, ``score_samples`` and ``fit`` raise the ``ValueError``
+    naming the sequence by its index, the kernel's underflow error its
+    cause. The model keeps no E-step attribute. Error state
+    ``all="ignore"``: the M-step divides 0 by 0.
+    """
+    model = build(implementation)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=rf"^{re.escape(message)}$") as raised,
+    ):
+        getattr(model, call)(CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
+    assert type(raised.value) is ValueError
+    assert str(raised.value) == message
+    found = raised.value.__cause__
+    assert (None if found is None else str(found)) == cause
+    assert "_estep_zero" not in vars(model)
+
+
+def test_log_fit_names_the_first_of_two_sequences_of_probability_zero():
+    """
+    Under ``"log"``, with the sequences at index 1 and 3 of four of
+    probability zero, ``fit``'s error names index 1. Error state
+    ``all="ignore"``.
+    """
+    X = np.concatenate([CYCLE_FIT_X, CYCLE_POSSIBLE, CYCLE_IMPOSSIBLE])
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(
+            ValueError, match=rf"^{re.escape(CYCLE_FIT_ZERO_TEXT)}$"
+        ),
+    ):
+        _cycle().fit(X, [15, 2, 3, 2])
+
+
+def test_a_fit_that_returns_with_probability_zero_still_returns(caplog):
+    """
+    A ``"log"`` fit in which a sequence has probability zero in every E-step
+    and whose M-step leaves every value finite (``params=""``) returns the
+    model, its parameters as they were, and logs no probability-zero record.
+    Error state ``all="ignore"``.
+    """
+    model = _cycle()
+    model.params = ""
+    before = {
+        name: getattr(model, name).copy()
+        for name in ("startprob_", "transmat_", "emissionprob_")
+    }
+    with (
+        np.errstate(all="ignore"),
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+    ):
+        assert model.fit(CYCLE_FIT_X, CYCLE_FIT_LENGTHS) is model
+    for name, value in before.items():
+        assert_array_equal(getattr(model, name), value)
+    assert _zero_records(caplog) == []
+    assert "_estep_zero" not in vars(model)
 
 
 # The E-step's private list ---------------------------------------------------
@@ -3929,9 +4144,11 @@ def test_an_e_step_error_with_finite_parameters_is_raised_as_before():
         )
     )
     model.emissionprob_ = np.array([[1.0, 0.0], [1.0, 0.0]])
-    with pytest.raises(
-        ValueError, match=rf"^{re.escape(base._ZERO_PROBABILITY)}$"
-    ) as raised:
+    text = (
+        "forward pass failed with underflow; a sequence has probability zero "
+        "under the model (the first at index 0; its log-probability is -inf)"
+    )
+    with pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as raised:
         model.fit(np.array([[0], [1], [0]]))
     assert str(raised.value.__cause__).startswith(
         "forward pass failed with underflow"
@@ -3955,6 +4172,111 @@ def test_only_a_value_error_of_the_e_step_is_named():
     with np.errstate(all="ignore"), pytest.raises(FloatingPointError):
         model.fit(X)
     assert model.monitor_.iter == 1
+
+
+class _EStepRaisingAfterNonFiniteStart(hmm.CategoricalHMM):
+    def _do_estep(self, X, lengths):
+        if not _finite_values(self.startprob_):
+            raise ValueError("boom")
+        return super()._do_estep(X, lengths)
+
+
+def test_an_e_step_error_after_probability_zero_names_the_sequence():
+    """
+    The cycle on two sequences, the second of probability zero, under
+    ``"log"``: the first M-step leaves ``startprob_`` NaN and the second
+    E-step raises. ``fit`` raises the ``ValueError`` naming ``startprob_``
+    and that E-step, then the sequence the first E-step gave a
+    log-probability of -inf, with the E-step's error as its cause; the model
+    keeps no E-step attribute. Error state ``all="ignore"``.
+    """
+    model = _EStepRaisingAfterNonFiniteStart(3, init_params="")
+    model.startprob_ = np.array([1 / 3, 1 / 3, 1 / 3])
+    model.transmat_ = np.array(
+        [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]
+    )
+    model.emissionprob_ = np.eye(3)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=r"^startprob_ was not") as raised,
+    ):
+        model.fit(CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
+    assert str(raised.value) == (
+        "startprob_ was not finite (NaN or infinite) after the M-step of "
+        "iteration 1; fit ended in the E-step of iteration 2. In the E-step "
+        "of iteration 1, a sequence had probability zero under the model "
+        "(the first at index 1; its log-probability was -inf)."
+    )
+    cause = raised.value.__cause__
+    assert type(cause) is ValueError
+    assert str(cause) == "boom"
+    assert model.monitor_.iter == 1
+    assert "_estep_zero" not in vars(model)
+
+
+# The three endings of the message, each with and without a sequence of
+# probability zero: (first, last, estep), the first value at iteration 2,
+# then the message without it.
+NON_FINITE_ENDINGS = {
+    "one-iteration": (
+        ("covars_", 2),
+        ("covars_", 2),
+        None,
+        (
+            "covars_ was not finite (NaN or infinite) after the M-step of "
+            "iteration 2; fit ended after that M-step."
+        ),
+    ),
+    "streak": (
+        ("transmat_", 2),
+        ("startprob_", 5),
+        None,
+        (
+            "transmat_ was not finite (NaN or infinite) after the M-step of "
+            "iteration 2, and every M-step since left a value that is not "
+            "finite; fit ended at iteration 5 with startprob_ not finite."
+        ),
+    ),
+    "e-step": (
+        ("startprob_", 2),
+        ("startprob_", 3),
+        4,
+        (
+            "startprob_ was not finite (NaN or infinite) after the M-step "
+            "of iteration 2, and every M-step since left a value that is "
+            "not finite; fit ended in the E-step of iteration 4 with "
+            "startprob_ not finite."
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("zero", [None, 3], ids=["no-zero", "zero-3"])
+@pytest.mark.parametrize("ending", list(NON_FINITE_ENDINGS))
+def test_non_finite_fit_message_without_probability_zero_is_unchanged(
+    ending, zero
+):
+    """
+    ``_non_finite_fit_message`` gives each ending as it is without a
+    sequence of probability zero, and with one adds the sentence naming the
+    iteration of the first value not finite and the sequence's index after
+    the ending and before the hint.
+    """
+    first, last, estep, text = NON_FINITE_ENDINGS[ending]
+    if zero is not None:
+        text += (
+            " In the E-step of iteration 2, a sequence had "
+            "probability zero under the model (the first at index 3; its "
+            "log-probability was -inf)."
+        )
+    assert (
+        base._non_finite_fit_message(first, last, " Hint.", estep, zero)
+        == text + " Hint."
+    )
+    assert (
+        base._non_finite_fit_message(first, last, "", estep=estep, zero=zero)
+        == text
+    )
 
 
 def _overflow_gaussian(n_iter):

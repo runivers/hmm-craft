@@ -2164,11 +2164,13 @@ def test_contraction_script_reads_the_report_script():
 
 # E14: a sequence of probability zero with implementation="scaling" ---------
 
+# The fork's error, naming the first sequence of the case.
 ZERO_PROBABILITY = [
     "ValueError",
     (
         "forward pass failed with underflow; a sequence has probability "
-        "zero under the model (its log-probability is -inf)"
+        "zero under the model (the first at index 0; its log-probability is "
+        "-inf)"
     ),
 ]
 # The keys E14 may excuse, by the case's step.
@@ -2468,6 +2470,151 @@ def test_e15_is_refused_against_a_build(tmp_path):
     )
     assert result.code == 2
     assert result.n_cases == 0
+
+
+# E16: the "scaling" error names the sequence of probability zero ---------
+
+# 0.6.0's error where E16 applies.
+ZERO_PROBABILITY_060 = [
+    "ValueError",
+    (
+        "forward pass failed with underflow; a sequence has probability "
+        "zero under the model (its log-probability is -inf)"
+    ),
+]
+
+
+def zero_probability_release_pair(step):
+    """
+    A ``"zero"`` underflow case against 0.6.0: both sides hold the same
+    arrays, the reference raises 0.6.0's probability-zero error in each
+    scaled step but Viterbi (or in the fit), the fork the one naming the
+    sequence.
+    """
+    ref, fork = zero_probability_pair(step)
+    ref["errors"] = {s: list(ZERO_PROBABILITY_060) for s in ref["errors"]}
+    return ref, fork
+
+
+def test_e16_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E16"].reference == RELEASE
+    assert be.EXCEPTIONS["E16"].item == "hmm-craft issue 164"
+
+
+@pytest.mark.parametrize("step", ["predict", "fit"])
+def test_e16_excuses_the_error_naming_the_sequence(tmp_path, step):
+    ref, fork = zero_probability_release_pair(step)
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15",))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == set(E14_KEYS[step])
+    result = run_release(tmp_path / "on", ref, fork, allow=("E15", "E16"))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E16": len(E14_KEYS[step])})
+
+
+def _break_e16(ref, fork, change):
+    """Move the pair outside E16's shape; return the key reported."""
+    key = "errors:scaling:score"
+    text = fork["errors"]["scaling:score"][1]
+    changed = {
+        "fork-index": text.replace("index 0", "index 1"),
+        "fork-trailing": text + "x",
+        "fork-old-text": ZERO_PROBABILITY_060[1] + " ",
+    }
+    if change in changed:
+        fork["errors"]["scaling:score"][1] = changed[change]
+        return key
+    if change == "fork-type":
+        fork["errors"]["scaling:score"][0] = "RuntimeError"
+        return key
+    if change == "fork-returns":
+        del fork["errors"]["scaling:score"]
+        fork["arrays"]["scaling:score"] = np.asarray(-np.inf)
+        return key
+    if change == "reference-hmmlearn":
+        ref["errors"]["scaling:score"] = list(UNDERFLOW)
+        return key
+    if change == "reference-text":
+        ref["errors"]["scaling:score"] = ["ValueError", "shape mismatch"]
+        return key
+    if change == "one-ulp":
+        value = fork["arrays"]["score"]
+        fork["arrays"]["score"] = np.asarray(np.nextafter(value, np.inf))
+        return "score"
+    if change == "log-step":
+        # The pair on the log twin's step, which E14 never excuses.
+        for side in (ref, fork):
+            side["errors"]["score"] = side["errors"].pop("scaling:score")
+            del side["arrays"]["score"]
+        return "errors:score"
+    # The pair on a step outside the list.
+    for side, error in ((ref, ZERO_PROBABILITY_060), (fork, ZERO_PROBABILITY)):
+        side["errors"]["scaling:decode_viterbi"] = list(error)
+        for name in list(side["arrays"]):
+            if name.startswith("scaling:decode_viterbi"):
+                del side["arrays"][name]
+    return "errors:scaling:decode_viterbi"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fork-index",
+        "fork-trailing",
+        "fork-old-text",
+        "fork-type",
+        "fork-returns",
+        "reference-hmmlearn",
+        "reference-text",
+        "one-ulp",
+        "log-step",
+        "other-step",
+    ],
+)
+def test_e16_fails_outside_its_shape(tmp_path, change):
+    """Outside E16's shape the difference is reported; the same pair before
+    the change is excused, so the rule is in force."""
+    ref, fork = zero_probability_release_pair("predict")
+    allow = ("E15", "E16")
+    assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
+    key = _break_e16(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork, allow=allow)
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    assert key in keys
+    if key == "score":
+        # The errors are still excused; the array is not.
+        assert keys == {"score"}
+        assert result.fired == Counter({"E16": len(E14_KEYS["predict"])})
+
+
+def test_e16_does_not_apply_to_a_fallback_case(tmp_path):
+    ref, fork = zero_probability_release_pair("predict")
+    for side in (ref, fork):
+        side["meta"] = _underflow_meta("predict")
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert not result.fired["E16"]
+
+
+def test_e16_is_refused_against_hmmlearn(tmp_path):
+    """E16 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E16`` is refused (exit 2, no case compared)."""
+    ref, fork = zero_probability_pair("predict")
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E16",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E16 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
 
 
 # E8: a PoissonHMM fit with a prior ---------------------------------------

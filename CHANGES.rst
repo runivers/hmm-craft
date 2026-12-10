@@ -11,8 +11,8 @@ Unreleased
   report until 1.0; a fit may change without an option, named here and in DIFFERENCES.md.
 - Changed: ``utils.fill_covars`` raises ``ValueError`` for an unknown ``covariance_type``, as does
   ``covars_`` of a ``GaussianHMM`` or ``VariationalGaussianHMM`` set to one; both returned ``None``.
-- Changed: when an E-step raises after an M-step left a parameter NaN or infinite, ``fit`` raises
-  the ``ValueError`` naming that parameter, the E-step's error its cause; see DIFFERENCES.md.
+- Changed: ``fit``'s error for a parameter left NaN or infinite is also raised when the next E-step
+  raises; it and the ``"scaling"`` error name a sequence of probability zero; see DIFFERENCES.md.
 - Documented: CITATION.cff gives the version and its release date; LICENSE.txt's third clause
   names hmmlearn and the runivers organization.
 - Documented: CITATION.cff gives the Zenodo DOI and the maintainer's name; README.rst says how to

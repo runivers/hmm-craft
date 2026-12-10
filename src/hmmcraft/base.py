@@ -57,6 +57,8 @@ def _is_scaling_underflow(exc):
 # The error raised in place of that one when the log functions it falls back
 # to give a sequence a log-probability of -inf. It starts with the kernel's
 # words, so _is_scaling_underflow, and code that matches them, still knows it.
+# The hooks see one sequence, so the caller that knows its index in lengths
+# raises it again naming that index (_raise_naming_the_sequence).
 _ZERO_PROBABILITY = (
     f"{_SCALING_UNDERFLOW}; a sequence has probability zero under the "
     "model (its log-probability is -inf)"
@@ -77,6 +79,29 @@ def _raise_unless_finite(log_prob, underflow):
     if log_prob == -np.inf:
         raise ValueError(_ZERO_PROBABILITY) from underflow
     raise underflow
+
+
+def _zero_probability_message(index):
+    """Return the message naming *index*, the first sequence of zero."""
+    return (
+        f"{_SCALING_UNDERFLOW}; a sequence has probability zero under the "
+        f"model (the first at index {index}; its log-probability is -inf)"
+    )
+
+
+def _raise_naming_the_sequence(error, underflow, index):
+    """
+    Raise the error naming the sequence *index* in place of *error*.
+
+    That is when *error* is the one :func:`_raise_unless_finite` raised for
+    *underflow*; otherwise return.
+    """
+    if (
+        type(error) is ValueError
+        and error.__cause__ is underflow
+        and str(error) == _ZERO_PROBABILITY
+    ):
+        raise ValueError(_zero_probability_message(index)) from underflow
 
 
 def _sums_to_1(s):
@@ -233,6 +258,7 @@ _ESTEP_ATTRIBUTES = (
     "_estep_factors",
     "_accumulate_as_log",
     "_estep_xi_sum",
+    "_estep_zero",
 )
 
 
@@ -272,7 +298,7 @@ def _all_finite(value):
     return bool(np.all(np.abs(value) < np.inf))
 
 
-def _non_finite_fit_message(first, last, hint, estep=None):
+def _non_finite_fit_message(first, last, hint, estep=None, zero=None):
     """
     Return the message of the error :meth:`_AbstractHMM.fit` raises.
 
@@ -280,6 +306,9 @@ def _non_finite_fit_message(first, last, hint, estep=None):
     *first* and *last* are (name, iteration) of the first such value of the
     streak and of the last M-step, *hint* a sentence or an empty string,
     *estep* the iteration whose E-step raised, or None when the loop ended.
+    *zero* is the index of the first sequence the E-step of iteration
+    ``first[1]`` gave a log-probability of -inf, or None; a sentence naming
+    it goes before *hint*.
     """
     streak = last[1] > first[1]
     since = (
@@ -295,6 +324,12 @@ def _non_finite_fit_message(first, last, hint, estep=None):
         end = "fit ended after that M-step"
     if streak:
         end += f" with {last[0]} not finite"
+    if zero is not None:
+        hint = (
+            f" In the E-step of iteration {first[1]}, a sequence had "
+            "probability zero under the model (the first at index "
+            f"{zero}; its log-probability was -inf).{hint}"
+        )
     return (
         f"{first[0]} was not finite (NaN or infinite) after the M-step of "
         f"iteration {first[1]}{since}; {end}.{hint}"
@@ -657,7 +692,7 @@ class _AbstractHMM(BaseEstimator):
         the model gives probability zero (log-probability ``-inf``) logs one
         warning per call on the ``hmmcraft.base`` logger, and its posteriors
         are NaN; with ``implementation="scaling"`` it raises ValueError
-        instead.
+        instead, naming the first such sequence by its index.
 
         Parameters
         ----------
@@ -826,12 +861,17 @@ class _AbstractHMM(BaseEstimator):
                     raise
                 # Computed with the log functions; they raise when they give
                 # no finite log-likelihood either.
-                log_probij, posteriors = self._score_log(
-                    sub_X,
-                    compute_posteriors=compute_posteriors,
-                    underflow=exc,
-                    **extra,
-                )
+                try:
+                    log_probij, posteriors = self._score_log(
+                        sub_X,
+                        compute_posteriors=compute_posteriors,
+                        underflow=exc,
+                        **extra,
+                    )
+                except ValueError as error:
+                    # The hook sees one sequence; the index is known here.
+                    _raise_naming_the_sequence(error, exc, i)
+                    raise
                 fallen.append(i)
                 log_prob += log_probij
                 sub_posteriors.append(posteriors)
@@ -1144,13 +1184,16 @@ class _AbstractHMM(BaseEstimator):
             infinity. The message names the parameter that was first not
             finite since the M-steps last left every one finite, and the
             iteration; the model holds the parameters and ``monitor_`` as
-            the loop left them. A fit whose parameters are finite after its
-            last M-step returns, whatever its earlier iterations. When an
-            E-step raises ``ValueError`` after the M-step before it left
-            such a value, ``fit`` raises this error from it, naming the
-            iteration of that E-step; any other error raised before the loop
-            ends, such as the ``FloatingPointError`` of
-            ``np.errstate(all="raise")``, is raised there.
+            the loop left them. When the E-step before the M-step that
+            first left such a value gave a sequence probability zero
+            (log-probability ``-inf``), the message names that iteration and
+            the first such sequence by its index. A fit whose parameters are
+            finite after its last M-step returns, whatever its earlier
+            iterations. When an E-step raises ``ValueError`` after the
+            M-step before it left such a value, ``fit`` raises this error
+            from it, naming the iteration of that E-step; any other error
+            raised before the loop ends, such as the ``FloatingPointError``
+            of ``np.errstate(all="raise")``, is raised there.
         """
         # Refuse an invalid number of states before anything is computed
         # or written.
@@ -1197,6 +1240,9 @@ class _AbstractHMM(BaseEstimator):
         # returns, so nothing is raised before the last M-step.
         first = None
         last = None
+        # The first sequence of probability zero in the E-step before the
+        # M-step that began the streak, or None.
+        zero = None
         iterations = range(1, self.n_iter + 1)
         # The estimates a prediction reads that no M-step below will set.
         # Nothing is reported: a posterior whose total is zero gives NaN,
@@ -1204,6 +1250,9 @@ class _AbstractHMM(BaseEstimator):
         with np.errstate(all="ignore"):
             self._set_missing_estimates(mstep_runs=bool(iterations))
         for iteration in iterations:
+            # Written through vars, as _estep_values: the E-step appends the
+            # index of each sequence it gives a log-probability of -inf.
+            vars(self)["_estep_zero"] = zeros = []
             try:
                 stats, curr_logprob = self._do_estep(X, lengths)
             except ValueError as exc:
@@ -1219,8 +1268,11 @@ class _AbstractHMM(BaseEstimator):
                         last,
                         self._non_finite_hint(first[0]),
                         estep=iteration,
+                        zero=zero,
                     )
                 ) from exc
+            finally:
+                vars(self).pop("_estep_zero", None)
 
             # Compute lower bound before updating model parameters
             lower_bound = self._compute_lower_bound(curr_logprob)
@@ -1235,6 +1287,7 @@ class _AbstractHMM(BaseEstimator):
                 last = (name, iteration)
                 if first is None:
                     first = last
+                    zero = zeros[0] if zeros else None
             self.monitor_.report(lower_bound)
             if self.monitor_.converged:
                 break
@@ -1247,7 +1300,7 @@ class _AbstractHMM(BaseEstimator):
         if first is not None and last is not None:
             raise ValueError(
                 _non_finite_fit_message(
-                    first, last, self._non_finite_hint(first[0])
+                    first, last, self._non_finite_hint(first[0]), zero=zero
                 )
             )
         return self
@@ -1724,6 +1777,10 @@ class _AbstractHMM(BaseEstimator):
     # emission hook to read; never kept on an instance.
     _estep_factors = None
 
+    # None, except while fit runs an E-step: then the list of the indices of
+    # the sequences that E-step gave a log-probability of -inf, in order.
+    _estep_zero: list[int] | None = None
+
     # The model class whose E-step may be computed by blocks of sequences
     # (_block_estep); None: one sequence at a time.
     _estep_owner = None
@@ -1906,9 +1963,14 @@ class _AbstractHMM(BaseEstimator):
                 # The sequence is computed with the log functions, which
                 # raise when they give no finite log-likelihood, and its
                 # statistics with the log accumulator.
-                lattice, logprob, posteriors, fwdlattice, bwdlattice = (
-                    self._fit_log(sub_X, underflow=exc)
-                )
+                try:
+                    lattice, logprob, posteriors, fwdlattice, bwdlattice = (
+                        self._fit_log(sub_X, underflow=exc)
+                    )
+                except ValueError as error:
+                    # The hook sees one sequence; the index is known here.
+                    _raise_naming_the_sequence(error, exc, index)
+                    raise
                 fell_back = True
                 fallen.append(index)
             occupancy += posteriors.sum(axis=0)
@@ -1929,6 +1991,9 @@ class _AbstractHMM(BaseEstimator):
         finally:
             vars(self).pop("_estep_values", None)
             vars(self).pop("_estep_xi_sum", None)
+        zero = self._estep_zero
+        if zero is not None and logprob == -np.inf:
+            zero.append(index)
         return logprob
 
     def _estep_block(self, impl, X, sub_Xs, n_threads=1):
