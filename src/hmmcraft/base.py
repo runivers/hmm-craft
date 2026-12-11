@@ -1327,16 +1327,17 @@ class _AbstractHMM(BaseEstimator):
             infinity. The message names the parameter that was first not
             finite since the M-steps last left every one finite, and the
             iteration; the model holds the parameters and ``monitor_`` as
-            the loop left them. When the E-step before the M-step that
-            first left such a value gave a sequence probability zero
-            (log-probability ``-inf``), the message names that iteration and
-            the first such sequence by its index. A fit whose parameters are
-            finite after its last M-step returns, whatever its earlier
-            iterations. When an E-step raises ``ValueError`` after the
-            M-step before it left such a value, ``fit`` raises this error
-            from it, naming the iteration of that E-step; any other error
-            raised before the loop ends, such as the ``FloatingPointError``
-            of ``np.errstate(all="raise")``, is raised there.
+            the loop left them. When the E-step that ran before the M-step
+            it names, in the same iteration, gave a sequence probability
+            zero (log-probability ``-inf``), the message names that
+            iteration and the first such sequence by its index. A fit whose
+            parameters are finite after its last M-step returns, whatever
+            its earlier iterations. When an E-step raises ``ValueError``
+            after the M-step before it left such a value, ``fit`` raises
+            this error from it, naming the iteration of that E-step; any
+            other error raised before the loop ends, such as the
+            ``FloatingPointError`` of ``np.errstate(all="raise")``, is
+            raised there.
 
             Also if a covariance cannot be factored and, with
             ``implementation="scaling"``, if a sequence has probability zero

@@ -23,6 +23,8 @@ Unreleased
   cite.
 - Documented: the hook that accumulates statistics under ``implementation="scaling"`` no longer
   says it is for ``"log"``; the summary of each docstring in the package is one line.
+- Documented: which E-step the error of ``fit`` for a parameter not finite refers to; DIFFERENCES.md
+  lists every private attribute held during ``fit``.
 
 Version 0.6.0
 ~~~~~~~~~~~~~
