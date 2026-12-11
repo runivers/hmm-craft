@@ -1196,12 +1196,19 @@ def _recording(model, statistic):
 
 def _fitted_arrays(model):
     """The fitted parameters, as arrays: what fit sets beside them (the
-    monitor, the occupancy, the stop reason) is left out."""
+    monitor, the occupancy, the stop reason, the count of covariances
+    factored with min_covar added) is left out."""
     return {
         k: np.asarray(v)
         for k, v in vars(model).items()
         if k.endswith("_")
-        and k not in ("monitor_", "state_occupancy_", "stop_reason_")
+        and k
+        not in (
+            "monitor_",
+            "state_occupancy_",
+            "stop_reason_",
+            "n_covars_regularized_",
+        )
     }
 
 
@@ -5165,8 +5172,14 @@ _STATE = {
     "stop_reason_",
     "transmat_",
 }
-_GAUSSIAN = _STATE | {"_covars_", "means_", "n_features"}
+_GAUSSIAN = _STATE | {
+    "_covars_",
+    "means_",
+    "n_features",
+    "n_covars_regularized_",
+}
 _GMM = _STATE | {
+    "n_covars_regularized_",
     "_broadcast_priors",
     "covars_",
     "means_",

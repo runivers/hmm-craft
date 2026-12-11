@@ -1,5 +1,9 @@
 """Log densities of the multivariate normal for each covariance type."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import numpy as np
 from scipy import linalg
 
@@ -10,6 +14,77 @@ from . import (
 from .exceptions import NumericalError
 
 _FLOAT64 = np.dtype(np.float64)
+# What the full and tied densities add to the diagonal of a covariance that
+# cannot be factored, before factoring it again.
+_RETRY_MIN_COVAR = 1.0e-7
+
+
+class _Regularized:
+    """
+    The covariance matrices factored with ``_RETRY_MIN_COVAR`` added.
+
+    ``seen`` holds their keys: ``prefix`` (a mixture's state, or empty)
+    followed by the matrix's index in the call (``tied``: 0). ``prediction``
+    says whether a prediction installed it (``base._logs_regularized``).
+    """
+
+    __slots__ = ("prediction", "prefix", "seen")
+
+    def __init__(self, prediction=False):
+        self.seen: set[tuple[int, ...]] = set()
+        self.prefix: tuple[int, ...] = ()
+        self.prediction = prediction
+
+
+# The collector of the running fit E-step or prediction, or None. A context
+# variable: each thread has its own, and a nested call puts back the outer.
+_REGULARIZED: ContextVar["_Regularized | None"] = ContextVar(
+    "_REGULARIZED", default=None
+)
+
+
+@contextmanager
+def _counting(prediction=False) -> Iterator[_Regularized]:
+    """
+    Record into a new collector, active until the block ends.
+
+    It holds the covariances factored with ``_RETRY_MIN_COVAR`` added.
+    """
+    collector = _Regularized(prediction)
+    token = _REGULARIZED.set(collector)
+    try:
+        yield collector
+    finally:
+        _REGULARIZED.reset(token)
+
+
+@contextmanager
+def _matrices_of(state) -> Iterator[None]:
+    """
+    Key the covariances recorded in the block by a mixture's ``state``.
+
+    Without an active collector, nothing is done.
+    """
+    collector = _REGULARIZED.get()
+    if collector is None:
+        yield
+        return
+    before = collector.prefix
+    collector.prefix = (state,)
+    try:
+        yield
+    finally:
+        collector.prefix = before
+
+
+@contextmanager
+def _uncounted() -> Iterator[None]:
+    """Record nothing in the block, whatever collector is active."""
+    token = _REGULARIZED.set(None)
+    try:
+        yield
+    finally:
+        _REGULARIZED.reset(token)
 
 
 def log_multivariate_normal_density(X, means, covars, covariance_type="diag"):
@@ -130,14 +205,18 @@ def _log_multivariate_normal_density_tied(X, means, covars, factors=None):
     """Compute Gaussian log-density at X for a tied model."""
     nc, nf = means.shape
     cv = np.broadcast_to(covars, (nc, nf, nf))
-    return _log_multivariate_normal_density_full(X, means, cv, factors=factors)
+    return _log_multivariate_normal_density_full(
+        X, means, cv, factors=factors, shared=True
+    )
 
 
-def _cholesky_log_det(cv, nf, min_covar):
+def _cholesky_log_det(cv, nf, min_covar, *, index=None):
     """
     Return the lower Cholesky factor and the log-determinant of ``cv``.
 
-    The factor is as ``linalg.cholesky`` returns it.
+    The factor is as ``linalg.cholesky`` returns it. When ``cv`` is factored
+    only with ``min_covar`` added, its ``index`` is recorded in the active
+    collector, if any (``_counting``).
     """
     try:
         cv_chol = linalg.cholesky(_utils.as_lapack_dtype(cv), lower=True)
@@ -152,6 +231,11 @@ def _cholesky_log_det(cv, nf, min_covar):
             raise NumericalError(
                 "'covars' must be symmetric, positive-definite"
             ) from err
+        # A set insert, no arithmetic: the factor and every report are as
+        # without a collector.
+        collector = _REGULARIZED.get()
+        if collector is not None and index is not None:
+            collector.seen.add((*collector.prefix, index))
 
     # In place on a copy: numpy < 2.0.2 with AVX-512 picks its log loop by
     # where the output lies near the input, unless the two coincide.
@@ -161,12 +245,13 @@ def _cholesky_log_det(cv, nf, min_covar):
 
 
 def _log_multivariate_normal_density_full(
-    X, means, covars, min_covar=1.0e-7, factors=None
+    X, means, covars, min_covar=_RETRY_MIN_COVAR, factors=None, *, shared=False
 ):
     """Log probability for full covariance matrices.
 
     ``factors``, when given, holds ``_cholesky_log_det``'s pair for each
-    state, computed from ``covars`` (``_covar_factors``).
+    state, computed from ``covars`` (``_covar_factors``). ``shared``: every
+    state reads one matrix (``tied``), recorded as matrix 0.
     """
     _, nf = means.shape
     log_prob = []
@@ -174,7 +259,9 @@ def _log_multivariate_normal_density_full(
         if factors is not None:
             cv_chol, cv_log_det = factors[c]
         else:
-            cv_chol, cv_log_det = _cholesky_log_det(cv, nf, min_covar)
+            cv_chol, cv_log_det = _cholesky_log_det(
+                cv, nf, min_covar, index=0 if shared else c
+            )
         cv_sol = linalg.solve_triangular(
             cv_chol, _utils.as_lapack_dtype((X - mu).T), lower=True
         ).T
@@ -186,7 +273,7 @@ def _log_multivariate_normal_density_full(
     return np.transpose(log_prob)
 
 
-def _covar_factors(means, covars, covariance_type, min_covar=1.0e-7):
+def _covar_factors(means, covars, covariance_type, min_covar=_RETRY_MIN_COVAR):
     """
     Return the Cholesky factor and log-determinant of each state's covariance.
 
@@ -221,7 +308,10 @@ def _covar_factors(means, covars, covariance_type, min_covar=1.0e-7):
         return None
     try:
         with np.errstate(all="raise"):
-            factors = [_cholesky_log_det(cv, nf, min_covar) for cv in slices]
+            factors = [
+                _cholesky_log_det(cv, nf, min_covar, index=c)
+                for c, cv in enumerate(slices)
+            ]
     except (ValueError, FloatingPointError):
         return None
     if covariance_type == "tied":

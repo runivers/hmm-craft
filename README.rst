@@ -61,6 +61,9 @@ What differs from hmmlearn 0.3.3
   state, for every model.
 * ``stop_reason_``: after ``fit``, why its iterations ended (tolerance,
   iteration cap, a decrease, or the monitor's own rule).
+* ``n_covars_regularized_``: after ``fit`` of a ``GaussianHMM`` or ``GMMHMM``,
+  how many times a covariance matrix could be factored only with ``1e-7``
+  added to its diagonal; the predictions log it.
 * ``GaussianHMM(covars_floor=...)``: a floor on the covariances after every
   M-step. The default, ``None``, applies none and gives hmmlearn 0.3.3's fit.
 * ``n_threads``: every model's ``fit`` can compute the sequences of each

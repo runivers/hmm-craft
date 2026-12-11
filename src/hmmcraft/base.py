@@ -13,7 +13,9 @@ from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
+    Concatenate,
     Generic,
+    ParamSpec,
     Self,
     TypeVar,
     cast,
@@ -35,6 +37,7 @@ from . import (
 )
 from . import _kl_divergence as _kl
 from .exceptions import NumericalError
+from .stats import _REGULARIZED, _RETRY_MIN_COVAR, _counting, _Regularized
 from .utils import log_normalize, normalize
 
 _log = logging.getLogger(__name__)
@@ -151,6 +154,52 @@ def _warn_kept_rows(name, states, iteration):
         name,
         states,
     )
+
+
+def _warn_regularized_fit(n):
+    """Log that a fit factored *n* covariances with a retry's ``min_covar``."""
+    _log.warning(
+        "fit: %d times a covariance matrix could not be factored and was "
+        "used with %g added to its diagonal (once per matrix and E-step); "
+        "see n_covars_regularized_.",
+        n,
+        _RETRY_MIN_COVAR,
+    )
+
+
+_S = TypeVar("_S")
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _logs_regularized(
+    method: Callable[Concatenate[_S, _P], _R],
+) -> Callable[Concatenate[_S, _P], _R]:
+    """
+    Make a prediction log the covariances it factored with ``min_covar``.
+
+    The density's retry adds ``min_covar``; each matrix counts once. One
+    record when the outermost prediction returns, none when it raises; a
+    prediction it calls joins its count. Nothing is written on the model.
+    """
+
+    @functools.wraps(method)
+    def logged(self: _S, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        active = _REGULARIZED.get()
+        if active is not None and active.prediction:
+            return method(self, *args, **kwargs)
+        with _counting(prediction=True) as collector:
+            result = method(self, *args, **kwargs)
+        if collector.seen:
+            _log.warning(
+                "%d of the model's covariance matrices could not be factored "
+                "and were used with %g added to their diagonal.",
+                len(collector.seen),
+                _RETRY_MIN_COVAR,
+            )
+        return result
+
+    return logged
 
 
 def _filtered_log(fwdlattice):
@@ -611,6 +660,10 @@ class _AbstractHMM(BaseEstimator):
     transmat_: ClassVar[_ConvertedAttribute[np.ndarray]]
     monitor_: ConvergenceMonitor
     stop_reason_: str
+    n_covars_regularized_: int
+    # Whether fit sets n_covars_regularized_: the classes whose E-step reads
+    # full and tied covariances through the density (stats._counting).
+    _counts_regularized: ClassVar[bool] = False
 
     if TYPE_CHECKING:
         # Defined by the subclasses (BaseHMM, VariationalBaseHMM).
@@ -731,6 +784,7 @@ class _AbstractHMM(BaseEstimator):
             ):
                 setattr(self, name, value)
 
+    @_logs_regularized
     def score_samples(self, X, lengths=None):
         """
         Compute the log probability under the model and compute posteriors.
@@ -777,6 +831,7 @@ class _AbstractHMM(BaseEstimator):
         """
         return self._score(X, lengths, compute_posteriors=True)
 
+    @_logs_regularized
     def score(self, X, lengths=None):
         """
         Compute the log probability under the model.
@@ -958,6 +1013,7 @@ class _AbstractHMM(BaseEstimator):
             sub_state_sequences.append(np.argmax(sub_posteriors, axis=1))
         return log_prob, np.concatenate(sub_state_sequences)
 
+    @_logs_regularized
     def decode(self, X, lengths=None, algorithm=None):
         """
         Find the state of each sample in ``X`` with the chosen decoder.
@@ -1044,6 +1100,7 @@ class _AbstractHMM(BaseEstimator):
             _warn_zero_probability(zero, len(sub_Xs))
         return log_prob, np.concatenate(sub_state_sequences)
 
+    @_logs_regularized
     def predict(self, X, lengths=None):
         """
         Find the state of each sample in ``X`` with the model's decoder.
@@ -1075,6 +1132,7 @@ class _AbstractHMM(BaseEstimator):
         _, state_sequence = self.decode(X, lengths)
         return state_sequence
 
+    @_logs_regularized
     def predict_proba(self, X, lengths=None, *, filtered=False):
         """
         Compute the posterior probability for each state in the model.
@@ -1226,6 +1284,22 @@ class _AbstractHMM(BaseEstimator):
         accepted ``n_components``, ``X`` and ``lengths``, and sets it only
         when it returns.
 
+        A ``"full"`` or ``"tied"`` covariance that cannot be factored
+        (Cholesky) is used with ``1e-7`` added to its diagonal. When ``fit``
+        returns, a :class:`~hmmcraft.hmm.GaussianHMM` or
+        :class:`~hmmcraft.hmm.GMMHMM` holds in ``n_covars_regularized_``
+        how many times that happened, each covariance matrix counted once
+        per E-step however many sequences read it (0 for ``"spherical"``
+        and ``"diag"``), and ``fit`` logs one warning on the
+        ``hmmcraft.base`` logger when it is not 0. ``fit`` removes and sets
+        it as it does ``stop_reason_``. Whether a matrix singular up to
+        rounding can be factored depends on the LAPACK library, so the
+        count can differ between platforms for such a matrix. The
+        predictions (:meth:`score`, :meth:`score_samples`, :meth:`decode`,
+        :meth:`predict`, :meth:`predict_proba` and the information criteria)
+        set no attribute: each call that used such a covariance logs one
+        warning naming how many of the model's matrices it was.
+
         Parameters
         ----------
         X : array-like, shape (n_samples, n_features)
@@ -1284,9 +1358,11 @@ class _AbstractHMM(BaseEstimator):
             lengths = np.asarray([X.shape[0]])
 
         # No value of an earlier fit is kept: a fit that runs no EM iteration
-        # sets no state_occupancy_, and a fit that raises no stop_reason_.
+        # sets no state_occupancy_, and a fit that raises no stop_reason_ and
+        # no n_covars_regularized_.
         vars(self).pop("state_occupancy_", None)
         vars(self).pop("stop_reason_", None)
+        vars(self).pop("n_covars_regularized_", None)
         saved = {
             name: vars(self).get(name, _ABSENT)
             for name in self._derived_from_X
@@ -1305,6 +1381,9 @@ class _AbstractHMM(BaseEstimator):
         mstep_ran = False
         # Whether the loop broke on the monitor's converged.
         converged = False
+        # The covariances each E-step factored with a retry's min_covar,
+        # each matrix once per E-step, summed.
+        regularized = 0
         try:
             self._init(X, lengths)
             self._check()
@@ -1332,6 +1411,10 @@ class _AbstractHMM(BaseEstimator):
                 # the index of each sequence it gives a log-probability of
                 # -inf.
                 vars(self)["_estep_zero"] = zeros = []
+                # A collector of this E-step alone: every block, sequence and
+                # recomputation records into one set.
+                counted = _Regularized()
+                token = _REGULARIZED.set(counted)
                 try:
                     stats, curr_logprob = self._do_estep(X, lengths)
                 except ValueError as exc:
@@ -1351,7 +1434,9 @@ class _AbstractHMM(BaseEstimator):
                         )
                     ) from exc
                 finally:
+                    _REGULARIZED.reset(token)
                     vars(self).pop("_estep_zero", None)
+                regularized += len(counted.seen)
 
                 # Compute lower bound before updating model parameters
                 lower_bound = self._compute_lower_bound(curr_logprob)
@@ -1391,6 +1476,10 @@ class _AbstractHMM(BaseEstimator):
                 )
             )
         self.stop_reason_ = _stop_reason(self.monitor_, converged)
+        if self._counts_regularized:
+            self.n_covars_regularized_ = regularized
+            if regularized:
+                _warn_regularized_fit(regularized)
         return self
 
     def _fit_scaling(self, X):
@@ -2577,6 +2666,7 @@ class BaseHMM(_AbstractHMM):
             )
         self._check_sum_1("transmat_")
 
+    @_logs_regularized
     def aic(self, X, lengths=None):
         """
         Akaike information criterion for the current model on the input X.
@@ -2601,6 +2691,7 @@ class BaseHMM(_AbstractHMM):
         n_params = sum(self._get_n_fit_scalars_per_param().values())
         return -2 * self.score(X, lengths=lengths) + 2 * n_params
 
+    @_logs_regularized
     def bic(self, X, lengths=None):
         """
         Bayesian information criterion for the current model on the input X.

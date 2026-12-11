@@ -63,9 +63,10 @@ sequence, one after another; `lengths` gives the length of each, a positive
 integer. `fit` first refuses an `n_components` less than 1, then passes `X`
 and `lengths` to `_utils.split_X_lengths`, which raises `ValueError` for any
 other entry and for a total that is not the number of samples, so no start is
-computed from invalid `lengths`. It then removes the `state_occupancy_` and
-`stop_reason_` an earlier fit left: a fit that runs no iteration sets no
-`state_occupancy_`, and a fit that raises sets no `stop_reason_`. After
+computed from invalid `lengths`. It then removes the `state_occupancy_`,
+`stop_reason_` and `n_covars_regularized_` an earlier fit left: a fit that
+runs no iteration sets no `state_occupancy_`, and a fit that raises sets no
+`stop_reason_` and no `n_covars_regularized_`. After
 `_init`, `_check` and `_store_checked`, and before the first E-step, `_check_X`
 checks `X` against the model. If one
 of these four raises, or anything after them before the first M-step (the
@@ -104,7 +105,7 @@ flowchart TD
     R --> G{"ConvergenceMonitor:<br/>n_iter reached, or gain below tol?"}
     G -- no --> D
     G -- yes --> N{"a value of the last<br/>M-step not finite?"}
-    N -- no --> H["stop_reason_, return self"]
+    N -- no --> H["stop_reason_, n_covars_regularized_,<br/>return self"]
     N -- yes --> V["raise NumericalError"]
     D -- "ValueError after a value not finite" --> V
 ```
@@ -284,6 +285,29 @@ sequence-by-sequence E-step and the predictions factor at each call.
 `tests/test_stats.py` compares the density with and without kept factors as
 bytes, with its warnings and errors; `tests/test_emissions.py` compares a
 `GMMHMM` state's weighted densities with and without them in the same way.
+
+A covariance that `scipy.linalg.cholesky` refuses is factored again with
+`1e-7` (`stats._RETRY_MIN_COVAR`) added to its diagonal
+(`_cholesky_log_det`). When that retry returns, the covariance's key goes
+into the collector held by the context variable `stats._REGULARIZED`, if one
+is active: a set insert after the factorization, so the factor, the
+log-determinant and every floating-point report are those of a call without
+a collector. The key is the matrix's index in the call, 0 for the one `tied`
+matrix that every state reads, after a `GMMHMM` state set by
+`stats._matrices_of` in the loops over states (`_mixture_log_likelihoods`,
+`_accumulate_sufficient_statistics`, `GMMHMM._compute_estep_factors`). `fit`
+puts a new collector around each `_do_estep` call and adds the size of its
+set, so each matrix counts once per E-step whether it was factored by
+`_covar_factors`, by the density for each block or sequence, or again after
+a block that reported; the block and the sequence-by-sequence E-steps give
+the same count. A `GaussianHMM` or `GMMHMM` (`_counts_regularized`) stores
+the sum in `n_covars_regularized_` and logs one warning when it is not 0.
+The predictions (`score`, `score_samples`, `decode`, `predict`,
+`predict_proba`, `aic`, `bic`) are wrapped by `base._logs_regularized`: the
+outermost call holds a collector, the calls it makes add to it, and one
+warning is logged when it returns with any key; nothing is written on the
+model. `vhmm._unusable_full_scales` calls the density for a verdict inside
+`stats._uncounted`, so the verdict is never counted.
 
 The five attributes the E-step sets on the instance while it runs
 (`_ESTEP_ATTRIBUTES`: `_estep_values`, `_estep_factors`, `_accumulate_as_log`,

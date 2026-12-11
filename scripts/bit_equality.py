@@ -111,7 +111,7 @@ Named = namedtuple("Named", "reference item what")
 HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
 
 # id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
-# never given twice; the last given is E19.
+# never given twice; the last given is E20.
 EXCEPTIONS = {
     "E1": Named(
         HMMLEARN_REFERENCE,
@@ -145,8 +145,8 @@ EXCEPTIONS = {
         HMMLEARN_REFERENCE,
         "fork additions",
         (
-            "state_occupancy_, stop_reason_ and the covars_floor, "
-            "kmeans_params and n_threads parameters"
+            "state_occupancy_, stop_reason_, n_covars_regularized_ and the "
+            "covars_floor, kmeans_params and n_threads parameters"
         ),
     ),
     "E7": Named(
@@ -246,6 +246,14 @@ EXCEPTIONS = {
         "hmm-craft issue 267",
         "fit sets stop_reason_, why its iterations ended",
     ),
+    "E20": Named(
+        "hmmcraft 0.6.0",
+        "hmm-craft issue 271",
+        (
+            "fit sets n_covars_regularized_, the covariances the density "
+            "factored only with 1e-7 added"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -320,7 +328,11 @@ NUMERICAL_MESSAGES = (
     ),
 )
 
-FORK_ONLY_ARRAYS = ("state_occupancy_", "stop_reason_")
+FORK_ONLY_ARRAYS = (
+    "state_occupancy_",
+    "stop_reason_",
+    "n_covars_regularized_",
+)
 FORK_ONLY_PARAMS = {
     "covars_floor": None,
     "kmeans_params": None,
@@ -349,13 +361,14 @@ def _expected_stop_reason(history, count, tol, n_iter):
     return "n_iter" if count == n_iter else None
 
 
-def _stop_reason_problem(case, value):
+def _stop_reason_problem(case, value, skip_ref=False):
     """
     What is wrong with ``value``, the fork's ``stop_reason_`` after a fit
     that returned, or None: it must be a 0-d string equal to the reason
     recomputed from the fork's own ``monitor_history``, ``monitor_iter`` and
     parameters ``tol`` and ``n_iter``. ``"monitor"`` is refused: no case
-    assigns a monitor of its own.
+    assigns a monitor of its own. ``skip_ref`` is not read: the reference
+    has no part in the reason.
     """
     if value.dtype.kind != "U" or value.shape != ():
         return f"not a 0-d string: {value.dtype} {value.shape}"
@@ -383,11 +396,94 @@ def _stop_reason_problem(case, value):
     return None
 
 
-# A key of FORK_ONLY_ARRAYS whose value a rule recomputes -> the rule: it
-# takes the case and the fork's value and returns what is wrong, or None.
-# E6 checks every key here against hmmlearn 0.3.3; each has its own entry
-# against the release before the one that added it.
-_FORK_VALUE_RULES = {"stop_reason_": _stop_reason_problem}
+# The recording subclass's count, at each M-step's entry, of the model's
+# covariance matrices whose plain Cholesky factorization fails.
+UNFACTORED_KEY = "m01_unfactored_covars"
+# A class that sets n_covars_regularized_ -> the attribute holding the
+# covariances its density factors.
+_RECOUNTED = {"GaussianHMM": "_covars_", "GMMHMM": "covars_"}
+
+
+def _covariance_matrices(params):
+    """
+    The number of covariance matrices of a model with these parameters:
+    ``n_components`` for a full ``GaussianHMM``, one for a tied one;
+    ``n_components * n_mix`` for a full ``GMMHMM``, ``n_components`` for a
+    tied one. None when a parameter is missing.
+    """
+    nc, covariance_type = params.get("n_components"), params["covariance_type"]
+    if nc is None:
+        return None
+    if "n_mix" not in params:
+        return nc if covariance_type == "full" else 1
+    return nc * params["n_mix"] if covariance_type == "full" else nc
+
+
+def _regularized_problem(case, value, skip_ref=False):
+    """
+    What is wrong with ``value``, the fork's ``n_covars_regularized_`` after
+    a fit that returned, or None: a non-negative 0-d integer, 0 for a
+    spherical or diagonal model (the fork's ``covariance_type``, that of
+    the last fit). For a full or tied one in a fit case, equal to the
+    fork's recount (``UNFACTORED_KEY``) and, unless ``skip_ref``, to the
+    reference's where it has one; in the fit of an underflow case, which
+    runs no recording subclass, at most one per covariance matrix and
+    iteration.
+    """
+    if value.dtype.kind not in "iu" or value.shape != ():
+        return f"not a 0-d integer: {value.dtype} {value.shape}"
+    n = int(value)
+    if n < 0:
+        return f"{n}, a negative count"
+    params = case.fork["params"] or {}
+    covariance_type = params.get("covariance_type")
+    if covariance_type in ("spherical", "diag"):
+        return (
+            None
+            if n == 0
+            else f"{n} for a {covariance_type} model, expected 0"
+        )
+    if covariance_type not in ("full", "tied"):
+        return f"cannot be checked: covariance_type {covariance_type!r}"
+    if case.meta["kind"] == "fit":
+        sides = [("fork", case.fork)]
+        if not skip_ref:
+            sides.append(("reference", case.ref))
+        for side, dump in sides:
+            recount = dump["arrays"].get(UNFACTORED_KEY)
+            if recount is None:
+                if side == "fork":
+                    return "no recount recorded to check"
+                continue
+            if n != int(recount):
+                return f"{n}, the {side}'s recount gives {int(recount)}"
+        return None
+    iterations = case.fork["arrays"].get("monitor_iter")
+    matrices = _covariance_matrices(params)
+    if iterations is None or matrices is None:
+        return "cannot be checked: monitor_iter or n_components missing"
+    bound = int(iterations) * matrices
+    if n > bound:
+        return (
+            f"{n} above {bound}, {matrices} covariance matrices in each of "
+            f"{int(iterations)} iterations"
+        )
+    return None
+
+
+# A key of FORK_ONLY_ARRAYS whose value a rule recomputes -> (whether a fit
+# of the case's class records it, the rule). The rule takes the case, the
+# fork's value and whether to leave the reference's recordings out (E4, E8)
+# and returns what is wrong, or None. E6 checks every key here against
+# hmmlearn 0.3.3; each has its own entry against the release before the one
+# that added it.
+_FORK_VALUE_RULES = {
+    "stop_reason_": (lambda case: True, _stop_reason_problem),
+    "n_covars_regularized_": (
+        lambda case: case.meta["cls"] in _RECOUNTED,
+        _regularized_problem,
+    ),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1562,14 +1658,52 @@ def _probe(model, X, lengths, arrays, errors, prefix=""):
             put(name, run(name, lambda n=name: getattr(model, n)(X, lengths)))
 
 
+def _unfactored_covars(model, name):
+    """
+    The number of the covariance matrices in ``model``'s attribute ``name``
+    whose plain Cholesky factorization raises ``LinAlgError``. A matrix that
+    is not finite, which scipy refuses with ``ValueError``, is not counted:
+    the density does not retry it.
+    """
+    # Imported once the thread variables are checked (module docstring).
+    from scipy import linalg
+
+    covars = np.asarray(getattr(model, name))
+    nf = covars.shape[-1]
+    count = 0
+    for cv in covars.reshape(-1, nf, nf):
+        try:
+            linalg.cholesky(cv, lower=True)
+        except linalg.LinAlgError:
+            count += 1
+        except ValueError:
+            pass
+    return count
+
+
 def _recording_class(cls, stat_key):
     """
     Subclass of ``cls`` that keeps what its last M-step was given: the state
     mass the class itself accumulates (``stat_key``) and an independent sum of
-    the posteriors of the E-step.
+    the posteriors of the E-step. A ``GaussianHMM`` or ``GMMHMM`` with full or
+    tied covariances also counts, over each fit, the covariance matrices
+    whose plain factorization fails at each M-step's entry: those the E-step
+    before it read (``_unfactored_covars``).
     """
+    recounted = _RECOUNTED.get(cls.__name__)
 
     class Recorder(cls):
+        def fit(self, X, lengths=None):
+            # Counted afresh at each fit: a refit and a tied-then-full case
+            # fit twice.
+            self._rec_unfactored = (
+                0
+                if recounted is not None
+                and self.covariance_type in ("full", "tied")
+                else None
+            )
+            return super().fit(X, lengths)
+
         def _accumulate_sufficient_statistics(
             self, stats, X, lattice, posteriors, fwdlattice, bwdlattice
         ):
@@ -1581,6 +1715,8 @@ def _recording_class(cls, stat_key):
             )
 
         def _do_mstep(self, stats):
+            if getattr(self, "_rec_unfactored", None) is not None:
+                self._rec_unfactored += _unfactored_covars(self, recounted)
             self._rec_post_sum = self._rec_sum
             self._rec_sum = None
             if stat_key is not None:
@@ -1659,6 +1795,9 @@ def _fit_recorded(modules, case, data, plain_arrays):
     out = {"m01_post_sum_last": model._rec_post_sum}
     if case["stat_key"] is not None:
         out["m01_stat_last"] = model._rec_stat
+    unfactored = getattr(model, "_rec_unfactored", None)
+    if unfactored is not None:
+        out[UNFACTORED_KEY] = np.asarray(unfactored, dtype=np.int64)
     return out
 
 
@@ -2552,6 +2691,8 @@ class _Case:
             self._rule_e17()
         if "E19" in allow and self._e19_applies():
             self._check_fork_value("E19", "stop_reason_")
+        if "E20" in allow and self._e19_applies():
+            self._check_fork_value("E20", "n_covars_regularized_")
         e4_clean = False
         if self.pending and "E4" in allow and self._e4_applies():
             e4_clean = self._rule_e4()
@@ -2914,23 +3055,31 @@ class _Case:
             self.meta["kind"] == "underflow" and self.meta.get("step") == "fit"
         )
 
-    def _check_fork_value(self, exception, key):
+    def _check_fork_value(self, exception, key, skip_ref=False):
         """
         Check *key*, which only the fork records, by its rule in
-        ``_FORK_VALUE_RULES``: absent after a fit that raised, present after
-        one that returned and accepted by the rule. Excused under
-        *exception* when it holds; reported otherwise.
+        ``_FORK_VALUE_RULES``: absent after a fit that raised and on a class
+        that does not record it, present after one of a class that does
+        that returned, and accepted by the rule (given *skip_ref*). Excused
+        under *exception* when it holds; reported otherwise.
         """
+        recorded, rule = _FORK_VALUE_RULES[key]
         value = self.fork["arrays"].get(key)
         if "fit" in self.fork["errors"]:
             if value is not None:
                 self.pending[key] = "set by a fit that raised"
             return
+        if not recorded(self):
+            if value is not None:
+                self.pending[key] = (
+                    f"set on a {self.meta['cls']}, which does not record it"
+                )
+            return
         if value is None:
             self.pending[key] = "missing in the fork"
             return
         self.result.n_arrays += 1
-        text = _FORK_VALUE_RULES[key](self, value)
+        text = rule(self, value, skip_ref)
         if text is not None:
             self.pending[key] = text
         elif key in self.pending:
@@ -3040,7 +3189,7 @@ class _Case:
                 self.excuse("E6", key)
         if self.meta["kind"] == "fit":
             for key in _FORK_VALUE_RULES:
-                self._check_fork_value("E6", key)
+                self._check_fork_value("E6", key, skip_ref)
         if self.meta["kind"] != "fit" or "fit" in self.fork["errors"]:
             return
         key = "state_occupancy_"

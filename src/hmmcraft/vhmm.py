@@ -21,7 +21,7 @@ from .base import (
     _over_row_totals,
 )
 from .hmm import COVARIANCE_TYPES
-from .stats import _log_multivariate_normal_density_full
+from .stats import _log_multivariate_normal_density_full, _uncounted
 from .utils import fill_covars
 
 _log = logging.getLogger(__name__)
@@ -131,10 +131,13 @@ def _unusable_full_scales(scale_posterior, dof_posterior):
             continue
         with np.errstate(all="ignore"):
             try:
-                # The density's own factorization, retry included.
-                _log_multivariate_normal_density_full(
-                    origin, origin, covar[None]
-                )
+                # The density's own factorization, retry included; a
+                # verdict, not a covariance of the model's E-step, so not
+                # counted in n_covars_regularized_.
+                with _uncounted():
+                    _log_multivariate_normal_density_full(
+                        origin, origin, covar[None]
+                    )
             except ValueError:
                 pass
             else:

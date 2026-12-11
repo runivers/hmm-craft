@@ -11,7 +11,7 @@ from threadpoolctl import threadpool_limits
 
 from . import _emissions, _utils
 from .base import BaseHMM, _block_estep, _ConvertedAttribute
-from .stats import _covar_factors
+from .stats import _covar_factors, _matrices_of
 from .utils import normalize
 
 __all__ = [
@@ -403,6 +403,12 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
         describes; ``monitor_.iter`` is the number run.
 
+    n_covars_regularized_ : int
+        How many times the last :meth:`fit` could factor (Cholesky) a
+        covariance matrix only with ``1e-7`` added to its diagonal, each
+        matrix counted once per E-step; 0 for ``"spherical"`` and
+        ``"diag"``. See :meth:`fit`.
+
     means_ : array, shape (n_components, n_features)
         Mean parameters for each state.
 
@@ -658,6 +664,7 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         self.kmeans_params = kmeans_params
 
     means_ = _ConvertedAttribute(np.asarray)
+    _counts_regularized = True
     _mstep_values = (
         *BaseHMM._mstep_values,
         ("m", "means_"),
@@ -952,6 +959,13 @@ class GMMHMM(_emissions.BaseGMMHMM):
         ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
         describes; ``monitor_.iter`` is the number run.
 
+    n_covars_regularized_ : int
+        How many times the last :meth:`fit` could factor (Cholesky) a
+        covariance matrix only with ``1e-7`` added to its diagonal, each
+        matrix (one per state and component for ``"full"``, one per state
+        for ``"tied"``) counted once per E-step; 0 for ``"spherical"`` and
+        ``"diag"``. See :meth:`fit`.
+
     weights_ : array, shape (n_components, n_mix)
         Mixture weights for each state.
 
@@ -1235,6 +1249,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
     weights_ = _ConvertedAttribute(np.array)
     means_ = _ConvertedAttribute(np.array)
     covars_ = _ConvertedAttribute(np.array)
+    _counts_regularized = True
     _mstep_values = (
         *BaseHMM._mstep_values,
         ("w", "weights_"),
@@ -1259,10 +1274,13 @@ class GMMHMM(_emissions.BaseGMMHMM):
             return None
         covariance_type = self.covariance_type
         held = []
-        for state_means, state_covars in zip(means, covars, strict=True):
-            factors = _covar_factors(
-                state_means, state_covars, covariance_type
-            )
+        for state, (state_means, state_covars) in enumerate(
+            zip(means, covars, strict=True)
+        ):
+            with _matrices_of(state):
+                factors = _covar_factors(
+                    state_means, state_covars, covariance_type
+                )
             if factors is None:
                 return None
             held.append(factors)

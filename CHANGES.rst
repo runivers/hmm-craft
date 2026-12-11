@@ -16,7 +16,7 @@ Unreleased
 - Changed: ``fit`` names a parameter not finite if the next E-step raises; errors name a sequence of
   probability zero; ``fit`` raising before any M-step drops ``X``'s row totals; see DIFFERENCES.md.
 - Added: ``exceptions.NumericalError``, a ``ValueError`` raised on a numerical failure; ``fit`` sets
-  ``stop_reason_`` (why EM stopped).
+  ``stop_reason_`` (why EM stopped) and ``n_covars_regularized_``; predictions log such covariances.
 - Documented: CITATION.cff gives the version and its release date; LICENSE.txt's third clause
   names hmmlearn and the runivers organization.
 - Documented: CITATION.cff gives the Zenodo DOI and the maintainer's name; README.rst says how to

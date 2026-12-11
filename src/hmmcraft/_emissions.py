@@ -23,6 +23,7 @@ from .base import (
 from .stats import (
     _log_multivariate_normal_density_full,
     _log_multivariate_normal_density_tied,
+    _matrices_of,
     _read_as_is,
     log_multivariate_normal_density,
 )
@@ -657,7 +658,11 @@ class BaseGMMHMM(BaseHMM):
         """
         logprobs = np.empty((len(X), self.n_components))
         for i in range(self.n_components):
-            log_denses = self._compute_log_weighted_gaussian_densities(X, i)
+            # The covariances factored with min_covar added are state i's.
+            with _matrices_of(i):
+                log_denses = self._compute_log_weighted_gaussian_densities(
+                    X, i
+                )
             with np.errstate(under="ignore"):
                 lse = special.logsumexp(log_denses, axis=1)
             logprobs[:, i] = lse
@@ -758,9 +763,10 @@ class BaseGMMHMM(BaseHMM):
                 log_denses, lse = parts[p]
                 log_denses = log_denses - lse[:, None]
             else:
-                log_denses = self._compute_log_weighted_gaussian_densities(
-                    X, p
-                )
+                with _matrices_of(p):
+                    log_denses = self._compute_log_weighted_gaussian_densities(
+                        X, p
+                    )
                 log_normalize(log_denses, axis=-1)
             with np.errstate(under="ignore"):
                 post_mix[:, p, :] = np.exp(log_denses)
