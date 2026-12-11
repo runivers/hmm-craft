@@ -7,10 +7,14 @@ The changes of hmm-craft, a fork of hmmlearn, come first. The entries from
 Unreleased
 ~~~~~~~~~~
 
+- Fixed: ``fit`` keeps, logging a warning, a ``transmat_`` or ``CategoricalHMM`` ``emissionprob_``
+  row whose update is all zeros, as its expected counts are; such fits change; see DIFFERENCES.md.
 - Changed: fits are checked to equal the previous release's, not hmmlearn 0.3.3's, which stays a
   report until 1.0; a fit may change without an option, named here and in DIFFERENCES.md.
 - Changed: ``utils.fill_covars`` raises ``ValueError`` for an unknown ``covariance_type``, as does
   ``covars_`` of a ``GaussianHMM`` or ``VariationalGaussianHMM`` set to one; both returned ``None``.
+- Changed: ``fit`` names a parameter not finite if the next E-step raises; errors name a sequence of
+  probability zero; ``fit`` raising before any M-step drops ``X``'s row totals; see DIFFERENCES.md.
 - Documented: CITATION.cff gives the version and its release date; LICENSE.txt's third clause
   names hmmlearn and the runivers organization.
 - Documented: CITATION.cff gives the Zenodo DOI and the maintainer's name; README.rst says how to

@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import pickle
+import re
 import sys
 import types
 import warnings
@@ -46,14 +47,19 @@ ENVIRONMENT = {
 }
 DATA_SHA256 = {"d": "0" * 64}
 MASS = np.array([1.0, 2.0, 3.0])
-ALL_BUT_E6 = tuple(e for e in be.EXCEPTIONS if e != "E6")
-ALL_BUT_E8 = tuple(e for e in be.EXCEPTIONS if e != "E8")
-ALL_BUT_E9 = tuple(e for e in be.EXCEPTIONS if e != "E9")
-ALL_BUT_E10 = tuple(e for e in be.EXCEPTIONS if e != "E10")
-ALL_BUT_E11 = tuple(e for e in be.EXCEPTIONS if e != "E11")
-ALL_BUT_E12 = tuple(e for e in be.EXCEPTIONS if e != "E12")
-ALL_BUT_E13 = tuple(e for e in be.EXCEPTIONS if e != "E13")
-ALL_BUT_E14 = tuple(e for e in be.EXCEPTIONS if e != "E14")
+# Every exception named against hmmlearn 0.3.3, the reference of these dumps
+# unless a test gives another.
+ALL_HMMLEARN = tuple(
+    e for e, n in be.EXCEPTIONS.items() if n.reference == be.HMMLEARN_REFERENCE
+)
+ALL_BUT_E6 = tuple(e for e in ALL_HMMLEARN if e != "E6")
+ALL_BUT_E8 = tuple(e for e in ALL_HMMLEARN if e != "E8")
+ALL_BUT_E9 = tuple(e for e in ALL_HMMLEARN if e != "E9")
+ALL_BUT_E10 = tuple(e for e in ALL_HMMLEARN if e != "E10")
+ALL_BUT_E11 = tuple(e for e in ALL_HMMLEARN if e != "E11")
+ALL_BUT_E12 = tuple(e for e in ALL_HMMLEARN if e != "E12")
+ALL_BUT_E13 = tuple(e for e in ALL_HMMLEARN if e != "E13")
+ALL_BUT_E14 = tuple(e for e in ALL_HMMLEARN if e != "E14")
 
 
 def _release_environment(version):
@@ -457,7 +463,7 @@ def test_e4_leaves_the_global_generator_compared(tmp_path):
     with_occupancy(fork)
     fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
     fork["arrays"].update(_global_state(be.GLOBAL_SEED, 8))
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == GLOBAL_KEYS
     assert result.fired["E4"] == 1
@@ -1168,13 +1174,15 @@ ADDED_FAMILIES = {
     "refit": 12,
     "leftover": 4,
 }
-# The cases of the branches 0.6.0 added, after the added families; each names
-# that release as its ``since``.
+# The cases of the branches 0.6.0 added, after the added families, and the
+# cases added to show a change named against 0.6.0 (kept-rows, E17); each
+# names that release as its ``since``.
 NAMED_FAMILIES = {
     "empty-state": 34,
     "empty-component": 14,
     "per-state-prior": 2,
     "kept-means": 6,
+    "kept-rows": 2,
 }
 N_NAMED_CASES = sum(NAMED_FAMILIES.values())
 N_ADDED_CASES = sum(ADDED_FAMILIES.values()) + N_NAMED_CASES
@@ -1941,7 +1949,7 @@ def test_e7_does_not_apply_to_an_ordinary_fit(tmp_path):
             stat_defined=True,
             index=0,
         )
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert not result.fired["E7"]
 
@@ -1952,7 +1960,7 @@ def test_e7_does_not_apply_where_the_error_is_expected(tmp_path):
         side["meta"] = dict(side["meta"], expect="error")
     fork["errors"] = copy.deepcopy(ref["errors"])
     fork["arrays"] = copy.deepcopy(ref["arrays"])
-    for allow in ((), tuple(be.EXCEPTIONS)):
+    for allow in ((), ALL_HMMLEARN):
         assert (
             run(
                 tmp_path / f"same{len(allow)}", [ref], [fork], allow=allow
@@ -1962,7 +1970,7 @@ def test_e7_does_not_apply_where_the_error_is_expected(tmp_path):
     ref, fork = underflow_predict_pair()
     for side in (ref, fork):
         side["meta"] = dict(side["meta"], expect="error")
-    for allow in ((), tuple(be.EXCEPTIONS)):
+    for allow in ((), ALL_HMMLEARN):
         result = run(
             tmp_path / f"fork{len(allow)}", [ref], [fork], allow=allow
         )
@@ -2158,11 +2166,13 @@ def test_contraction_script_reads_the_report_script():
 
 # E14: a sequence of probability zero with implementation="scaling" ---------
 
+# The fork's error, naming the first sequence of the case.
 ZERO_PROBABILITY = [
     "ValueError",
     (
         "forward pass failed with underflow; a sequence has probability "
-        "zero under the model (its log-probability is -inf)"
+        "zero under the model (the first at index 0; its log-probability is "
+        "-inf)"
     ),
 ]
 # The keys E14 may excuse, by the case's step.
@@ -2198,7 +2208,7 @@ def test_e14_excuses_the_probability_zero_text(tmp_path, step):
     result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E14)
     assert result.code == 1
     assert {d.key for d in result.differences} == set(E14_KEYS[step])
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E14"] == len(E14_KEYS[step])
     assert result.fired["E7"] == 0
@@ -2246,7 +2256,7 @@ def _break_e14(ref, fork, change):
 def test_e14_fails_outside_its_shape(tmp_path, change):
     ref, fork = zero_probability_pair("predict")
     key = _break_e14(ref, fork, change)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert key in {d.key for d in result.differences}
 
@@ -2255,9 +2265,825 @@ def test_e14_does_not_apply_to_a_fallback_case(tmp_path):
     ref, fork = zero_probability_pair("predict")
     for side in (ref, fork):
         side["meta"] = _underflow_meta("predict")
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert not result.fired["E14"]
+
+
+# E15: the error of an E-step after a non-finite M-step is named ----------
+
+RELEASE = "hmmcraft 0.6.0"
+# The error the reference raises where E15 applies: numpy's finiteness check,
+# called by SciPy's factorization in the E-step.
+NOT_FINITE_INPUT = ["ValueError", "array must not contain infs or NaNs"]
+NAMED_E_STEP = (
+    "weights_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 1; fit ended in the E-step of iteration 2."
+)
+NAMED_E_STEP_STREAK = (
+    "means_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 1, and every M-step since left a value that is not finite; "
+    "fit ended in the E-step of iteration 4 with covars_ not finite."
+)
+NAMED_E_STEP_HINT = (
+    "startprob_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 2; fit ended in the E-step of iteration 3. startprob_prior "
+    "has an entry below 1: the start update sets to zero each state."
+)
+
+
+def named_e_step_pair(text=NAMED_E_STEP):
+    """
+    A ``GMMHMM`` fit case: the reference's fit raised numpy's error for an
+    array not finite, the fork's the error naming the parameter; every array
+    equal.
+    """
+    ref, fork = pair(cls="GMMHMM", cov="full")
+    ref["errors"] = {"fit": list(NOT_FINITE_INPUT)}
+    fork["errors"] = {"fit": ["ValueError", text]}
+    return ref, fork
+
+
+def run_release(tmp_path, ref, fork, allow=("E15",)):
+    """Compare against a dump of this package's release 0.6.0."""
+    return run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=allow,
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+
+
+def test_e15_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E15"].reference == RELEASE
+    assert be.EXCEPTIONS["E15"].item == "hmm-craft issue 135"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [NAMED_E_STEP, NAMED_E_STEP_STREAK, NAMED_E_STEP_HINT],
+    ids=["one-m-step", "streak", "hint"],
+)
+def test_e15_excuses_the_named_e_step_error(tmp_path, text):
+    ref, fork = named_e_step_pair(text)
+    result = run_release(tmp_path / "off", ref, fork, allow=())
+    assert result.code == 1
+    assert [d.key for d in result.differences] == ["errors:fit"]
+    result = run_release(tmp_path / "on", ref, fork)
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E15": 1})
+
+
+def _break_e15(ref, fork, change):
+    """Move the pair outside E15's shape; return the key reported."""
+    text = fork["errors"]["fit"][1]
+    changed = {
+        "fork-char": text.replace("E-step", "e-step"),
+        "fork-trailing": text + "x",
+        "fork-leading": " " + text,
+        "fork-newline": text + "\n",
+        "fork-iteration": text.replace("iteration 2.", "iteration 3."),
+        "fork-iteration-word": text.replace("iteration 2.", "iteration two."),
+        "fork-name": text.replace("weights_ ", "", 1),
+        "fork-loop-end": text.replace(
+            "in the E-step of iteration 2", "after that M-step"
+        ),
+        "fork-streak-unnamed": text.replace(
+            "iteration 1;",
+            "iteration 1, and every M-step since left a value that is not "
+            "finite;",
+        ).replace("iteration 2.", "iteration 4."),
+    }
+    if change in changed:
+        fork["errors"]["fit"][1] = changed[change]
+        return "errors:fit"
+    if change == "fork-type":
+        fork["errors"]["fit"][0] = "FloatingPointError"
+        return "errors:fit"
+    if change == "fork-returns":
+        del fork["errors"]["fit"]
+        return "errors:fit"
+    if change == "reference-text":
+        ref["errors"]["fit"] = ["ValueError", "shape mismatch"]
+        return "errors:fit"
+    if change == "reference-covars":
+        ref["errors"]["fit"] = [
+            "ValueError",
+            "'covars' must be symmetric, positive-definite",
+        ]
+        return "errors:fit"
+    if change == "reference-type":
+        ref["errors"]["fit"][0] = "LinAlgError"
+        return "errors:fit"
+    if change == "one-ulp":
+        _one_ulp(fork, "means_", (1, 0))
+        return "means_"
+    # The pair on another step's error.
+    for side in (ref, fork):
+        side["errors"]["score"] = side["errors"].pop("fit")
+    return "errors:score"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fork-char",
+        "fork-trailing",
+        "fork-leading",
+        "fork-newline",
+        "fork-iteration",
+        "fork-iteration-word",
+        "fork-name",
+        "fork-loop-end",
+        "fork-streak-unnamed",
+        "fork-type",
+        "fork-returns",
+        "reference-text",
+        "reference-covars",
+        "reference-type",
+        "one-ulp",
+        "other-step",
+    ],
+)
+def test_e15_fails_outside_its_shape(tmp_path, change):
+    """Outside E15's shape the difference is reported; the same pair before
+    the change is excused, so the rule is in force."""
+    ref, fork = named_e_step_pair()
+    assert run_release(tmp_path / "intact", ref, fork).code == 0
+    key = _break_e15(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork)
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    assert key in keys
+    if key == "means_":
+        # The error is still excused; the array is not.
+        assert keys == {"means_"}
+        assert result.fired == Counter({"E15": 1})
+    else:
+        assert not result.fired["E15"]
+
+
+def test_e15_applies_only_to_a_fit_case(tmp_path):
+    ref, fork = named_e_step_pair()
+    assert run_release(tmp_path / "fit", ref, fork).code == 0
+    for side in (ref, fork):
+        side["meta"]["kind"] = "underflow"
+        side["meta"]["step"] = "fit"
+        side["meta"]["expect"] = "error"
+    result = run_release(tmp_path / "underflow", ref, fork)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"errors:fit"}
+    assert not result.fired["E15"]
+
+
+def test_e15_is_refused_against_hmmlearn(tmp_path):
+    """E15 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E15`` is refused (exit 2, no case compared)."""
+    ref, fork = named_e_step_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E15",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E15 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
+
+
+def test_e15_is_refused_against_a_build(tmp_path):
+    """A reference that is not the release, a build after it, refuses E15:
+    the exception holds against that release only."""
+    ref, fork = named_e_step_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E15",),
+        ref_env=_release_environment("0.6.0.post1"),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+
+
+# E16: the "scaling" error names the sequence of probability zero ---------
+
+# 0.6.0's error where E16 applies.
+ZERO_PROBABILITY_060 = [
+    "ValueError",
+    (
+        "forward pass failed with underflow; a sequence has probability "
+        "zero under the model (its log-probability is -inf)"
+    ),
+]
+
+
+def zero_probability_release_pair(step):
+    """
+    A ``"zero"`` underflow case against 0.6.0: both sides hold the same
+    arrays, the reference raises 0.6.0's probability-zero error in each
+    scaled step but Viterbi (or in the fit), the fork the one naming the
+    sequence.
+    """
+    ref, fork = zero_probability_pair(step)
+    ref["errors"] = {s: list(ZERO_PROBABILITY_060) for s in ref["errors"]}
+    return ref, fork
+
+
+def test_e16_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E16"].reference == RELEASE
+    assert be.EXCEPTIONS["E16"].item == "hmm-craft issue 164"
+
+
+@pytest.mark.parametrize("step", ["predict", "fit"])
+def test_e16_excuses_the_error_naming_the_sequence(tmp_path, step):
+    ref, fork = zero_probability_release_pair(step)
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15",))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == set(E14_KEYS[step])
+    result = run_release(tmp_path / "on", ref, fork, allow=("E15", "E16"))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E16": len(E14_KEYS[step])})
+
+
+def _break_e16(ref, fork, change):
+    """Move the pair outside E16's shape; return the key reported."""
+    key = "errors:scaling:score"
+    text = fork["errors"]["scaling:score"][1]
+    changed = {
+        "fork-index": text.replace("index 0", "index 1"),
+        "fork-trailing": text + "x",
+        "fork-old-text": ZERO_PROBABILITY_060[1] + " ",
+    }
+    if change in changed:
+        fork["errors"]["scaling:score"][1] = changed[change]
+        return key
+    if change == "fork-type":
+        fork["errors"]["scaling:score"][0] = "RuntimeError"
+        return key
+    if change == "fork-returns":
+        del fork["errors"]["scaling:score"]
+        fork["arrays"]["scaling:score"] = np.asarray(-np.inf)
+        return key
+    if change == "reference-hmmlearn":
+        ref["errors"]["scaling:score"] = list(UNDERFLOW)
+        return key
+    if change == "reference-text":
+        ref["errors"]["scaling:score"] = ["ValueError", "shape mismatch"]
+        return key
+    if change == "one-ulp":
+        value = fork["arrays"]["score"]
+        fork["arrays"]["score"] = np.asarray(np.nextafter(value, np.inf))
+        return "score"
+    if change == "log-step":
+        # The pair on the log twin's step, which E14 never excuses.
+        for side in (ref, fork):
+            side["errors"]["score"] = side["errors"].pop("scaling:score")
+            del side["arrays"]["score"]
+        return "errors:score"
+    # The pair on a step outside the list.
+    for side, error in ((ref, ZERO_PROBABILITY_060), (fork, ZERO_PROBABILITY)):
+        side["errors"]["scaling:decode_viterbi"] = list(error)
+        for name in list(side["arrays"]):
+            if name.startswith("scaling:decode_viterbi"):
+                del side["arrays"][name]
+    return "errors:scaling:decode_viterbi"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fork-index",
+        "fork-trailing",
+        "fork-old-text",
+        "fork-type",
+        "fork-returns",
+        "reference-hmmlearn",
+        "reference-text",
+        "one-ulp",
+        "log-step",
+        "other-step",
+    ],
+)
+def test_e16_fails_outside_its_shape(tmp_path, change):
+    """Outside E16's shape the difference is reported; the same pair before
+    the change is excused, so the rule is in force."""
+    ref, fork = zero_probability_release_pair("predict")
+    allow = ("E15", "E16")
+    assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
+    key = _break_e16(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork, allow=allow)
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    assert key in keys
+    if key == "score":
+        # The errors are still excused; the array is not.
+        assert keys == {"score"}
+        assert result.fired == Counter({"E16": len(E14_KEYS["predict"])})
+
+
+def test_e16_does_not_apply_to_a_fallback_case(tmp_path):
+    ref, fork = zero_probability_release_pair("predict")
+    for side in (ref, fork):
+        side["meta"] = _underflow_meta("predict")
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert not result.fired["E16"]
+
+
+def test_e16_is_refused_against_hmmlearn(tmp_path):
+    """E16 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E16`` is refused (exit 2, no case compared)."""
+    ref, fork = zero_probability_pair("predict")
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E16",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E16 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
+
+
+# E17: a state without mass keeps its rows --------------------------------
+
+# 0.6.0's error where E17 applies: the first state's transmat_ row is zeros.
+ROW_SUMS_060 = [
+    "ValueError",
+    "transmat_ rows must sum to 1 (got row sums of [0. 1. 1.])",
+]
+# The prediction steps 0.6.0 refused where E17 applies -> the keys each
+# records.
+E17_STEPS = {
+    "score": ("score",),
+    "decode_viterbi": ("decode_viterbi_logprob", "decode_viterbi_states"),
+    "decode_map": ("decode_map_logprob", "decode_map_states"),
+    "predict_proba": ("predict_proba",),
+    "sample": ("sample_X", "sample_states"),
+    "aic": ("aic",),
+    "bic": ("bic",),
+}
+E17_KEYS = {"transmat_"} | {
+    key
+    for step, keys in E17_STEPS.items()
+    for key in ("errors:" + step, *keys)
+}
+
+
+def _unreachable(ref, fork, data):
+    for side in (ref, fork):
+        side["meta"]["start"] = "unreachable"
+        side["meta"]["data"] = data
+
+
+def kept_row_pair(**kwargs):
+    """
+    An ``"unreachable"`` fit case against 0.6.0: the reference's
+    ``transmat_`` row 0 is all zeros and each prediction step raised 0.6.0's
+    row-sums error; the fork's row 0 is the start's, and the fork records
+    each prediction, on its side only.
+    """
+    ref, fork = pair(**kwargs)
+    _unreachable(ref, fork, "gauss3")
+    fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    ref["arrays"]["transmat_"][0] = 0.0
+    fork["arrays"]["aic"] = np.asarray(12.5)
+    fork["arrays"]["bic"] = np.asarray(20.25)
+    for step, keys in E17_STEPS.items():
+        ref["errors"][step] = list(ROW_SUMS_060)
+        for key in keys:
+            ref["arrays"].pop(key, None)
+    return ref, fork
+
+
+def kept_nan_pair(named=False):
+    """
+    An ``"unreachable"`` ``GMMHMM`` fit case against 0.6.0 whose fit raised
+    on both sides, so neither records a prediction: the reference's
+    ``transmat_`` row 0 is all zeros, the fork's all NaN. With *named*, the
+    fork raised the error E15 excuses; else the same error as the reference.
+    """
+    ref, fork = pair(cls="GMMHMM", cov="full")
+    _unreachable(ref, fork, "gmm")
+    ref["arrays"]["transmat_"][0] = 0.0
+    fork["arrays"]["transmat_"][0] = np.nan
+    ref["errors"]["fit"] = list(NOT_FINITE_INPUT)
+    fork["errors"]["fit"] = (
+        ["ValueError", NAMED_E_STEP] if named else list(NOT_FINITE_INPUT)
+    )
+    for side in (ref, fork):
+        for keys in E17_STEPS.values():
+            for key in keys:
+                side["arrays"].pop(key, None)
+    return ref, fork
+
+
+def test_e17_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E17"].reference == RELEASE
+    assert be.EXCEPTIONS["E17"].item == "hmm-craft issue 134"
+
+
+@pytest.mark.parametrize(
+    "cls, data, emission",
+    [
+        ("GaussianHMM", "gauss3", False),
+        ("GMMHMM", "gmm", False),
+        ("PoissonHMM", "pois", False),
+        ("CategoricalHMM", "cat", True),
+    ],
+    ids=["gauss3", "gmm", "pois", "cat"],
+)
+def test_e17_start_is_the_start_of_the_unreachable_cases(cls, data, emission):
+    """The rows E17 lets the fork keep are those ``build_model`` gives an
+    ``"unreachable"`` case of each family, byte for byte."""
+    model = types.SimpleNamespace()
+    case = {"cls": cls, "cov": "diag", "start": "unreachable"}
+    be._set_fixed_start(model, case, be.make_data()[data]["truth"])
+    be._move_fixed_start(model, case)
+    expected = be._e17_start("transmat_")
+    assert model.transmat_.tobytes() == expected.tobytes()
+    if emission:
+        expected = be._e17_start("emissionprob_")
+        assert model.emissionprob_.tobytes() == expected.tobytes()
+
+
+def test_e17_excuses_a_kept_row_and_the_predictions_it_allows(tmp_path):
+    ref, fork = kept_row_pair()
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == E17_KEYS
+    assert len(result.differences) == 18
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+    )
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 18})
+
+
+def test_e17_excuses_a_kept_emission_row(tmp_path):
+    """A ``CategoricalHMM`` case: the ``emissionprob_`` row 0.6.0 left all
+    zeros is excused when it is the start's, as the ``transmat_`` row, and
+    so are the predictions, symbols drawn by ``sample`` included."""
+    ref, fork = kept_row_pair(cls="CategoricalHMM")
+    _unreachable(ref, fork, "cat")
+    start = be._e17_start("emissionprob_")
+    fork["arrays"]["emissionprob_"] = np.random.RandomState(2).rand(NC, 4)
+    fork["arrays"]["emissionprob_"][0] = start[0]
+    ref["arrays"]["emissionprob_"] = fork["arrays"]["emissionprob_"].copy()
+    ref["arrays"]["emissionprob_"][0] = 0.0
+    fork["arrays"]["sample_X"] = np.array([[0], [3], [1], [2], [2]])
+    allow = ("E15", "E16", "E17")
+    result = run_release(tmp_path / "on", ref, fork, allow=allow)
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 19})
+    fork["arrays"]["emissionprob_"][0] = start[1]
+    result = run_release(tmp_path / "other-row", ref, fork, allow=allow)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"emissionprob_"}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["same-error", "E15"])
+def test_e17_excuses_a_nan_row_of_a_fit_that_raised(tmp_path, named):
+    ref, fork = kept_nan_pair(named)
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert [d.key for d in result.differences] == ["transmat_"]
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+    )
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 1, **({"E15": 1} if named else {})})
+
+
+def test_e17_needs_the_fit_error_excused_for_a_nan_row(tmp_path):
+    """Without E15, the fork's named error is reported, and the NaN row of
+    that fit with it."""
+    ref, fork = kept_nan_pair(named=True)
+    result = run_release(tmp_path, ref, fork, allow=("E16", "E17"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"errors:fit", "transmat_"}
+
+
+# The bits of a quiet NaN, of the same NaN with its sign bit set, and of a
+# NaN with another payload.
+NAN_BITS = 0x7FF8000000000000
+NEGATIVE_NAN_BITS = 0xFFF8000000000000
+OTHER_NAN_BITS = 0x7FF8000000000001
+
+
+def _set_bits(case, key, index, bits):
+    """Write the float64 of ``bits`` at ``index`` of the array ``key``."""
+    case["arrays"][key][index] = np.array([bits], np.uint64).view(np.float64)[
+        0
+    ]
+
+
+def _nan_sign_pair(ref, fork):
+    """Make entries of two arrays NaN on both sides, the fork's with the sign
+    bit set; return the keys."""
+    for key, index in (("means_", (1, 0)), ("monitor_history", (2,))):
+        _set_bits(ref, key, index, NAN_BITS)
+        _set_bits(fork, key, index, NEGATIVE_NAN_BITS)
+    return {"means_", "monitor_history"}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["same-error", "E15"])
+def test_e17_excuses_a_nan_sign_in_a_case_of_its_nan_row(tmp_path, named):
+    """Where E17 excused a NaN row, an entry that is NaN on both sides and
+    differs only in the sign bit is excused too, in any array of the case;
+    without E17 it is reported."""
+    ref, fork = kept_nan_pair(named)
+    keys = _nan_sign_pair(ref, fork)
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == keys | {"transmat_"}
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+    )
+    assert result.code == 0, result.differences
+    assert result.fired["E17"] == 1 + len(keys)
+
+
+@pytest.mark.parametrize("kept", ["nan", "start"])
+def test_e17_takes_a_nan_sign_in_another_row_only_beside_a_nan_row(
+    tmp_path, kept
+):
+    """A ``transmat_`` row NaN on both sides, the fork's with the sign bit
+    set, is excused beside a kept row turned NaN, and reported beside a kept
+    start row."""
+    ref, fork = kept_nan_pair()
+    if kept == "start":
+        fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    for index in ((1, 0), (1, 2)):
+        _set_bits(ref, "transmat_", index, NAN_BITS)
+        _set_bits(fork, "transmat_", index, NEGATIVE_NAN_BITS)
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    if kept == "nan":
+        assert result.code == 0, result.differences
+        assert result.fired == Counter({"E17": 1})
+    else:
+        assert result.code == 1
+        assert {d.key for d in result.differences} == {"transmat_"}
+
+
+def test_e17_excuses_a_nan_sign_beside_an_emission_nan_row(tmp_path):
+    """A kept ``emissionprob_`` row turned NaN is a NaN row too: beside it,
+    with ``transmat_`` keeping the start's row, a NaN that differs only in
+    the sign bit is excused."""
+    ref, fork = kept_nan_pair()
+    _unreachable(ref, fork, "cat")
+    fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    emissionprob = np.random.RandomState(2).rand(NC, 4)
+    ref["arrays"]["emissionprob_"] = emissionprob
+    fork["arrays"]["emissionprob_"] = emissionprob.copy()
+    ref["arrays"]["emissionprob_"][0] = 0.0
+    fork["arrays"]["emissionprob_"][0] = np.nan
+    keys = _nan_sign_pair(ref, fork)
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 2 + len(keys)})
+
+
+@pytest.mark.parametrize("emission", ["sign-only", "kept-start-row"])
+def test_e17_takes_a_nan_sign_in_emissionprob_beside_a_transmat_nan_row(
+    tmp_path, emission
+):
+    """Beside a ``transmat_`` row turned NaN, an ``emissionprob_`` row NaN on
+    both sides, the fork's with the sign bit set, is excused, whether or not
+    another of its rows is a kept start row; without the NaN row it is
+    reported."""
+    ref, fork = kept_nan_pair()
+    _unreachable(ref, fork, "cat")
+    emissionprob = np.random.RandomState(2).rand(NC, 4)
+    ref["arrays"]["emissionprob_"] = emissionprob
+    fork["arrays"]["emissionprob_"] = emissionprob.copy()
+    if emission == "kept-start-row":
+        ref["arrays"]["emissionprob_"][0] = 0.0
+        start = be._e17_start("emissionprob_")
+        fork["arrays"]["emissionprob_"][0] = start[0]
+    for index in ((2, 1), (2, 3)):
+        _set_bits(ref, "emissionprob_", index, NAN_BITS)
+        _set_bits(fork, "emissionprob_", index, NEGATIVE_NAN_BITS)
+    allow = ("E15", "E16", "E17")
+    result = run_release(tmp_path / "nan-row", ref, fork, allow=allow)
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 2})
+    fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    result = run_release(tmp_path / "start-row", ref, fork, allow=allow)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"emissionprob_"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "nan-and-finite",
+        "finite-sign",
+        "other-payload",
+        "same-sign-other-payload",
+        "one-ulp",
+    ],
+)
+def test_e17_reports_more_than_a_nan_sign(tmp_path, change):
+    """In a case of E17's NaN row, an entry NaN on one side and finite on
+    the other, a finite entry of the other sign, NaN on both with another
+    payload, or any other change, is reported; the NaN row is still
+    excused."""
+    ref, fork = kept_nan_pair()
+    _nan_sign_pair(ref, fork)
+    if change == "nan-and-finite":
+        fork["arrays"]["means_"][1, 0] = 0.5
+    elif change == "finite-sign":
+        ref["arrays"]["means_"][1, 0] = 0.5
+        fork["arrays"]["means_"][1, 0] = -0.5
+    elif change == "other-payload":
+        _set_bits(fork, "means_", (1, 0), OTHER_NAN_BITS | NEGATIVE_NAN_BITS)
+    elif change == "same-sign-other-payload":
+        _set_bits(fork, "means_", (1, 0), OTHER_NAN_BITS)
+    else:
+        _one_ulp(fork, "means_", (0, 0))
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"means_"}
+    assert result.fired["E17"] == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["fit-returned", "kept-start-row", "not-unreachable", "no-row-moved"],
+)
+def test_e17_reports_a_nan_sign_outside_its_nan_row(tmp_path, case):
+    """A NaN that differs only in the sign bit is reported where E17's NaN
+    row did not apply: a fit that returned, a fit that raised whose kept
+    row is the start's, a case E17 does not cover, and a case whose rows are
+    equal."""
+    if case == "fit-returned":
+        ref, fork = kept_row_pair()
+    elif case == "kept-start-row":
+        ref, fork = kept_nan_pair()
+        start = be._e17_start("transmat_")
+        fork["arrays"]["transmat_"][0] = start[0]
+    elif case == "not-unreachable":
+        ref, fork = kept_nan_pair()
+        for side in (ref, fork):
+            side["meta"]["start"] = "fixed"
+    else:
+        ref, fork = kept_nan_pair()
+        ref["arrays"]["transmat_"] = fork["arrays"]["transmat_"].copy()
+    keys = _nan_sign_pair(ref, fork)
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 1
+    reported = {d.key for d in result.differences}
+    assert keys <= reported
+    assert reported - keys <= {"transmat_"}
+
+
+def _break_e17(ref, fork, change):
+    """Move the pair outside E17's shape; return the key reported."""
+    transmat = fork["arrays"]["transmat_"]
+    if change == "one-ulp-kept-row":
+        transmat[0, 1] = np.nextafter(transmat[0, 1], np.inf)
+        return "transmat_"
+    if change == "one-ulp-other-row":
+        transmat[1, 0] = np.nextafter(transmat[1, 0], np.inf)
+        return "transmat_"
+    if change == "reference-row-not-zero":
+        ref["arrays"]["transmat_"][0, 2] = 5e-324
+        return "transmat_"
+    if change == "reference-row-negative-zero":
+        ref["arrays"]["transmat_"][0, 1] = -0.0
+        return "transmat_"
+    if change == "fork-row-uniform":
+        transmat[0] = 1 / 3
+        return "transmat_"
+    if change == "fork-row-nan-without-fit-error":
+        transmat[0] = np.nan
+        return "transmat_"
+    if change == "reference-error-text":
+        ref["errors"]["score"] = [
+            "ValueError",
+            "transmat_ rows must sum to 1 (got row sums of [1. 0. 1.])",
+        ]
+        return "errors:score"
+    if change == "fork-prediction-error":
+        # The score is still recorded: the error alone is outside the shape.
+        fork["errors"]["score"] = ["ValueError", "score refused"]
+        return "errors:score"
+    if change == "fork-score-nan":
+        fork["arrays"]["score"] = np.asarray(np.nan)
+        return "score"
+    if change == "fork-state-out-of-range":
+        fork["arrays"]["decode_viterbi_states"][0] = NC
+        return "decode_viterbi_states"
+    if change == "fork-key-missing":
+        del fork["arrays"]["decode_map_states"]
+        return "errors:decode_map"
+    if change == "start-fixed":
+        for side in (ref, fork):
+            side["meta"]["start"] = "fixed"
+        return "transmat_"
+    if change == "data-lr-gauss3":
+        for side in (ref, fork):
+            side["meta"]["data"] = "lr-gauss3"
+        return "transmat_"
+    if change == "kind-underflow":
+        for side in (ref, fork):
+            side["meta"].update(kind="underflow", step="fit", expect="error")
+        return "transmat_"
+    # one-ulp-means
+    _one_ulp(fork, "means_", (1, 0))
+    return "means_"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "one-ulp-kept-row",
+        "one-ulp-other-row",
+        "reference-row-not-zero",
+        "reference-row-negative-zero",
+        "fork-row-uniform",
+        "fork-row-nan-without-fit-error",
+        "reference-error-text",
+        "fork-prediction-error",
+        "fork-score-nan",
+        "fork-state-out-of-range",
+        "fork-key-missing",
+        "start-fixed",
+        "data-lr-gauss3",
+        "kind-underflow",
+        "one-ulp-means",
+    ],
+)
+def test_e17_fails_outside_its_shape(tmp_path, change):
+    """Outside E17's shape the difference is reported; the same pair before
+    the change is excused, so the rule is in force."""
+    ref, fork = kept_row_pair()
+    allow = ("E15", "E16", "E17")
+    assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
+    key = _break_e17(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork, allow=allow)
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    assert key in keys
+    if key == "means_":
+        # The rows and the predictions are still excused; the array is not.
+        assert keys == {"means_"}
+        assert result.fired == Counter({"E17": 18})
+    elif key == "transmat_":
+        # Without the kept row, no prediction is excused either.
+        assert keys == E17_KEYS
+        assert not result.fired["E17"]
+
+
+def test_e17_is_refused_against_hmmlearn(tmp_path):
+    """E17 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E17`` is refused (exit 2, no case compared)."""
+    ref, fork = kept_row_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E17",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E17 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
+
+
+def test_e17_is_refused_against_a_build(tmp_path):
+    """A reference that is not the release, a build after it, refuses E17:
+    the exception holds against that release only."""
+    ref, fork = kept_row_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E17",),
+        ref_env=_release_environment("0.6.0.post1"),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
 
 
 # E8: a PoissonHMM fit with a prior ---------------------------------------
@@ -2340,7 +3166,7 @@ def test_e8_excuses_a_poisson_fit_with_a_prior_only_when_allowed(tmp_path):
     assert result.code == 1
     assert not result.fired["E8"]
     assert {d.key for d in result.differences} >= set(E8_MOVED)
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E8"] == len(E8_MOVED)
     assert result.examples["E8"] == ["p"]
@@ -2387,7 +3213,7 @@ def test_e8_fails_outside_its_shape(tmp_path, change, key):
     """
     ref, fork = poisson_prior_pair()
     _break_e8(ref, fork, change)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     keys = {d.key for d in result.differences}
     if key == "E8":
@@ -2409,7 +3235,7 @@ def test_e8_does_not_apply_to_a_poisson_fit_without_a_prior(tmp_path, zero):
     zero, as a scalar or an array, or ``None``.
     """
     ref, fork = poisson_prior_pair(prior=zero, weight=zero)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert not result.fired["E8"]
 
@@ -2418,7 +3244,7 @@ def test_e8_does_not_apply_to_another_class(tmp_path):
     ref, fork = poisson_prior_pair()
     for side in (ref, fork):
         side["meta"]["cls"] = "GaussianHMM"
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert not result.fired["E8"]
 
@@ -2431,7 +3257,7 @@ def test_e8_does_not_apply_to_a_pickled_model(tmp_path):
     fork["arrays"] = {
         k: fork["arrays"][k] for k in ("score", "predict_proba", "lambdas_")
     }
-    result = run(tmp_path, [ref], [fork_fit, fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork_fit, fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.case for d in result.differences} == {"pickled:p"}
     assert not result.fired["E8"]
@@ -2440,7 +3266,7 @@ def test_e8_does_not_apply_to_a_pickled_model(tmp_path):
 def test_e8_stays_silent_when_the_two_fits_are_equal(tmp_path):
     ref = poisson_case()
     fork = with_occupancy(copy.deepcopy(ref))
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E8"]
 
@@ -2494,7 +3320,7 @@ def test_e9_excuses_the_global_generator_of_a_gmm_fit_only_when_allowed(
     assert result.code == 1
     assert {d.key for d in result.differences} == GLOBAL_KEYS
     assert not result.fired["E9"]
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E9"] == 2
     assert result.examples["E9"] == ["g"]
@@ -2589,7 +3415,7 @@ def test_e9_fails_outside_its_shape(tmp_path, change, keys, fired):
     """
     ref, fork = gmm_fit_pair()
     _break_e9(ref, fork, change)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
     assert result.fired["E9"] == fired
@@ -2602,7 +3428,7 @@ def test_e9_does_not_apply_to_a_pickled_model(tmp_path):
     fork["arrays"] = {
         k: fork["arrays"][k] for k in ("score", "means_", *GLOBAL_KEYS)
     }
-    result = run(tmp_path, [ref], [fork_fit, fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork_fit, fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.case for d in result.differences} == {"pickled:g"}
     assert {d.key for d in result.differences} == GLOBAL_KEYS
@@ -2612,7 +3438,7 @@ def test_e9_does_not_apply_to_a_pickled_model(tmp_path):
 def test_e9_stays_silent_when_the_two_fits_are_equal(tmp_path):
     ref, _ = gmm_fit_pair()
     fork = with_occupancy(copy.deepcopy(ref))
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E9"]
 
@@ -2665,7 +3491,7 @@ def test_e10_excuses_the_weights_of_every_state_only_when_allowed(
     assert result.code == 1
     assert {d.key for d in result.differences} == {"aic", "bic"}
     assert not result.fired["E10"]
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E10"] == 2
     assert result.examples["E10"] == ["g"]
@@ -2677,7 +3503,7 @@ def test_e10_excuses_a_pickled_model(tmp_path):
     pickled = copy.deepcopy(fork)
     pickled["meta"] = dict(fork["meta"], name="pickled:g", kind="pickled")
     pickled["arrays"] = {k: fork["arrays"][k] for k in ("score", "aic", "bic")}
-    result = run(tmp_path, [ref], [fork, pickled], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork, pickled], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E10"] == 4
     assert result.examples["E10"] == ["g", "pickled:g"]
@@ -2751,7 +3577,7 @@ def test_e10_fails_outside_its_shape(tmp_path, change, keys, fired):
     """
     ref, fork = gmm_criteria_pair()
     _break_e10(ref, fork, change)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
     assert result.fired["E10"] == fired
@@ -2769,11 +3595,11 @@ def test_e10_excuses_nothing_where_its_term_is_zero(
     free scalars are two differences that E10 does not excuse.
     """
     ref, fork = gmm_criteria_pair(n_components, n_mix)
-    result = run(tmp_path / "equal", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "equal", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E10"]
     fork["arrays"].update(_criteria(ref["arrays"]["score"], N_REF + 2))
-    result = run(tmp_path / "more", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "more", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == {"aic", "bic"}
     assert not result.fired["E10"]
@@ -2783,7 +3609,7 @@ def test_e10_stays_silent_when_the_two_fits_are_equal(tmp_path):
     """Equal ``aic`` and ``bic`` are equal, not excused."""
     ref, _ = gmm_criteria_pair()
     fork = with_occupancy(copy.deepcopy(ref))
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E10"]
 
@@ -2842,7 +3668,7 @@ def test_e11_compares_a_monitor_case_with_its_twin_only_when_allowed(
         ("m", key) for key in E11_MOVED
     }
     assert not result.fired["E11"]
-    result = run(tmp_path / "on", ref, fork, allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", ref, fork, allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E11"] == 1
     assert result.examples["E11"] == ["m"]
@@ -2906,7 +3732,7 @@ def test_e11_fails_outside_its_shape(tmp_path, change, keys, fired):
     """
     ref, fork = monitor_cases()
     _break_e11(ref, fork, change)
-    result = run(tmp_path, ref, fork, allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, ref, fork, allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.case for d in result.differences} == {"m"}
     assert {d.key for d in result.differences} == keys
@@ -2925,17 +3751,13 @@ def test_e11_compares_a_pickled_model_with_its_own_reference(tmp_path):
     """
     ref, fork = monitor_cases()
     pickled = _pickled(ref[1])
-    result = run(
-        tmp_path / "ok", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path / "ok", ref, [*fork, pickled], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E11"] == 1
     assert result.examples["E11"] == ["m"]
     value = pickled["arrays"]["score"]
     pickled["arrays"]["score"] = np.nextafter(value, np.inf)
-    result = run(
-        tmp_path / "ulp", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path / "ulp", ref, [*fork, pickled], allow=ALL_HMMLEARN)
     assert [(d.case, d.key) for d in result.differences] == [
         ("pickled:m", "score")
     ]
@@ -3103,7 +3925,7 @@ def test_e12_excuses_the_seed_and_the_generator_only_when_allowed(
         *GENERATOR_KEYS,
     }
     assert not result.fired["E12"]
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E12"] == 4
     assert result.examples["E12"] == ["d"]
@@ -3154,7 +3976,7 @@ def test_e12_fails_outside_its_shape(tmp_path, change, keys):
     ref = discrete_case()
     fork = as_fork(ref)
     _break_e12(ref, fork, change)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
 
@@ -3167,9 +3989,7 @@ def test_e12_does_not_apply_to_a_pickled_model(tmp_path):
     ref = discrete_case()
     pickled = _pickled(ref)
     pickled["params"]["random_state"] = be.MODEL_SEED
-    result = run(
-        tmp_path, [ref], [as_fork(ref), pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path, [ref], [as_fork(ref), pickled], allow=ALL_HMMLEARN)
     assert [(d.case, d.key) for d in result.differences] == [
         ("pickled:d", "params:random_state")
     ]
@@ -3186,11 +4006,11 @@ def test_e12_excuses_the_generator_of_a_fit_that_raised_in_both(tmp_path):
     ref["params"] = None
     fork = as_fork(ref)
     del fork["arrays"]["state_occupancy_"]
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E12"] == 3
     fork["errors"] = {"fit": ["ValueError", "other"]}
-    result = run(tmp_path / "err", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "err", [ref], [fork], allow=ALL_HMMLEARN)
     assert [d.key for d in result.differences] == ["errors:fit"]
 
 
@@ -3210,7 +4030,7 @@ def test_e12_excuses_n_trials_left_none_only_when_allowed(tmp_path):
     ref, fork = multinomial_pair()
     result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E12)
     assert "params:n_trials" in {d.key for d in result.differences}
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E12"] == 5
 
@@ -3234,7 +4054,7 @@ def test_e12_n_trials_fails_outside_its_shape(tmp_path, change):
             del side["meta"]["n_trials"]
     else:
         fork["params"]["n_trials"] = be.N_TRIALS
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert [d.key for d in result.differences] == ["params:n_trials"]
 
 
@@ -3263,7 +4083,7 @@ def test_e12_excuses_a_sample_drawn_from_the_seed_only_when_allowed(tmp_path):
     ref, fork = sample_pair()
     result = run(tmp_path / "off", [ref], [fork], allow=ALL_BUT_E12)
     assert set(SAMPLE_KEYS) <= {d.key for d in result.differences}
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E12"] == 6
 
@@ -3308,7 +4128,7 @@ def test_e12_sample_fails_outside_its_shape(tmp_path, change, keys):
     else:
         for side in (ref, fork):
             del side["meta"]["build"]
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
     if change == "reference-repeats":
@@ -3339,7 +4159,7 @@ def test_e12_requires_a_sample_case_to_show_the_move(tmp_path, cls):
         sample_unseeded_states=rs.randint(0, NC, 5),
     )
     fork = with_occupancy(copy.deepcopy(ref))
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     texts = sorted(d.text for d in result.differences)
     assert {d.key for d in result.differences} == {"E12"}
     assert len(texts) == (2 if cls == "MultinomialHMM" else 1)
@@ -3382,7 +4202,7 @@ def test_e12_compares_a_refit_case_with_its_twin_only_when_allowed(tmp_path):
         "params:random_state",
         *GENERATOR_KEYS,
     }
-    result = run(tmp_path / "on", ref, fork, allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", ref, fork, allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E12"] == 8
     assert sorted(result.examples["E12"]) == ["r", "t"]
@@ -3434,7 +4254,7 @@ def test_e12_refit_fails_outside_its_shape(tmp_path, change, keys):
     """
     ref, fork = refit_cases()
     _break_e12_refit(ref, fork, change)
-    result = run(tmp_path, ref, fork, allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, ref, fork, allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.case for d in result.differences} == {"r"}
     assert {d.key for d in result.differences} == keys
@@ -3449,15 +4269,11 @@ def test_e12_compares_a_pickled_refit_model_with_its_own_reference(tmp_path):
     """
     ref, fork = refit_cases()
     pickled = _pickled(ref[1])
-    result = run(
-        tmp_path / "ok", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path / "ok", ref, [*fork, pickled], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     value = pickled["arrays"]["score"]
     pickled["arrays"]["score"] = np.nextafter(value, np.inf)
-    result = run(
-        tmp_path / "ulp", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path / "ulp", ref, [*fork, pickled], allow=ALL_HMMLEARN)
     assert [(d.case, d.key) for d in result.differences] == [
         ("pickled:r", "score")
     ]
@@ -3731,7 +4547,7 @@ def test_e13_excuses_the_priors_as_passed_only_when_allowed(tmp_path, cov):
         "params:" + name for name in GMM_PRIORS
     }
     assert not result.fired["E13"]
-    result = run(tmp_path / "on", [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E13"] == 5
     assert result.examples["E13"] == ["g"]
@@ -3750,9 +4566,7 @@ def test_e13_excuses_arrays_passed_at_another_shape(tmp_path):
         covars_weight=[[6.0]] * NC,
     )
     ref = as_stored_priors(fork)
-    result = run(
-        tmp_path, [ref], [with_occupancy(fork)], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path, [ref], [with_occupancy(fork)], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E13"] == 5
 
@@ -3805,7 +4619,7 @@ def test_e13_fails_outside_its_shape(tmp_path, change, keys):
     """
     ref, fork = gmm_prior_pair("full")
     _break_e13(ref, fork, change)
-    result = run(tmp_path, [ref], [fork], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.key for d in result.differences} == keys
 
@@ -3818,7 +4632,7 @@ def test_e13_does_not_apply_to_a_pickled_model(tmp_path):
     ref, fork = gmm_prior_pair()
     pickled = _pickled(ref)
     pickled["params"]["covars_weight"] = None
-    result = run(tmp_path, [ref], [fork, pickled], allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, [ref], [fork, pickled], allow=ALL_HMMLEARN)
     assert [(d.case, d.key) for d in result.differences] == [
         ("pickled:g", "params:covars_weight")
     ]
@@ -3874,7 +4688,7 @@ def test_e13_compares_a_leftover_case_with_its_twin_only_when_allowed(
         *E13_MOVED,
         *("params:" + name for name in GMM_PRIORS),
     }
-    result = run(tmp_path / "on", ref, fork, allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path / "on", ref, fork, allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E13"] == 10
     assert sorted(result.examples["E13"]) == ["l", "t"]
@@ -3934,7 +4748,7 @@ def test_e13_leftover_fails_outside_its_shape(tmp_path, change, keys):
     """
     ref, fork = leftover_cases()
     _break_e13_leftover(ref, fork, change)
-    result = run(tmp_path, ref, fork, allow=tuple(be.EXCEPTIONS))
+    result = run(tmp_path, ref, fork, allow=ALL_HMMLEARN)
     assert result.code == 1
     assert {d.case for d in result.differences} == {"l"}
     assert {d.key for d in result.differences} == keys
@@ -3951,15 +4765,11 @@ def test_e13_compares_a_pickled_leftover_model_with_its_own_reference(
     """
     ref, fork = leftover_cases()
     pickled = _pickled(ref[1])
-    result = run(
-        tmp_path / "ok", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path / "ok", ref, [*fork, pickled], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     value = pickled["arrays"]["score"]
     pickled["arrays"]["score"] = np.nextafter(value, np.inf)
-    result = run(
-        tmp_path / "ulp", ref, [*fork, pickled], allow=tuple(be.EXCEPTIONS)
-    )
+    result = run(tmp_path / "ulp", ref, [*fork, pickled], allow=ALL_HMMLEARN)
     assert [(d.case, d.key) for d in result.differences] == [
         ("pickled:l", "score")
     ]
@@ -4096,10 +4906,10 @@ def _fit_named(case):
 
 
 def test_named_families_carry_their_release():
-    """The cases of 0.6.0's branches follow every other case, each family
-    with its count, each case naming 0.6.0: hmmlearn's dump and an older
-    release's leave them out, 0.6.0's and a build between releases run
-    them."""
+    """The cases of 0.6.0's branches, and those added to show a change named
+    against 0.6.0, follow every other case, each family with its count,
+    each case naming 0.6.0: hmmlearn's dump and an older release's leave
+    them out, 0.6.0's and a build between releases run them."""
     cases = be.build_cases()
     named = [c for c in cases if c.get("family") in NAMED_FAMILIES]
     assert Counter(c["family"] for c in named) == NAMED_FAMILIES
@@ -4176,15 +4986,34 @@ def test_weight_below_zero_is_clipped(case):
 def test_fit_left_not_finite_raises_once_its_loop_ends(case):
     """A fit whose M-steps leave a value that is not finite raises after
     its loop, every iteration run; one whose E-step cannot use them (a
-    full or tied mixture) raises there, at the second iteration."""
+    full or tied mixture) raises there, at the second iteration, naming
+    the value and that E-step, with the E-step's error as its cause."""
     _, model, error = _fit_named(case)
     assert error is not None
     if case["cov"] in ("full", "tied"):
-        assert "not finite (NaN or infinite)" not in str(error)
+        assert re.search(
+            r"^\w+ was not finite \(NaN or infinite\) after the M-step of "
+            r"iteration 1; fit ended in the E-step of iteration 2\.$",
+            str(error),
+        )
+        assert isinstance(error.__cause__, ValueError)
         assert len(model.monitor_.history) == 1
     else:
         assert "not finite (NaN or infinite) after the M-step" in str(error)
         assert len(model.monitor_.history) == be.N_ITER
+
+
+@pytest.mark.parametrize("case", _named("kept-rows"), ids=lambda c: c["name"])
+def test_kept_rows_keep_the_start_rows_of_the_state_without_mass(case):
+    """The first state of a ``CategoricalHMM`` case gets no posterior mass:
+    it keeps its start rows of ``transmat_`` and ``emissionprob_``, the rows
+    E17 excuses, and the fit returns."""
+    start, model, error = _fit_named(case)
+    assert error is None
+    for name in ("transmat_", "emissionprob_"):
+        row = np.asarray(getattr(model, name))[0]
+        assert row.tobytes() == np.asarray(getattr(start, name))[0].tobytes()
+        assert row.tobytes() == be._e17_start(name)[0].tobytes()
 
 
 @pytest.mark.parametrize(

@@ -20,6 +20,7 @@ from hmmcraft import (
     vhmm,
 )
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
+from hmmcraft.utils import normalize
 
 from .test_sequence_lengths import new_hmm
 
@@ -2501,11 +2502,12 @@ UNDERFLOW_TEXT = (
     "forward pass failed with underflow; consider using "
     "implementation='log' instead"
 )
-# The error raised in its place when the log functions give the sequence a
-# log-probability of -inf.
+# The error raised in its place when the log functions give a sequence a
+# log-probability of -inf, with the index of the first such sequence of X to
+# fill in.
 ZERO_PROBABILITY_TEXT = (
     "forward pass failed with underflow; a sequence has probability zero "
-    "under the model (its log-probability is -inf)"
+    "under the model (the first at index {}; its log-probability is -inf)"
 )
 
 
@@ -2836,7 +2838,13 @@ def test_scaling_underflow_flag_is_cleared_when_accumulation_raises():
 
 # The attributes the E-step sets on the model while it runs.
 E_STEP_ATTRIBUTES = frozenset(
-    ("_estep_values", "_estep_factors", "_accumulate_as_log", "_estep_xi_sum")
+    (
+        "_estep_values",
+        "_estep_factors",
+        "_accumulate_as_log",
+        "_estep_xi_sum",
+        "_estep_zero",
+    )
 )
 COPIERS = {
     "pickle": lambda model: pickle.loads(pickle.dumps(model)),
@@ -2880,8 +2888,8 @@ def _assert_same_state(copied, model):
 @pytest.mark.parametrize("name", PICKLE_CASES)
 def test_a_state_holding_e_step_attributes_loads_without_them(name):
     """
-    A pickled state holding the four attributes the E-step sets while it
-    runs, as one written during ``fit`` by hmm-craft 0.5.0 could, loads
+    A pickled state holding every attribute the E-step sets while it runs
+    (one written during ``fit`` by hmm-craft 0.5.0 could hold four), loads
     without them and without changing the caller's dict, and the loaded
     model fits and scores as a new model given the same parameters.
     """
@@ -2896,7 +2904,9 @@ def test_a_state_holding_e_step_attributes_loads_without_them(name):
         _estep_factors=factors,
         _accumulate_as_log=True,
         _estep_xi_sum=np.ones((fitted.n_components, fitted.n_components)),
+        _estep_zero=[0],
     )
+    assert set(state) >= E_STEP_ATTRIBUTES
     given = dict(state)
     loaded = type(fitted).__new__(type(fitted))
     loaded.__setstate__(state)
@@ -2982,58 +2992,135 @@ def _impossible(implementation="scaling"):
 IMPOSSIBLE = np.array([[0], [1], [2], [1], [0]])
 
 
-@pytest.mark.parametrize("lengths", [None, [2, 5]], ids=["alone", "second"])
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda h, X, n: h.score(X, n),
-        lambda h, X, n: h.score_samples(X, n),
-        lambda h, X, n: h.predict_proba(X, n),
-        lambda h, X, n: h.predict_proba(X, n, filtered=True),
-        lambda h, X, n: h.decode(X, n, algorithm="map"),
-        lambda h, X, n: h.aic(X, n),
-        lambda h, X, n: h.fit(X, n),
-    ],
-    ids=[
-        "score",
-        "score_samples",
-        "predict_proba",
-        "predict_proba-filtered",
-        "decode-map",
-        "aic",
-        "fit",
-    ],
-)
-def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
-    call, lengths, caplog
-):
+# The calls that raise under implementation="scaling" for an impossible
+# sequence.
+SCALING_ZERO_CALLS = {
+    "score": lambda h, X, n: h.score(X, n),
+    "score_samples": lambda h, X, n: h.score_samples(X, n),
+    "predict_proba": lambda h, X, n: h.predict_proba(X, n),
+    "predict_proba-filtered": (
+        lambda h, X, n: h.predict_proba(X, n, filtered=True)
+    ),
+    "decode-map": lambda h, X, n: h.decode(X, n, algorithm="map"),
+    "aic": lambda h, X, n: h.aic(X, n),
+    "fit": lambda h, X, n: h.fit(X, n),
+}
+
+
+def _assert_scaling_zero_error(call, X, lengths, index, caplog):
     """
-    A sequence the log functions give a log-probability of -inf raises a
-    ValueError that starts with the kernel's underflow text and says the
-    sequence has probability zero, with the kernel's error as its cause and
-    no warning or log record of probability zero first.
+    ``call`` of ``_impossible()`` on ``X`` raises the ValueError naming the
+    sequence at ``index``, the kernel's error its cause, and logs no record
+    of probability zero first.
     """
-    X = (
-        IMPOSSIBLE
-        if lengths is None
-        else np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE])
-    )
     h = _impossible()
+    text = ZERO_PROBABILITY_TEXT.format(index)
     with (
         caplog.at_level("WARNING", logger="hmmcraft.base"),
-        pytest.raises(
-            ValueError, match=re.escape(ZERO_PROBABILITY_TEXT)
-        ) as info,
+        pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as info,
     ):
         call(h, X, lengths)
     assert type(info.value) is ValueError
-    assert str(info.value) == ZERO_PROBABILITY_TEXT
+    assert str(info.value) == text
     assert base._is_scaling_underflow(info.value)
     cause = info.value.__cause__
     assert type(cause) is ValueError
     assert str(cause) == UNDERFLOW_TEXT
     assert _zero_records(caplog) == []
     assert "_accumulate_as_log" not in vars(h)
+
+
+@pytest.mark.parametrize("lengths", [None, [2, 5]], ids=["alone", "second"])
+@pytest.mark.parametrize(
+    "call", list(SCALING_ZERO_CALLS.values()), ids=list(SCALING_ZERO_CALLS)
+)
+def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
+    call, lengths, caplog
+):
+    """
+    A sequence the log functions give a log-probability of -inf raises a
+    ValueError that starts with the kernel's underflow text, says the
+    sequence has probability zero and gives its index among the sequences
+    of ``X`` (0 alone, 1 after a possible one), with the kernel's error as
+    its cause and no warning or log record of probability zero first.
+    """
+    X = (
+        IMPOSSIBLE
+        if lengths is None
+        else np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE])
+    )
+    index = 0 if lengths is None else 1
+    _assert_scaling_zero_error(call, X, lengths, index, caplog)
+
+
+@pytest.mark.parametrize(
+    "call", list(SCALING_ZERO_CALLS.values()), ids=list(SCALING_ZERO_CALLS)
+)
+def test_scaling_probability_zero_names_the_first_such_sequence(call, caplog):
+    """
+    Of four sequences, two possible ones then two impossible ones, the
+    error names index 2, the first impossible one.
+    """
+    X = np.concatenate(
+        [IMPOSSIBLE[:2], IMPOSSIBLE[:2], IMPOSSIBLE, IMPOSSIBLE]
+    )
+    _assert_scaling_zero_error(call, X, [2, 2, 5, 5], 2, caplog)
+
+
+class _OtherValueError(ValueError):
+    pass
+
+
+def _caused(error, cause):
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda u: _caused(ValueError(base._ZERO_PROBABILITY), None),
+        lambda u: _caused(
+            ValueError(base._ZERO_PROBABILITY), ValueError(UNDERFLOW_TEXT)
+        ),
+        lambda u: _caused(ValueError(UNDERFLOW_TEXT), u),
+        lambda u: _caused(ValueError(base._ZERO_PROBABILITY + "."), u),
+        lambda u: _caused(_OtherValueError(base._ZERO_PROBABILITY), u),
+    ],
+    ids=[
+        "no-cause",
+        "another-underflow",
+        "other-text",
+        "longer-text",
+        "subclass",
+    ],
+)
+def test_only_the_probability_zero_error_of_that_underflow_is_renamed(build):
+    """
+    ``_raise_naming_the_sequence`` returns, leaving the caller to raise the
+    error as it is, unless the error is a ``ValueError`` (not a subclass)
+    whose whole message is the unindexed probability-zero text and whose
+    cause is the very underflow error given.
+    """
+    underflow = ValueError(UNDERFLOW_TEXT)
+    assert (
+        base._raise_naming_the_sequence(build(underflow), underflow, 3) is None
+    )
+
+
+def test_the_probability_zero_error_of_that_underflow_is_renamed():
+    """
+    The probability-zero error caused by the underflow given is raised again
+    as a ``ValueError`` naming the index, with that underflow as its cause.
+    """
+    underflow = ValueError(UNDERFLOW_TEXT)
+    error = _caused(ValueError(base._ZERO_PROBABILITY), underflow)
+    text = ZERO_PROBABILITY_TEXT.format(3)
+    with pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as raised:
+        base._raise_naming_the_sequence(error, underflow, 3)
+    assert type(raised.value) is ValueError
+    assert str(raised.value) == text
+    assert raised.value.__cause__ is underflow
 
 
 def _underflow_records(caplog):
@@ -3353,6 +3440,135 @@ def test_a_nan_log_likelihood_is_not_probability_zero(caplog):
     assert info.value.__cause__ is None
 
 
+# The cycle fitted on two sequences, the second of probability zero: the first
+# M-step divides 0 by 0 in startprob_, and every M-step after it.
+CYCLE_FIT_X = np.concatenate(
+    [np.tile(CYCLE_POSSIBLE, (5, 1)), CYCLE_IMPOSSIBLE]
+)
+CYCLE_FIT_LENGTHS = [15, 2]
+CYCLE_FIT_ZERO_TEXT = (
+    "startprob_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 1, and every M-step since left a value that is not finite; "
+    "fit ended at iteration 10 with startprob_ not finite. In the E-step of "
+    "iteration 1, a sequence had probability zero under the model (the "
+    "first at index 1; its log-probability was -inf)."
+)
+START_PRIOR_HINT = (
+    " startprob_prior has an entry below 1: the start update sets to zero "
+    "each state whose start probability is 0 and each state in which no "
+    "more sequences are expected to start than 1 minus its prior, and has "
+    "nothing to normalize when that is every state."
+)
+
+
+def _cycle_with_start_prior(implementation):
+    h = _cycle(implementation)
+    h.startprob_prior = 0.5
+    return h
+
+
+# id, implementation, model, call, its message, the text of its cause or
+# None.
+CYCLE_FIT_ZERO_CASES = [
+    ("log-fit", "log", _cycle, "fit", CYCLE_FIT_ZERO_TEXT, None),
+    (
+        "log-fit-startprob_prior",
+        "log",
+        _cycle_with_start_prior,
+        "fit",
+        CYCLE_FIT_ZERO_TEXT + START_PRIOR_HINT,
+        None,
+    ),
+    (
+        "scaling-score_samples",
+        "scaling",
+        _cycle,
+        "score_samples",
+        ZERO_PROBABILITY_TEXT.format(1),
+        UNDERFLOW_TEXT,
+    ),
+    (
+        "scaling-fit",
+        "scaling",
+        _cycle,
+        "fit",
+        ZERO_PROBABILITY_TEXT.format(1),
+        UNDERFLOW_TEXT,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "implementation, build, call, message, cause",
+    [case[1:] for case in CYCLE_FIT_ZERO_CASES],
+    ids=[case[0] for case in CYCLE_FIT_ZERO_CASES],
+)
+def test_fit_and_scaling_name_the_sequence_of_probability_zero(
+    implementation, build, call, message, cause
+):
+    """
+    The cycle on two sequences, the second of probability zero. Under
+    ``"log"``, ``fit`` raises the ``ValueError`` naming ``startprob_``, then
+    the iteration whose E-step gave that sequence a log-probability of -inf
+    and its index, before the sentence on a start prior below 1. Under
+    ``"scaling"``, ``score_samples`` and ``fit`` raise the ``ValueError``
+    naming the sequence by its index, the kernel's underflow error its
+    cause. The model keeps no E-step attribute. Error state
+    ``all="ignore"``: the M-step divides 0 by 0.
+    """
+    model = build(implementation)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=rf"^{re.escape(message)}$") as raised,
+    ):
+        getattr(model, call)(CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
+    assert type(raised.value) is ValueError
+    assert str(raised.value) == message
+    found = raised.value.__cause__
+    assert (None if found is None else str(found)) == cause
+    assert "_estep_zero" not in vars(model)
+
+
+def test_log_fit_names_the_first_of_two_sequences_of_probability_zero():
+    """
+    Under ``"log"``, with the sequences at index 1 and 3 of four of
+    probability zero, ``fit``'s error names index 1. Error state
+    ``all="ignore"``.
+    """
+    X = np.concatenate([CYCLE_FIT_X, CYCLE_POSSIBLE, CYCLE_IMPOSSIBLE])
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(
+            ValueError, match=rf"^{re.escape(CYCLE_FIT_ZERO_TEXT)}$"
+        ),
+    ):
+        _cycle().fit(X, [15, 2, 3, 2])
+
+
+def test_a_fit_that_returns_with_probability_zero_still_returns(caplog):
+    """
+    A ``"log"`` fit in which a sequence has probability zero in every E-step
+    and whose M-step leaves every value finite (``params=""``) returns the
+    model, its parameters as they were, and logs no probability-zero record.
+    Error state ``all="ignore"``.
+    """
+    model = _cycle()
+    model.params = ""
+    before = {
+        name: getattr(model, name).copy()
+        for name in ("startprob_", "transmat_", "emissionprob_")
+    }
+    with (
+        np.errstate(all="ignore"),
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+    ):
+        assert model.fit(CYCLE_FIT_X, CYCLE_FIT_LENGTHS) is model
+    for name, value in before.items():
+        assert_array_equal(getattr(model, name), value)
+    assert _zero_records(caplog) == []
+    assert "_estep_zero" not in vars(model)
+
+
 # The E-step's private list ---------------------------------------------------
 
 
@@ -3655,9 +3871,15 @@ def _poisson_without_mass(n_iter, **kwargs):
     return model, np.array([[1, 0], [2, 1], [1, 3], [1, 1]]), None
 
 
-def _gaussian(n_iter, covariance_type="diag", params="stmc", **kwargs):
+def _gaussian(
+    n_iter,
+    covariance_type="diag",
+    params="stmc",
+    cls=hmm.GaussianHMM,
+    **kwargs,
+):
     model = _with_start(
-        hmm.GaussianHMM(
+        cls(
             2,
             covariance_type,
             init_params="",
@@ -3668,9 +3890,11 @@ def _gaussian(n_iter, covariance_type="diag", params="stmc", **kwargs):
         )
     )
     model.means_ = np.array([[0.5], [4.5]])
-    model.covars_ = {"diag": np.ones((2, 1)), "full": np.ones((2, 1, 1))}[
-        covariance_type
-    ]
+    model.covars_ = {
+        "diag": np.ones((2, 1)),
+        "full": np.ones((2, 1, 1)),
+        "tied": np.ones((1, 1)),
+    }[covariance_type]
     return model, NON_FINITE_POINTS, None
 
 
@@ -3798,12 +4022,23 @@ def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
         model.fit(X, lengths)
     message = str(raised.value)
     assert ("every M-step since" in message) == (n_iter > 1)
-    assert re.search(rf"\bended at iteration {n_iter}\b", message)
+    if n_iter == 1:
+        assert "; fit ended after that M-step." in message
+        assert message.count("iteration 1") == 1
+    else:
+        assert re.search(rf"\bended at iteration {n_iter}\b", message)
     if name == "CategoricalHMM-infinite-startprob_prior":
         # No entry below 1: the sentence on the prior is left out.
         assert "startprob_prior" not in message
     assert model.monitor_.iter == n_iter
     assert not _finite_values(getattr(model, first))
+
+
+def _far_mean_full(n_iter, cls=hmm.GaussianHMM):
+    # State 1 is so far from every sample that it gets no posterior mass.
+    model, X, _ = _gaussian(n_iter, "full", "c", cls)
+    model.means_ = np.array([[0.5], [1e6]])
+    return model, X
 
 
 def test_full_covariance_without_mass_raises_naming_it():
@@ -3812,8 +4047,7 @@ def test_full_covariance_without_mass_raises_naming_it():
     is infinite after the first M-step, and a fit of one iteration raises
     naming ``covars_``. Error state ``all="ignore"``.
     """
-    model, X, _ = _gaussian(1, "full", "c")
-    model.means_ = np.array([[0.5], [1e6]])
+    model, X = _far_mean_full(1)
     with (
         np.errstate(all="ignore"),
         pytest.raises(ValueError, match=r"^covars_\b.*\biteration 1\b"),
@@ -3821,20 +4055,229 @@ def test_full_covariance_without_mass_raises_naming_it():
         model.fit(X)
 
 
-def test_an_e_step_error_after_a_non_finite_m_step_is_kept():
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: _far_mean_full(3), id="full-state-without-mass"),
+        pytest.param(
+            lambda: _gaussian(2, "tied", covars_prior=np.inf)[:2],
+            id="tied-infinite-covars_prior",
+        ),
+    ],
+)
+def test_an_e_step_error_after_a_non_finite_m_step_is_named(build):
     """
-    The same fit with three iterations stops in its second E-step on
-    SciPy's error for an infinite covariance: ``fit`` raises that error, as
-    before. Error state ``all="ignore"``.
+    A ``full`` or ``tied`` fit whose covariance is not finite after the
+    first M-step stops in the second E-step on SciPy's error: ``fit``
+    raises the ``ValueError`` naming ``covars_`` and that E-step, with
+    SciPy's error as its cause. Error state ``all="ignore"``.
     """
-    model, X, _ = _gaussian(3, "full", "c")
-    model.means_ = np.array([[0.5], [1e6]])
+    model, X = build()
     with (
         np.errstate(all="ignore"),
-        pytest.raises(ValueError, match="must not contain infs or NaNs"),
+        pytest.raises(
+            ValueError,
+            match=r"^covars_\b.*\bfit ended in the E-step of iteration 2\.$",
+        ) as raised,
     ):
         model.fit(X)
+    cause = raised.value.__cause__
+    assert type(cause) is ValueError
+    assert "must not contain infs or NaNs" in str(cause)
     assert model.monitor_.iter == 1
+
+
+def _full_states_without_mass(n_iter):
+    model = hmm.GaussianHMM(
+        3,
+        "full",
+        means_weight=1,
+        init_params="mc",
+        n_iter=n_iter,
+        random_state=0,
+    )
+    model.startprob_ = np.array([1.0, 0.0, 0.0])
+    model.transmat_ = np.eye(3)
+    return model, np.random.RandomState(10).normal(size=(100, 1))
+
+
+@pytest.mark.parametrize("n_iter", [1, 2])
+def test_full_e_step_error_after_a_non_finite_m_step_is_named(n_iter):
+    """
+    Three ``full`` states, two of which never receive mass: their
+    covariance is not finite after the first M-step. One iteration raises
+    at the end of the loop, naming the iteration once; two raise in the
+    second E-step, naming it, with SciPy's error as the cause. Error state
+    ``all="ignore"``.
+    """
+    model, X = _full_states_without_mass(n_iter)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=r"^covars_ was not finite") as raised,
+    ):
+        model.fit(X)
+    message = str(raised.value)
+    start = (
+        "covars_ was not finite (NaN or infinite) after the M-step of "
+        "iteration 1; fit ended "
+    )
+    cause = raised.value.__cause__
+    if n_iter == 1:
+        assert message == start + "after that M-step."
+        assert message.count("iteration") == 1
+        assert cause is None
+    else:
+        assert message == start + "in the E-step of iteration 2."
+        assert type(cause) is ValueError
+        assert str(cause) == "array must not contain infs or NaNs"
+    assert model.monitor_.iter == 1
+
+
+def test_an_e_step_error_with_finite_parameters_is_raised_as_before():
+    """
+    An E-step error after M-steps that left every value finite, here a
+    sequence of probability zero under ``"scaling"`` in the first E-step,
+    is raised as it is, with its own cause.
+    """
+    model = _with_start(
+        hmm.CategoricalHMM(
+            2, init_params="", n_iter=2, implementation="scaling"
+        )
+    )
+    model.emissionprob_ = np.array([[1.0, 0.0], [1.0, 0.0]])
+    text = (
+        "forward pass failed with underflow; a sequence has probability zero "
+        "under the model (the first at index 0; its log-probability is -inf)"
+    )
+    with pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as raised:
+        model.fit(np.array([[0], [1], [0]]))
+    assert str(raised.value.__cause__).startswith(
+        "forward pass failed with underflow"
+    )
+
+
+class _EStepRaisingFloatingPointError(hmm.GaussianHMM):
+    def _do_estep(self, X, lengths):
+        if not _finite_values(self.covars_):
+            raise FloatingPointError("invalid value")
+        return super()._do_estep(X, lengths)
+
+
+def test_only_a_value_error_of_the_e_step_is_named():
+    """
+    An E-step error that is not a ``ValueError``, here a
+    ``FloatingPointError``, after a covariance that is not finite is raised
+    as it is. Error state ``all="ignore"``.
+    """
+    model, X = _far_mean_full(3, _EStepRaisingFloatingPointError)
+    with np.errstate(all="ignore"), pytest.raises(FloatingPointError):
+        model.fit(X)
+    assert model.monitor_.iter == 1
+
+
+class _EStepRaisingAfterNonFiniteStart(hmm.CategoricalHMM):
+    def _do_estep(self, X, lengths):
+        if not _finite_values(self.startprob_):
+            raise ValueError("boom")
+        return super()._do_estep(X, lengths)
+
+
+def test_an_e_step_error_after_probability_zero_names_the_sequence():
+    """
+    The cycle on two sequences, the second of probability zero, under
+    ``"log"``: the first M-step leaves ``startprob_`` NaN and the second
+    E-step raises. ``fit`` raises the ``ValueError`` naming ``startprob_``
+    and that E-step, then the sequence the first E-step gave a
+    log-probability of -inf, with the E-step's error as its cause; the model
+    keeps no E-step attribute. Error state ``all="ignore"``.
+    """
+    model = _EStepRaisingAfterNonFiniteStart(3, init_params="")
+    model.startprob_ = np.array([1 / 3, 1 / 3, 1 / 3])
+    model.transmat_ = np.array(
+        [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]
+    )
+    model.emissionprob_ = np.eye(3)
+    with (
+        np.errstate(all="ignore"),
+        pytest.raises(ValueError, match=r"^startprob_ was not") as raised,
+    ):
+        model.fit(CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
+    assert str(raised.value) == (
+        "startprob_ was not finite (NaN or infinite) after the M-step of "
+        "iteration 1; fit ended in the E-step of iteration 2. In the E-step "
+        "of iteration 1, a sequence had probability zero under the model "
+        "(the first at index 1; its log-probability was -inf)."
+    )
+    cause = raised.value.__cause__
+    assert type(cause) is ValueError
+    assert str(cause) == "boom"
+    assert model.monitor_.iter == 1
+    assert "_estep_zero" not in vars(model)
+
+
+# The three endings of the message, each with and without a sequence of
+# probability zero: (first, last, estep), the first value at iteration 2,
+# then the message without it.
+NON_FINITE_ENDINGS = {
+    "one-iteration": (
+        ("covars_", 2),
+        ("covars_", 2),
+        None,
+        (
+            "covars_ was not finite (NaN or infinite) after the M-step of "
+            "iteration 2; fit ended after that M-step."
+        ),
+    ),
+    "streak": (
+        ("transmat_", 2),
+        ("startprob_", 5),
+        None,
+        (
+            "transmat_ was not finite (NaN or infinite) after the M-step of "
+            "iteration 2, and every M-step since left a value that is not "
+            "finite; fit ended at iteration 5 with startprob_ not finite."
+        ),
+    ),
+    "e-step": (
+        ("startprob_", 2),
+        ("startprob_", 3),
+        4,
+        (
+            "startprob_ was not finite (NaN or infinite) after the M-step "
+            "of iteration 2, and every M-step since left a value that is "
+            "not finite; fit ended in the E-step of iteration 4 with "
+            "startprob_ not finite."
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("zero", [None, 3], ids=["no-zero", "zero-3"])
+@pytest.mark.parametrize("ending", list(NON_FINITE_ENDINGS))
+def test_non_finite_fit_message_without_probability_zero_is_unchanged(
+    ending, zero
+):
+    """
+    ``_non_finite_fit_message`` gives each ending as it is without a
+    sequence of probability zero, and with one adds the sentence naming the
+    iteration of the first value not finite and the sequence's index after
+    the ending and before the hint.
+    """
+    first, last, estep, text = NON_FINITE_ENDINGS[ending]
+    if zero is not None:
+        text += (
+            " In the E-step of iteration 2, a sequence had "
+            "probability zero under the model (the first at index 3; its "
+            "log-probability was -inf)."
+        )
+    assert (
+        base._non_finite_fit_message(first, last, " Hint.", estep, zero)
+        == text + " Hint."
+    )
+    assert (
+        base._non_finite_fit_message(first, last, "", estep=estep, zero=zero)
+        == text
+    )
 
 
 def _overflow_gaussian(n_iter):
@@ -3939,6 +4382,273 @@ def test_a_value_the_m_step_never_assigns_is_skipped():
     model.fit(np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T)
     assert not hasattr(model, "startprob_")
     assert len(model.monitor_.history) == 2
+
+
+# A state without mass keeps its rows -----------------------------------------
+
+WITHOUT_MASS_CLASSES = [
+    "CategoricalHMM",
+    "GaussianHMM",
+    "GMMHMM",
+    "MultinomialHMM",
+    "PoissonHMM",
+]
+# The record fit logs for each parameter whose rows an M-step kept.
+KEPT_ROWS_RECORD = (
+    "In the M-step of iteration {}, the update of {} gave a row of zeros to "
+    "the states {}, whose expected counts were all zero; each keeps the row "
+    "it had before that M-step."
+)
+
+
+def _without_mass(name, implementation, params="st"):
+    """
+    ``(model, X)``: a three-state model of class *name* that starts in
+    state 0 and never leaves it (``transmat_`` the identity), on 30 samples
+    drawn with ``RandomState(0)``, three iterations: states 1 and 2 get no
+    posterior mass and no expected transition out of them. ``"two-state"``
+    is a ``CategoricalHMM`` on ``NON_FINITE_SYMBOLS`` that never visits its
+    state 1, two iterations.
+    """
+    keywords = {
+        "init_params": "",
+        "params": params,
+        "tol": -np.inf,
+        "implementation": implementation,
+    }
+    if name == "two-state":
+        model = hmm.CategoricalHMM(2, n_iter=2, **keywords)
+        model.startprob_ = np.array([1.0, 0.0])
+        model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
+        model.emissionprob_ = np.full((2, 2), 0.5)
+        return model, NON_FINITE_SYMBOLS
+    rs = np.random.RandomState(0)
+    if name == "CategoricalHMM":
+        model = hmm.CategoricalHMM(3, n_iter=3, **keywords)
+        model.emissionprob_ = np.full((3, 3), 1 / 3)
+        X = rs.randint(0, 3, (30, 1))
+    elif name == "GaussianHMM":
+        model = hmm.GaussianHMM(3, n_iter=3, **keywords)
+        model.means_ = np.zeros((3, 1))
+        model.covars_ = np.ones((3, 1))
+        X = rs.randn(30, 1)
+    elif name == "GMMHMM":
+        model = hmm.GMMHMM(3, 1, n_iter=3, **keywords)
+        model.weights_ = np.ones((3, 1))
+        model.means_ = np.zeros((3, 1, 1))
+        model.covars_ = np.ones((3, 1, 1))
+        X = rs.randn(30, 1)
+    elif name == "MultinomialHMM":
+        model = hmm.MultinomialHMM(3, 2, n_iter=3, **keywords)
+        model.emissionprob_ = np.full((3, 3), 1 / 3)
+        X = rs.multinomial(2, [1 / 3] * 3, size=30)
+    else:
+        model = hmm.PoissonHMM(3, n_iter=3, **keywords)
+        model.lambdas_ = np.full((3, 1), 2.0)
+        X = rs.poisson(2.0, (30, 1))
+    model.startprob_ = np.array([1.0, 0.0, 0.0])
+    model.transmat_ = np.eye(3)
+    return model, X
+
+
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize("name", [*WITHOUT_MASS_CLASSES, "two-state"])
+def test_a_state_without_transitions_keeps_its_transmat_row(
+    name, implementation
+):
+    """
+    A state with no expected transition out of it keeps the ``transmat_``
+    row it had before the M-step, the start's here, byte for byte; the
+    other rows and ``startprob_`` are updated, and ``score`` and
+    ``predict`` take the fitted model.
+    """
+    model, X = _without_mass(name, implementation)
+    start = np.array(model.transmat_)
+    startprob = np.array(model.startprob_)
+    model.fit(X)
+    transmat = np.asarray(model.transmat_)
+    assert transmat.dtype == start.dtype
+    assert transmat.tobytes() == start.tobytes()
+    assert_array_equal(model.startprob_, startprob)
+    assert np.isfinite(model.score(X))
+    assert_array_equal(model.predict(X), np.zeros(len(X), dtype=int))
+    assert "_mstep_kept" not in vars(model)
+
+
+@pytest.mark.parametrize(
+    "name, params, expected",
+    [
+        (
+            "CategoricalHMM",
+            "ste",
+            [
+                (iteration, parameter, "[1, 2]")
+                for iteration in (1, 2, 3)
+                for parameter in ("transmat_", "emissionprob_")
+            ],
+        ),
+        (
+            "two-state",
+            "st",
+            [(1, "transmat_", "[1]"), (2, "transmat_", "[1]")],
+        ),
+    ],
+    ids=["three-states", "two-states"],
+)
+def test_fit_warns_naming_the_states_whose_rows_were_kept(
+    name, params, expected, caplog
+):
+    """
+    At each iteration, the last included, ``fit`` logs one warning per
+    parameter whose rows its M-step kept, in the M-step's order, naming the
+    iteration, the parameter and the states.
+    """
+    model, X = _without_mass(name, "log", params)
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        model.fit(X)
+    assert [
+        (r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.name == "hmmcraft.base"
+    ] == [("WARNING", KEPT_ROWS_RECORD.format(*e)) for e in expected]
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+def test_a_fit_where_every_state_has_mass_is_unchanged(state, caplog):
+    """
+    When every state has expected transitions and counts, one iteration
+    sets ``startprob_``, ``transmat_`` and ``emissionprob_`` to the clipped
+    and normalized statistics of the E-step, byte for byte, as before, and
+    logs no kept row, under the suite's error state (``all="warn"``),
+    ``all="raise"`` and ``all="ignore"``.
+    """
+    model = hmm.CategoricalHMM(2, n_features=3, init_params="", n_iter=1)
+    model.startprob_ = np.array([0.6, 0.4])
+    model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+    model.emissionprob_ = np.array([[0.1, 0.4, 0.5], [0.6, 0.3, 0.1]])
+    X = np.random.RandomState(0).randint(0, 3, (20, 1))
+    with np.errstate(**state):
+        stats, _ = copy.deepcopy(model)._do_estep(X, np.array([20]))
+    startprob = np.maximum(model.startprob_prior - 1 + stats["start"], 0)
+    startprob = np.where(model.startprob_ == 0, 0, startprob)
+    normalize(startprob)
+    transmat = np.maximum(model.transmat_prior - 1 + stats["trans"], 0)
+    transmat = np.where(model.transmat_ == 0, 0, transmat)
+    normalize(transmat, axis=1)
+    emission = np.maximum(model.emissionprob_prior - 1 + stats["obs"], 0)
+    normalize(emission, axis=1)
+    with (
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+        np.errstate(**state),
+    ):
+        model.fit(X)
+    for name, expected in (
+        ("startprob_", startprob),
+        ("transmat_", transmat),
+        ("emissionprob_", emission),
+    ):
+        assert np.asarray(getattr(model, name)).tobytes() == (
+            expected.tobytes()
+        ), name
+    assert not [r for r in caplog.records if "row of zeros" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "prior, counts, start, expected",
+    [
+        (1.0, [0.0, 0.0], [0.3, 0.7], [[0.8, 0.2], [0.3, 0.7]]),
+        (0.5, [0.0, 0.0], [0.3, 0.7], [[0.875, 0.125], [0.3, 0.7]]),
+        (0.5, [0.2, 0.1], [0.3, 0.7], [[0.875, 0.125], [0.0, 0.0]]),
+        (2.0, [0.0, 0.0], [0.3, 0.7], [[5 / 7, 2 / 7], [0.5, 0.5]]),
+        (1.0, [0.0, 0.0], [0.0, 1.0], [[0.8, 0.2], [0.0, 1.0]]),
+        (1.0, [0.0, 2.0], [0.3, 0.7], [[0.8, 0.2], [0.0, 1.0]]),
+    ],
+    ids=[
+        "no-count",
+        "no-count-prior-below-1",
+        "clipped-count",
+        "prior-above-1",
+        "forbidden-entry",
+        "one-count",
+    ],
+)
+def test_the_transition_update_keeps_only_a_row_without_expected_counts(
+    prior, counts, start, expected
+):
+    """
+    The transition update gives row 1 its row from before the update only
+    when the row's expected transitions are all zero and so is its update;
+    a row that a prior below 1 clips to zeros from positive counts stays
+    zeros, a prior above 1 gives the row the prior, and a row with one
+    count is normalized. Row 0, from the counts ``[4, 1]``, is normalized.
+    Called outside ``fit``, the update records nothing on the model.
+    """
+    model = hmm.CategoricalHMM(2, params="t", transmat_prior=prior)
+    model.transmat_ = np.array([[0.5, 0.5], start])
+    model._do_mstep({"trans": np.array([[4.0, 1.0], counts])})
+    transmat = np.asarray(model.transmat_)
+    assert_allclose(transmat[0], expected[0], rtol=1e-15)
+    assert transmat[1].tobytes() == np.array(expected[1]).tobytes()
+    assert "_mstep_kept" not in vars(model)
+
+
+def test_a_row_a_prior_below_1_clips_to_zeros_is_kept_as_zeros(caplog):
+    """
+    A ``transmat_prior`` below 1 clips state 1's row, which has expected
+    transitions, to zeros in the first M-step, which logs nothing for it;
+    from the next iteration on no expected transition leaves the state, so
+    it keeps that row of zeros and the warning names it at each iteration.
+    Every prediction then refuses the model, as before.
+    """
+    model = hmm.CategoricalHMM(
+        2,
+        init_params="",
+        params="t",
+        n_iter=3,
+        tol=-np.inf,
+        transmat_prior=0.5,
+    )
+    model.startprob_ = np.array([0.99, 0.01])
+    model.transmat_ = np.array([[0.9, 0.1], [0.5, 0.5]])
+    model.emissionprob_ = np.array([[0.6, 0.4], [0.4, 0.6]])
+    X = np.array([[0, 1, 0, 0, 1, 0]]).T
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        model.fit(X)
+    assert np.asarray(model.transmat_).tobytes() == (
+        np.array([[1.0, 0.0], [0.0, 0.0]]).tobytes()
+    )
+    assert [
+        r.getMessage() for r in caplog.records if r.name == "hmmcraft.base"
+    ] == [KEPT_ROWS_RECORD.format(i, "transmat_", "[1]") for i in (2, 3)]
+    with pytest.raises(ValueError, match=r"^transmat_ rows must sum to 1"):
+        model.score(X)
+
+
+class _MStepThatRaises(hmm.CategoricalHMM):
+    def _do_mstep(self, stats):
+        super()._do_mstep(stats)
+        raise ValueError("boom")
+
+
+def test_an_m_step_that_raises_leaves_no_record_of_kept_rows(caplog):
+    """
+    An M-step that raises after it kept a row leaves nothing of the kept
+    rows on the model, and ``fit`` logs no kept row: the error is raised as
+    it is.
+    """
+    model = _MStepThatRaises(
+        2, init_params="", params="st", n_iter=2, tol=-np.inf
+    )
+    model.startprob_ = np.array([1.0, 0.0])
+    model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
+    model.emissionprob_ = np.full((2, 2), 0.5)
+    with (
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+        pytest.raises(ValueError, match=r"^boom$"),
+    ):
+        model.fit(NON_FINITE_SYMBOLS)
+    assert "_mstep_kept" not in vars(model)
+    assert not [r for r in caplog.records if "row of zeros" in r.getMessage()]
 
 
 # The point estimates of a variational model that no M-step sets --------------
@@ -4205,26 +4915,6 @@ def test_a_kept_posterior_with_a_zero_total_reports_nothing_in_fit(state):
         ValueError, match=r"^startprob_ must contain only finite values$"
     ):
         model.predict(X)
-
-
-def test_a_state_no_transition_leaves_logs_and_returns(caplog):
-    """
-    A state the fit never visits gets a zero row of ``transmat_``, which is
-    finite: ``fit`` logs its warning and returns.
-    """
-    model = hmm.CategoricalHMM(
-        2, init_params="", params="st", n_iter=2, tol=-np.inf
-    )
-    model.startprob_ = np.array([1.0, 0.0])
-    model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
-    model.emissionprob_ = np.array([[0.5, 0.5], [0.5, 0.5]])
-    with caplog.at_level("WARNING", logger="hmmcraft.base"):
-        model.fit(NON_FINITE_SYMBOLS)
-    assert_array_equal(model.transmat_, [[1.0, 0.0], [0.0, 0.0]])
-    assert any(
-        "Some rows of transmat_ have zero sum" in r.getMessage()
-        for r in caplog.records
-    )
 
 
 def test_an_object_start_prior_fits_with_finite_values():

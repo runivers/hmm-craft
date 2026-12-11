@@ -417,22 +417,92 @@ def _refused_on_a_row(right):
     return model
 
 
-def test_score_after_a_refused_fit_reads_its_n_trials():
+def _refused_in_the_first_estep():
     """
-    A ``fit`` refused on an ``emissionprob_`` row, of a model that held no
-    row totals, keeps those it read from ``X``; with the row repaired,
-    ``score`` equals that of a model built by hand with the same
-    parameters.
+    A model without ``n_trials`` whose ``fit`` on rows of 5 trials was
+    refused in its first E-step on an unknown ``implementation``, then
+    completed by hand; with those rows.
+    """
+    X = np.array([[1, 2, 2], [0, 5, 0], [3, 0, 2]])
+    model = hmm.MultinomialHMM(
+        2, n_trials=None, implementation="unknown", random_state=0
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"^implementation must be 'log' or 'scaling', got 'unknown'$",
+    ):
+        model.fit(X)
+    model.startprob_ = np.array([0.6, 0.4])
+    model.transmat_ = np.array([[0.8, 0.2], [0.2, 0.8]])
+    model.emissionprob_ = np.array(EMISSIONPROB)
+    model.implementation = "log"
+    return model, X
+
+
+def _refused_by_missing_estimates():
+    """
+    A model without ``n_trials`` whose ``fit`` was refused by a
+    ``_set_missing_estimates`` that raises; with the rows it was given.
     """
     _, right = _counts_four_then_three_symbols()
-    model = _refused_on_a_row(right)
-    assert model.score(right) == _by_hand(model).score(right)
+    model = _without_n_trials(EMISSIONPROB)
+
+    class RaisingMissingEstimates(hmm.MultinomialHMM):
+        def _set_missing_estimates(self, mstep_runs):
+            """Raise before the first iteration."""
+            raise ValueError("no estimates")
+
+    model.__class__ = RaisingMissingEstimates
+    with pytest.raises(ValueError, match=r"^no estimates$"):
+        model.fit(right)
+    model.__class__ = hmm.MultinomialHMM
+    return model, right
+
+
+def _refused_at_the_start():
+    """``_refused_on_a_row`` with the rows it was given."""
+    _, right = _counts_four_then_three_symbols()
+    return _refused_on_a_row(right), right
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        _refused_at_the_start,
+        _refused_by_missing_estimates,
+        _refused_in_the_first_estep,
+    ],
+    ids=["start", "missing-estimates", "first-estep"],
+)
+def test_a_refused_fit_leaves_no_row_totals(refused):
+    """
+    A ``fit`` refused before its first M-step, of a model built with
+    ``n_trials=None`` that held no row totals, leaves none: ``score`` and
+    ``sample`` raise that ``n_trials`` must be set, as on a new model.
+    With ``n_trials`` set to the 5 trials of the rows, ``score`` and
+    ``sample`` equal those of a model built by hand with the same
+    parameters.
+    """
+    model, X = refused()
+    assert model.n_trials is None
+    with pytest.raises(ValueError, match=r"^n_trials must be set$"):
+        model.score(X)
+    with pytest.raises(ValueError, match=r"^n_trials must be set$"):
+        model.sample(10, random_state=0)
+    model.n_trials = 5
+    assert model.score(X) == _by_hand(model).score(X)
+    X_drawn, states = model.sample(10, random_state=0)
+    X_hand, states_hand = _by_hand(model).sample(10, random_state=0)
+    assert X_drawn.tobytes() == X_hand.tobytes()
+    assert X_drawn.dtype == X_hand.dtype
+    assert states.tobytes() == states_hand.tobytes()
 
 
 def test_score_after_a_width_refusal_and_a_wider_emissionprob():
     """
     After a ``fit`` refused on ``X`` of another width, an ``emissionprob_``
-    of that width set by hand scores ``X`` as a model built by hand.
+    of that width set by hand is accepted: ``score`` asks for ``n_trials``,
+    and with it set scores ``X`` as a model built by hand.
     """
     wrong, _ = _counts_four_then_three_symbols()
     model = _without_n_trials(EMISSIONPROB)
@@ -446,22 +516,10 @@ def test_score_after_a_width_refusal_and_a_wider_emissionprob():
     model.emissionprob_ = np.array(
         [[0.1, 0.4, 0.3, 0.2], [0.6, 0.2, 0.1, 0.1]]
     )
+    with pytest.raises(ValueError, match=r"^n_trials must be set$"):
+        model.score(wrong)
+    model.n_trials = 5
     assert model.score(wrong) == _by_hand(model).score(wrong)
-
-
-def test_sample_after_a_refused_fit_reads_its_n_trials():
-    """
-    ``sample`` after a refused ``fit`` and a repair draws with the row
-    totals the call read from ``X``: the draw equals that of a model built
-    by hand with that number as ``n_trials``.
-    """
-    _, right = _counts_four_then_three_symbols()
-    model = _refused_on_a_row(right)
-    X, states = model.sample(10, random_state=0)
-    X_hand, states_hand = _by_hand(model).sample(10, random_state=0)
-    assert X.tobytes() == X_hand.tobytes()
-    assert X.dtype == X_hand.dtype
-    assert states.tobytes() == states_hand.tobytes()
 
 
 def _fitted_state(model):
@@ -561,22 +619,79 @@ def test_fit_after_a_refused_fit_reads_the_totals_of_its_own_X():
     assert (X.sum(axis=1) == 4).all()
 
 
-def test_a_refused_fit_puts_back_the_totals_of_the_last_fit():
+@pytest.mark.parametrize(
+    "name, refused, match",
+    [
+        (
+            "emissionprob_",
+            np.array([[0.1, 0.4, 0.6], [0.6, 0.3, 0.1]]),
+            "emissionprob_",
+        ),
+        ("implementation", "unknown", "^implementation must be"),
+    ],
+    ids=["start", "first-estep"],
+)
+def test_a_refused_fit_puts_back_the_totals_of_the_last_fit(
+    name, refused, match
+):
     """
-    A ``fit`` on rows of 4 trials refused on an ``emissionprob_`` row
-    leaves the totals of the last ``fit``, on rows of 5: with the row
-    repaired, ``sample`` draws 5 trials.
+    A ``fit`` on rows of 4 trials refused before its first M-step, at the
+    start on an ``emissionprob_`` row or in the first E-step on an unknown
+    ``implementation``, leaves the totals of the last ``fit``, on rows of
+    5: with the value repaired, ``sample`` draws 5 trials.
     """
     five, four, _ = _five_and_four_trials()
     model = _without_n_trials(EMISSIONPROB)
     model.fit(five)
-    fitted = model.emissionprob_
-    model.emissionprob_ = np.array([[0.1, 0.4, 0.6], [0.6, 0.3, 0.1]])
-    with pytest.raises(ValueError, match="emissionprob_"):
+    fitted = getattr(model, name)
+    setattr(model, name, refused)
+    with pytest.raises(ValueError, match=match):
         model.fit(four)
-    model.emissionprob_ = fitted
+    setattr(model, name, fitted)
     X, _ = model.sample(10, random_state=0)
     assert (X.sum(axis=1) == 5).all()
+
+
+class _RaisingSecondEStep(hmm.MultinomialHMM):
+    def _do_estep(self, X, lengths):
+        """Raise on the second call, after the first M-step."""
+        vars(self)["calls"].append(None)
+        if len(vars(self)["calls"]) == 2:
+            raise ValueError("raised")
+        return super()._do_estep(X, lengths)
+
+
+class _RaisingFirstMStep(hmm.MultinomialHMM):
+    def _do_mstep(self, stats):
+        """Raise on the first call, inside the first M-step."""
+        vars(self)["calls"].append(None)
+        raise ValueError("raised")
+
+
+@pytest.mark.parametrize(
+    "raising, calls",
+    [(_RaisingSecondEStep, 2), (_RaisingFirstMStep, 1)],
+    ids=["second-estep", "first-mstep"],
+)
+def test_a_fit_raising_in_or_after_its_first_mstep_keeps_the_totals_of_its_X(
+    raising, calls
+):
+    """
+    A ``fit`` without ``n_trials`` on rows of 4 trials that raises in its
+    first M-step or after it keeps the totals of its ``X``: ``n_trials``
+    stays ``None`` and ``sample`` draws 4 trials.
+    """
+    _, four, _ = _five_and_four_trials()
+    model = _seeded()
+    vars(model)["calls"] = []
+    model.__class__ = raising
+    with pytest.raises(ValueError, match=r"^raised$"):
+        model.fit(four)
+    model.__class__ = hmm.MultinomialHMM
+    assert len(vars(model).pop("calls")) == calls
+    assert model.n_trials is None
+    X, _ = model.sample(10, random_state=0)
+    assert (X.sum(axis=1) == 4).all()
 
 
 def test_n_trials_given_drops_the_totals_an_earlier_fit_kept():

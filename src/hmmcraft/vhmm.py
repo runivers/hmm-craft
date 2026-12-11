@@ -326,7 +326,10 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         n_features: int, optional
             The number of categorical symbols in the HMM. If not set, taken
             from ``emissionprob_posterior_`` when it is kept (``"e"`` not in
-            ``init_params``), otherwise from the data.
+            ``init_params``), otherwise from the data. :meth:`fit` then
+            sets it to the number of symbols it uses, the one constructor
+            parameter it writes, so ``get_params()`` after :meth:`fit`, and
+            a ``clone`` of the fitted model, carry that number.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.

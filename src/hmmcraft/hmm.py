@@ -244,7 +244,10 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
         n_features: int, optional
             The number of categorical symbols in the HMM. If not set, taken
             from ``emissionprob_`` when it is kept (``"e"`` not in
-            ``init_params``), otherwise from the data.
+            ``init_params``), otherwise from the data. :meth:`fit` then
+            sets it to the number of symbols it uses, the one constructor
+            parameter it writes, so ``get_params()`` after :meth:`fit`, and
+            a ``clone`` of the fitted model, carry that number.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -358,10 +361,13 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
     def _do_mstep(self, stats):
         super()._do_mstep(stats)
         if "e" in self.params:
+            before = self.emissionprob_
             self.emissionprob_ = np.maximum(
                 self.emissionprob_prior - 1 + stats["obs"], 0
             )
-            normalize(self.emissionprob_, axis=1)
+            self._normalize_rows(
+                "emissionprob_", self.emissionprob_, before, stats["obs"]
+            )
 
 
 @_block_estep
@@ -1704,7 +1710,8 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
             Number of trials (when sampling, all samples must have the same
             :attr:`n_trials`). With ``None``, each :meth:`fit` takes the
             total of each row of its ``X``, which :meth:`sample` then reads,
-            and ``n_trials`` stays ``None``.
+            and ``n_trials`` stays ``None``; a :meth:`fit` refused before its
+            first M-step leaves the totals the model held, or none.
 
         startprob_prior : array, shape (n_components, ), optional
             Parameters of the Dirichlet prior distribution for

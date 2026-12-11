@@ -33,12 +33,16 @@ from hmmcraft.base import BaseHMM
 
 from . import value_bytes
 from .test_base import (
+    CYCLE_FIT_LENGTHS,
+    CYCLE_FIT_X,
+    CYCLE_FIT_ZERO_TEXT,
     IMPOSSIBLE,
     UNDERFLOW_FIT_CASES,
     UNDERFLOW_FIT_IDS,
     ZERO_PROBABILITY_TEXT,
     _impossible,
 )
+from .test_base import _cycle as _three_state_cycle
 
 # Hand-chosen lengths, one-row sequences among them: 105 rows.
 # With 16 rows per block, the first two blocks end exactly on the bound and
@@ -1454,14 +1458,38 @@ def test_an_impossible_sequence_raises_the_probability_zero_error(
     kernel_calls, path
 ):
     """An impossible sequence, second of three, raises the error that says
-    a sequence has probability zero on both paths, chained to the kernel's
-    underflow error (so it has a context)."""
+    a sequence has probability zero and names index 1 on both paths, chained
+    to the kernel's underflow error (so it has a context)."""
     X = np.concatenate([IMPOSSIBLE[:2], IMPOSSIBLE, [[0], [1], [1]]])
     model = path(_impossible())
     result, *_ = _fitted(model, X, [2, 5, 3])
-    assert result == ("error", "ValueError", ZERO_PROBABILITY_TEXT, False)
+    assert result == (
+        "error",
+        "ValueError",
+        ZERO_PROBABILITY_TEXT.format(1),
+        False,
+    )
     assert "_accumulate_as_log" not in vars(model)
     assert "_estep_values" not in vars(model)
+
+
+@pytest.mark.parametrize(
+    "path", [lambda m: m, per_sequence], ids=["blocks", "loop"]
+)
+def test_fit_names_the_sequence_of_probability_zero_on_both_paths(
+    kernel_calls, path
+):
+    """The ``"log"`` fit of the cycle on two sequences, the second of
+    probability zero: both paths raise the error naming ``startprob_``,
+    then the first E-step's sequence of probability zero, without a
+    context; the model keeps no E-step attribute."""
+    model = path(_three_state_cycle())
+    result, *_ = _fitted(model, CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
+    assert result == ("error", "ValueError", CYCLE_FIT_ZERO_TEXT, True)
+    assert (_count(kernel_calls, "estep_log") > 0) == (
+        path is not per_sequence
+    )
+    assert "_estep_zero" not in vars(model)
 
 
 @pytest.mark.parametrize(

@@ -64,13 +64,14 @@ and `lengths` to `_utils.split_X_lengths`, which raises `ValueError` for any
 other entry and for a total that is not the number of samples, so no start is
 computed from invalid `lengths`. After `_init`, `_check` and `_store_checked`,
 and before the first E-step, `_check_X` checks `X` against the model. If one
-of these four raises, `fit` puts back what its start derived from `X`, as the
-class lists it in `_derived_from_X`: `n_features`, unless
-`_n_features_from_emissions` gives the number it set; for `GMMHMM` also the
-priors broadcast for the fit (`_broadcast_priors`); for `MultinomialHMM` the
-row totals of `X` it holds when built with `n_trials=None` (a model that held
-none keeps those of the refused `X`). The
-categorical models list nothing. Then the error propagates.
+of these four raises, or anything after them before the first M-step (the
+monitor, `_set_missing_estimates`, the first E-step), `fit` puts back what its
+start derived from `X`, as the class lists it in `_derived_from_X`:
+`n_features`, unless `_n_features_from_emissions` gives the number it set; for
+`GMMHMM` also the priors broadcast for the fit (`_broadcast_priors`); for
+`MultinomialHMM` the row totals of `X` it holds when built with
+`n_trials=None`. The categorical models list nothing. Then the error
+propagates.
 
 Once the start and `_check_X` have passed, `fit` gives the monitor the
 constructor built (`_own_monitor`) the model's `n_iter`, `tol` and `verbose`;
@@ -101,6 +102,7 @@ flowchart TD
     G -- yes --> N{"a value of the last<br/>M-step not finite?"}
     N -- no --> H["return self"]
     N -- yes --> V["raise ValueError"]
+    D -- "ValueError after a value not finite" --> V
 ```
 
 After each M-step, `fit` reads the values that M-step wrote, as the class
@@ -108,14 +110,29 @@ lists them in `_mstep_values`: pairs of a letter of `params` and the
 attribute that update assigns, in the order the M-step computes them. Only
 those whose letter is in `params` are read, and an attribute the M-step never
 assigned is skipped. The test is the comparison `_check_finite` makes, so it
-sets no floating-point flag. Nothing is raised inside the loop: a value can
-be infinite after one M-step and finite after the next, and such a fit
-returns. When the last M-step left a value that is not finite, `fit` raises
-`ValueError` after the loop, naming the value that was first not finite
-since the M-steps last left every one finite, with its iteration, and the
-first such value after the last M-step; `_non_finite_hint` may add a
-sentence. An error raised in the loop, by an E-step or under the caller's
-error state, propagates as before.
+sets no floating-point flag. Nothing is raised inside the loop for the values
+themselves: a value can be infinite after one M-step and finite after the
+next, and such a fit returns. When the last M-step left a value that is not
+finite, `fit` raises `ValueError` after the loop, naming the value that was
+first not finite since the M-steps last left every one finite, with its
+iteration, and the first such value after the last M-step; `_non_finite_hint`
+may add a sentence. An E-step that raises `ValueError` after the last M-step
+left a value that is not finite ends the fit with that error, raised from the
+E-step's; any other error raised in the loop, by an E-step or under the
+caller's error state, propagates as before. In both endings, when the E-step
+of the iteration whose M-step first left such a value gave a sequence a
+log-probability of -inf, the message names that iteration and the first such
+sequence by its index, before the hint: `fit` gives each E-step an empty
+list, `_estep_zero`, to which `_estep_sequence` appends the index of each
+sequence of log-probability -inf, and keeps the first index of that
+iteration's list.
+
+An M-step that normalizes rows (`transmat_` in `BaseHMM._do_mstep`,
+`emissionprob_` in `CategoricalHMM`'s) calls `_normalize_rows`. It gives a
+row whose update and expected counts are all zero the row it had before, and
+records its index in `_mstep_kept`, a dict `fit` puts on the instance for the
+length of each M-step. `fit` then logs one warning per parameter
+(`DIFFERENCES.md`, "State without expected counts").
 
 `_do_estep` splits `X` by `lengths` and, for each sequence:
 
@@ -203,7 +220,10 @@ the log forward pass gives the sequence a log-likelihood of minus infinity, a
 `ValueError` whose message starts with the same words and says the sequence
 has probability zero is raised before the backward pass, with the original
 error as its cause (`_raise_unless_finite`); a NaN raises the original error
-again. One warning is logged per E-step in
+again. The hooks are given one sequence, so the caller, which knows its index
+in `lengths`, raises that error again naming the index, with the same cause
+(`_raise_naming_the_sequence`, called by `_estep_sequence` and by
+`_score_scaling` for the predictions). One warning is logged per E-step in
 which a sequence fell back. The other sequences are computed as before, in
 `lengths` order. In a block, `estep_scaling` flags such a sequence instead
 of raising; `_do_estep` then calls `forward_scaling` on that sequence's
@@ -249,13 +269,16 @@ sequence-by-sequence E-step and the predictions factor at each call.
 bytes, with its warnings and errors; `tests/test_emissions.py` compares a
 `GMMHMM` state's weighted densities with and without them in the same way.
 
-The four attributes the E-step sets on the instance while it runs
+The five attributes the E-step sets on the instance while it runs
 (`_ESTEP_ATTRIBUTES`: `_estep_values`, `_estep_factors`, `_accumulate_as_log`,
-`_estep_xi_sum`) are no part of the model. `_AbstractHMM.__getstate__` copies
-scikit-learn's state, the instance's own `__dict__`, and leaves them out of
-the copy, so a pickle, `copy.copy` or `copy.deepcopy` taken while `fit` runs
-holds none and the running E-step keeps its own; `__setstate__` drops them
-from a state that holds them, as one written during `fit` by 0.5.0 could.
+`_estep_xi_sum`, `_estep_zero`) are no part of the model.
+`_AbstractHMM.__getstate__` copies scikit-learn's state, the instance's own
+`__dict__`, and leaves them out of the copy, so a pickle, `copy.copy` or
+`copy.deepcopy` taken while `fit` runs holds none and the running E-step
+keeps its own; `__setstate__` drops them from a state that holds them, as one
+written during `fit` by 0.5.0 could. `_mstep_kept` is not one of them: a copy
+taken during an M-step holds it, as it holds the parameters that M-step has
+written.
 
 `_do_estep` also sums the posteriors into `state_occupancy_`, the expected
 number of samples in each state. `BaseHMM` returns the summed log-likelihood
