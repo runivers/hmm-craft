@@ -2229,8 +2229,28 @@ FIT_ONLY_IDS = [
 ]
 
 
+def _sign_id(value):
+    """``-zero`` for a value whose smallest entry is 0, else ``-negative``."""
+    return "-zero" if np.min(value) == 0 else "-negative"
+
+
+# Values fit refuses by their signs.
+FIT_ONLY_SIGNS = [
+    ("VariationalGaussianHMM", "beta_posterior_", [0.0, 10.0]),
+    ("VariationalCategoricalHMM", "startprob_posterior_", [-1.0, 4.0]),
+    (
+        "VariationalCategoricalHMM",
+        "emissionprob_prior_",
+        [[-0.3, 1 / 3, 1 / 3], [1 / 3, 1 / 3, 1 / 3]],
+    ),
+    ("VariationalGaussianHMM", "scale_prior_", [[-1e-3, 1e-3], [1e-3, 1e-3]]),
+]
+
+
 @pytest.mark.parametrize(
-    "name, attr, value", FIT_ONLY_VALUES, ids=FIT_ONLY_IDS
+    "name, attr, value",
+    FIT_ONLY_VALUES + FIT_ONLY_SIGNS,
+    ids=FIT_ONLY_IDS + [f"{n}-{a}{_sign_id(v)}" for n, a, v in FIT_ONLY_SIGNS],
 )
 def test_prediction_does_not_test_what_only_fit_reads(name, attr, value):
     """
@@ -2322,6 +2342,83 @@ FIT_REFUSED = [
         [np.nan, 10.0],
         "beta_posterior_ must not contain NaN",
     ),
+    # -inf is also below 0: the finiteness tests run first and name it.
+    (
+        "VariationalCategoricalHMM",
+        "startprob_prior_",
+        [-np.inf, 0.5],
+        "startprob_prior_ must contain only finite",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "dof_prior_",
+        [-np.inf, 2.0],
+        "dof_prior_ must contain only finite",
+    ),
+    (
+        "VariationalCategoricalHMM",
+        "emissionprob_prior_",
+        [[-np.inf, 1 / 3, 1 / 3], [1 / 3, 1 / 3, 1 / 3]],
+        "emissionprob_prior_ must contain only finite",
+    ),
+]
+
+
+def _negative(name, attr, value):
+    """
+    The row of ``FIT_REFUSED_SIGNS`` for a value with a negative entry: the
+    message of the sign test ``fit`` runs.
+    """
+    message = (
+        f"{attr} must not have negative entries, got a minimum of "
+        f"{np.min(value):.4g}"
+    )
+    return name, attr, value, f"^{re.escape(message)}$"
+
+
+FIT_REFUSED_SIGNS = [
+    _negative("VariationalCategoricalHMM", "startprob_prior_", [-0.3, 0.5]),
+    _negative(
+        "VariationalCategoricalHMM", "startprob_posterior_", [-1.0, 4.0]
+    ),
+    _negative(
+        "VariationalCategoricalHMM",
+        "transmat_prior_",
+        [[-0.3, 0.5], [0.5, 0.5]],
+    ),
+    _negative(
+        "VariationalCategoricalHMM",
+        "transmat_posterior_",
+        [[7.0, -3.0], [4.0, 6.0]],
+    ),
+    _negative(
+        "VariationalCategoricalHMM",
+        "emissionprob_prior_",
+        [[-0.3, 1 / 3, 1 / 3], [1 / 3, 1 / 3, 1 / 3]],
+    ),
+    _negative(
+        "VariationalCategoricalHMM",
+        "emissionprob_posterior_",
+        [[-2.0, 3.0, 5.0], [5.0, 3.0, 2.0]],
+    ),
+    _negative("VariationalGaussianHMM", "beta_prior_", [-1.0, 1.0]),
+    _negative("VariationalGaussianHMM", "dof_prior_", [-0.3, 2.0]),
+    _negative("VariationalGaussianHMM", "dof_posterior_", [-1.0, 12.0]),
+    _negative(
+        "VariationalGaussianHMM", "scale_prior_", [[-1e-3, 1e-3], [1e-3, 1e-3]]
+    ),
+    (
+        "VariationalGaussianHMM",
+        "beta_posterior_",
+        [0.0, 10.0],
+        "^beta_posterior_ must be above 0, got a minimum of 0$",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "beta_posterior_",
+        [-1.0, 10.0],
+        "^beta_posterior_ must be above 0, got a minimum of -1$",
+    ),
 ]
 
 
@@ -2363,17 +2460,19 @@ FIT_REFUSED_SHAPES = [
 
 @pytest.mark.parametrize(
     "name, attr, value, match",
-    FIT_REFUSED + FIT_REFUSED_SHAPES,
+    FIT_REFUSED + FIT_REFUSED_SIGNS + FIT_REFUSED_SHAPES,
     ids=[f"{n}-{a}" for n, a, _, _ in FIT_REFUSED]
+    + [f"{n}-{a}{_sign_id(v)}" for n, a, v, _ in FIT_REFUSED_SIGNS]
     + [f"{n}-{a}{_shape_id(a, v)}" for n, a, v, _ in FIT_REFUSED_SHAPES],
 )
 def test_variational_fit_refuses_an_invalid_prior_or_posterior(
     name, attr, value, match
 ):
     """
-    ``fit`` refuses a NaN or infinite prior or posterior of a variational
-    model, or a start or transition one of another shape, naming it, before
-    its first iteration. The model keeps the ``n_features`` the call set,
+    ``fit`` refuses a prior or posterior of a variational model with NaN,
+    an infinite entry or a negative one, a ``beta_posterior_`` not above 0,
+    and a start or transition one of another shape, naming it, before its
+    first iteration. The model keeps the ``n_features`` the call set,
     as after any refused fit whose kept emission parameters give that
     number: two features, three symbols.
     """
@@ -2385,6 +2484,56 @@ def test_variational_fit_refuses_an_invalid_prior_or_posterior(
     assert h.n_features == expected
     assert h._n_features_from_emissions() == expected
     assert list(h.monitor_.history) == []
+
+
+# A constructor prior with an entry of -0.3, the params left out of the
+# default being the parameter's letter.
+NEGATIVE_CONSTRUCTOR_PRIORS = [
+    ("categorical", "startprob_prior", -0.3, "te"),
+    ("categorical", "transmat_prior", -0.3, "se"),
+    ("categorical", "emissionprob_prior", -0.3, "st"),
+    ("diag", "dof_prior", [-0.3, -0.3], "stm"),
+    ("tied", "dof_prior", -0.3, "stm"),
+    ("full", "beta_prior", [-0.3, -0.3], "stc"),
+    ("spherical", "scale_prior", [-0.3, -0.3], "stm"),
+    ("diag", "scale_prior", np.full((2, 2), -0.3), "stm"),
+]
+
+
+@pytest.mark.parametrize("n_iter", [5, 0], ids=["n_iter-5", "n_iter-0"])
+@pytest.mark.parametrize(
+    "default_params", [True, False], ids=["default-params", "other-params"]
+)
+@pytest.mark.parametrize(
+    "kind, parameter, value, other_params",
+    NEGATIVE_CONSTRUCTOR_PRIORS,
+    ids=[f"{k}-{p}" for k, p, _, _ in NEGATIVE_CONSTRUCTOR_PRIORS],
+)
+def test_variational_fit_refuses_a_negative_constructor_prior(
+    kind, parameter, value, other_params, default_params, n_iter
+):
+    """
+    ``fit`` refuses a constructor prior with a negative entry, naming the
+    prior it sets from it, before its first iteration, whatever ``params``
+    and ``n_iter`` are; a negative ``emissionprob_prior`` before the start
+    draws ``emissionprob_posterior_`` from it.
+    """
+    kwargs = {parameter: value, "n_iter": n_iter, "random_state": 0}
+    if not default_params:
+        kwargs["params"] = other_params
+    if kind == "categorical":
+        X = np.random.RandomState(0).randint(0, 3, (100, 1))
+        h: Any = vhmm.VariationalCategoricalHMM(2, **kwargs)
+    else:
+        X = np.random.RandomState(10).normal(size=(100, 2))
+        h = vhmm.VariationalGaussianHMM(2, kind, **kwargs)
+    message = (
+        f"{parameter}_ must not have negative entries, got a minimum of -0.3"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        h.fit(X)
+    assert list(h.monitor_.history) == []
+    assert not hasattr(h, "stop_reason_")
 
 
 @pytest.mark.parametrize(
@@ -2470,16 +2619,15 @@ def _variational_gaussian(covariance_type):
 @pytest.mark.parametrize(
     "covariance_type", ["spherical", "diag", "full", "tied"]
 )
-@pytest.mark.parametrize("value", [np.inf, -np.inf])
-def test_infinite_beta_posterior_is_not_refused_by_fit(value, covariance_type):
+def test_infinite_beta_posterior_is_not_refused_by_fit(covariance_type):
     """
     ``fit`` with ``"m"`` in ``params`` replaces ``beta_posterior_`` in its
-    first M-step: an infinite one is not refused; only the first bound,
+    first M-step: a ``+inf`` one is not refused; only the first bound,
     computed before that step, is NaN, and the fit gives finite parameters
     and later bounds.
     """
     h, X = _variational_gaussian(covariance_type)
-    h.beta_posterior_ = np.array([value, 10.0])
+    h.beta_posterior_ = np.array([np.inf, 10.0])
     h.n_iter = 3
     # The first bound takes the log-determinant of a NaN matrix. LAPACK's
     # sign for it depends on the platform: where it is negative,
@@ -2495,18 +2643,180 @@ def test_infinite_beta_posterior_is_not_refused_by_fit(value, covariance_type):
     assert np.isfinite(h.beta_posterior_).all()
 
 
+BETA_NOT_ABOVE_ZERO = [
+    (value, params, 100)
+    for value in [0.0, -0.0, -1.0]
+    for params in ["stmc", "stc", "st"]
+] + [(-np.inf, "stmc", 100), (0.0, "stmc", 0)]
+_BETA_NAMES = {
+    "0.0": "zero",
+    "-0.0": "minus-zero",
+    "-1.0": "minus-one",
+    "-inf": "minus-inf",
+}
+
+
+@pytest.mark.parametrize(
+    "value, params, n_iter",
+    BETA_NOT_ABOVE_ZERO,
+    ids=[
+        f"{_BETA_NAMES[str(v)]}-{p}" + ("-n_iter-0" if n == 0 else "")
+        for v, p, n in BETA_NOT_ABOVE_ZERO
+    ],
+)
+@pytest.mark.parametrize(
+    "covariance_type", ["spherical", "diag", "full", "tied"]
+)
+def test_variational_fit_refuses_a_beta_posterior_not_above_zero(
+    covariance_type, value, params, n_iter
+):
+    """
+    ``fit`` refuses a ``beta_posterior_`` with an entry of 0 or below,
+    ``-0.0`` and ``-inf`` included, naming it, before its first iteration,
+    whatever ``params`` and ``n_iter`` are and for every covariance type:
+    the first E-step would factor a matrix scaled by its inverse.
+    """
+    h, X = _variational_gaussian(covariance_type)
+    h.params = params
+    h.n_iter = n_iter
+    h.beta_posterior_ = np.array([value, 10.0])
+    message = f"beta_posterior_ must be above 0, got a minimum of {value:.4g}"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        h.fit(X)
+    assert list(h.monitor_.history) == []
+    assert not hasattr(h, "stop_reason_")
+
+
+def _spherical_hand_built():
+    """
+    The hand-built ``VariationalGaussianHMM`` made ``spherical``: one scale
+    entry and one variance per state.
+    """
+    h, X = _hand_built("VariationalGaussianHMM")
+    assert isinstance(h, vhmm.VariationalGaussianHMM)
+    h.covariance_type = "spherical"
+    h.scale_prior_ = np.full(2, 1e-3)
+    h.scale_posterior_ = np.full(2, 12.0)
+    h.covars_ = np.ones(2)
+    return h, X
+
+
+KEPT_SIGN_VALUES = [
+    ("VariationalCategoricalHMM", None, None),
+    ("VariationalCategoricalHMM", "startprob_prior_", [0.0, 0.5]),
+    (
+        "VariationalCategoricalHMM",
+        "transmat_posterior_",
+        [[7.0, 0.0], [4.0, 6.0]],
+    ),
+    (
+        "VariationalCategoricalHMM",
+        "emissionprob_prior_",
+        [[0.0, 1 / 3, 1 / 3], [1 / 3, 1 / 3, 1 / 3]],
+    ),
+    (
+        "VariationalCategoricalHMM",
+        "emissionprob_posterior_",
+        [[0.0, 3.0, 5.0], [5.0, 3.0, 2.0]],
+    ),
+    ("VariationalGaussianHMM", None, None),
+    ("VariationalGaussianHMM", "dof_prior_", [0.0, 2.0]),
+    ("VariationalGaussianHMM", "scale_prior_", [[0.0, 1e-3], [1e-3, 1e-3]]),
+    ("VariationalGaussianHMM", "beta_prior_", [0.0, 1.0]),
+    ("VariationalGaussianHMM", "dof_posterior_", [0.0, 12.0]),
+    (
+        "VariationalGaussianHMM",
+        "scale_posterior_",
+        [[-0.5, 12.0], [12.0, 12.0]],
+    ),
+    ("spherical", None, None),
+    ("spherical", "scale_prior_", [0.0, 1e-3]),
+    ("spherical", "scale_posterior_", [-0.5, 12.0]),
+]
+
+
+def _kept_sign_outcome(name, attr, value):
+    """
+    The fitted bytes and history, or the error's type and message, and the
+    warnings of a fit of the hand-built model with ``attr`` set to
+    ``value``.
+    """
+    if name == "spherical":
+        h, X = _spherical_hand_built()
+    else:
+        h, X = _hand_built(name)
+    if attr is not None:
+        setattr(h, attr, value)
+    h.n_iter = 5
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            h.fit(X)
+        except ValueError as error:
+            # LinAlgError and NumericalError among them.
+            outcome: Any = (type(error), str(error))
+        else:
+            outcome = _fit_state(h)
+            # As bytes: a bound of NaN is not equal to itself.
+            outcome["monitor_.history"] = _as_bytes(list(h.monitor_.history))
+    return outcome, [(w.category, str(w.message)) for w in caught]
+
+
+@pytest.mark.parametrize(
+    "name, attr, value",
+    KEPT_SIGN_VALUES,
+    ids=[
+        (f"{n}-{a}{_sign_id(v)}" if a is not None else f"{n}-unchanged")
+        for n, a, v in KEPT_SIGN_VALUES
+    ],
+)
+def test_variational_fit_of_an_accepted_value_is_as_without_sign_tests(
+    name, attr, value, monkeypatch
+):
+    """
+    A zero entry in a variational prior or posterior other than
+    ``beta_posterior_``, a negative ``diag`` or ``spherical``
+    ``scale_posterior_`` and a model with no such value fit as they do
+    without the sign tests: the fitted arrays and ``monitor_.history``, or
+    the error's type and message, and the warnings are the same. None is
+    refused: a fit that fails raises a subclass of ``ValueError``
+    (``LinAlgError`` or ``NumericalError``), never ``ValueError`` itself,
+    which every refusal raises.
+    """
+    tested = _kept_sign_outcome(name, attr, value)
+    outcome, _ = tested
+    if isinstance(outcome, tuple):
+        assert outcome[0] is not ValueError
+    monkeypatch.setattr(
+        base._AbstractHMM,
+        "_check_nonnegative",
+        staticmethod(lambda name, value: None),
+    )
+    assert tested == _kept_sign_outcome(name, attr, value)
+
+
 KEPT_BETA_POSTERIOR = [
     (covariance_type, params, [np.inf, 10.0], "must contain only finite")
     for covariance_type in ["spherical", "diag", "full", "tied"]
     for params in ["stc", "st"]
-] + [("diag", "st", [np.nan, 10.0], "must not contain NaN")]
+] + [
+    ("diag", "st", [np.nan, 10.0], "must not contain NaN"),
+    ("diag", "st", [-np.inf, 10.0], "must contain only finite"),
+]
 
 
 @pytest.mark.parametrize(
     "covariance_type, params, value, match",
     KEPT_BETA_POSTERIOR,
     ids=[
-        f"{c}-{p}-{'nan' if np.isnan(v).any() else 'inf'}"
+        f"{c}-{p}-"
+        + (
+            "nan"
+            if np.isnan(v).any()
+            else "minus-inf"
+            if np.min(v) < 0
+            else "inf"
+        )
         for c, p, v, _ in KEPT_BETA_POSTERIOR
     ],
 )
@@ -2516,7 +2826,8 @@ def test_variational_fit_refuses_an_infinite_beta_posterior_it_keeps(
     """
     Without ``"m"`` in ``params`` the fit keeps ``beta_posterior_``, so an
     infinite entry is refused, naming it, before the first iteration, for
-    every covariance type; a NaN is refused as NaN.
+    every covariance type; a NaN is refused as NaN, and ``-inf`` as not
+    finite, not as below 0.
     """
     h, X = _variational_gaussian(covariance_type)
     h.params = params

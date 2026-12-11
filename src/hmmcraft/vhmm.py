@@ -303,15 +303,19 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
 
     startprob_prior_ : array, shape (n_components, )
         Prior for the initial state occupation distribution.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     startprob_posterior_ : array, shape (n_components, )
         Posterior estimate of the state occupation distribution.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     transmat_prior_ : array, shape (n_components, n_components)
         Prior for the matrix of transition probabilities between states.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     transmat_posterior_ : array, shape (n_components, n_components)
         Posterior estimate of the transition probabilities between states.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     startprob_ : array, shape (n_components, )
         Initial state occupation distribution: ``startprob_posterior_`` over
@@ -338,9 +342,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
 
     emissionprob_prior_ : array, shape (n_components, n_features)
         Prior estimatate of emitting a given symbol when in each state.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     emissionprob_posterior_ : array, shape (n_components, n_features)
         Posterior estimate of emitting a given symbol when in each state.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     emissionprob_ : array, shape (n_components, n_features)
         Probability of emitting a given symbol when in each state: each row
@@ -390,14 +396,20 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         startprob_prior : array, shape (n_components, ), optional
             Parameters of the Dirichlet prior distribution for
             :attr:`startprob_`.
+            Its entries are not negative: :meth:`fit` raises ValueError
+            otherwise.
 
         transmat_prior : array, shape (n_components, n_components), optional
             Parameters of the Dirichlet prior distribution for each row
             of the transition probabilities :attr:`transmat_`.
+            Its entries are not negative: :meth:`fit` raises ValueError
+            otherwise.
 
         emissionprob_prior : array, shape (n_components, n_features), optional
             Parameters of the Dirichlet prior distribution for
             :attr:`emissionprob_`.
+            Its entries are not negative: :meth:`fit` raises ValueError
+            otherwise.
 
         n_features: int, optional
             The number of categorical symbols in the HMM. If not set, taken
@@ -520,6 +532,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
             self.emissionprob_prior_ = np.full(
                 (self.n_components, n_features), emissionprob_init
             )
+            # Tested before NumPy's draw, which refuses a negative prior
+            # with an error that does not name it.
+            self._check_nonnegative(
+                "emissionprob_prior_", self.emissionprob_prior_
+            )
             self.emissionprob_posterior_ = (
                 random_state.dirichlet(
                     alpha=[emissionprob_init] * n_features,
@@ -575,6 +592,10 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         super()._store_checked()
         for name in ("emissionprob_prior_", "emissionprob_posterior_"):
             self._check_finite(name, getattr(self, name))
+        # After the finiteness tests, so that a value refused for both
+        # keeps the message of the first.
+        for name in ("emissionprob_prior_", "emissionprob_posterior_"):
+            self._check_nonnegative(name, getattr(self, name))
 
     def _check_for_prediction(self):
         super()._check_for_prediction()
@@ -642,15 +663,19 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
     startprob_prior_ : array, shape (n_components, )
         Prior for the initial state occupation distribution.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     startprob_posterior_ : array, shape (n_components, )
         Posterior estimate of the state occupation distribution.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     transmat_prior_ : array, shape (n_components, n_components)
         Prior for the matrix of transition probabilities between states.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     transmat_posterior_ : array, shape (n_components, n_components)
         Posterior estimate of the transition probabilities between states.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     startprob_ : array, shape (n_components, )
         Initial state occupation distribution: ``startprob_posterior_`` over
@@ -683,9 +708,12 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
     beta_prior_: array, shape (n_components, )
         Prior estimate on the scale of the variance over the means.
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     beta_posterior_: array, shape (n_components, )
         Posterior estimate of the scale of the variance over the means.
+        Its entries are above 0 and, unless ``"m"`` is in ``params``,
+        finite: :meth:`fit` raises ValueError otherwise.
 
     covars_ : array
         Covariance parameters for each state.
@@ -717,6 +745,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         * array, shape (n_components, )  if "full",
         * int                            if "tied".
 
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
+
     dof_prior_: int / array
         The Prior on the Degrees Of Freedom
         for each state's Wishart distribution.
@@ -725,12 +755,16 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         * array, shape (n_components, )  if "full",
         * int                            if "tied".
 
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
+
     dof_posterior_: int / array
         The Degrees Of Freedom for each state's Wishart distribution.
         The type depends on :attr:`covariance_type`:
 
         * array, shape (n_components, )  if "full",
         * int                            if "tied".
+
+        Its entries are not negative: :meth:`fit` raises ValueError otherwise.
 
     scale_prior_ : array
         Prior for the Inverse scale parameter for each state's
@@ -746,7 +780,9 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
         With "full" or "tied", each matrix is symmetric, as ``np.allclose``
         tests it, and positive semi-definite to within rounding, read from
-        its lower triangle; :meth:`fit` raises ValueError otherwise.
+        its lower triangle; :meth:`fit` raises ValueError otherwise. With
+        "spherical" or "diag", its entries are not negative, and
+        :meth:`fit` raises ValueError otherwise.
 
     scale_posterior_ : array
         Inverse scale parameter for each state's wishart distribution.
@@ -816,14 +852,19 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         startprob_prior : array, shape (n_components, ), optional
             Parameters of the Dirichlet prior distribution for
             :attr:`startprob_`.
+            Its entries are not negative: :meth:`fit` raises ValueError
+            otherwise.
 
         transmat_prior : array, shape (n_components, n_components), optional
             Parameters of the Dirichlet prior distribution for each row
             of the transition probabilities :attr:`transmat_`.
+            Its entries are not negative: :meth:`fit` raises ValueError
+            otherwise.
 
         means_prior, beta_prior : array, shape (n_components, ), optional
             Mean and precision of the Normal prior distribtion for
-            :attr:`means_`.
+            :attr:`means_`. The entries of ``beta_prior`` are not negative:
+            :meth:`fit` raises ValueError otherwise.
 
         scale_prior, dof_prior : array, optional
             Parameters of the prior distribution for the covariance matrix
@@ -845,7 +886,9 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
             ``np.allclose`` tests it, and positive semi-definite to within
             rounding, read from its lower triangle: :meth:`fit` raises
             ValueError naming ``scale_prior_`` otherwise, whatever
-            ``params`` and ``n_iter`` are.
+            ``params`` and ``n_iter`` are. The entries of ``dof_prior`` are
+            not negative, nor, with "spherical" or "diag", those of
+            ``scale_prior``, and :meth:`fit` raises ValueError otherwise.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1229,12 +1272,28 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         ):
             self._check_finite(name, getattr(self, name))
         # A NaN beta_posterior_ is refused whatever params holds. With "m"
-        # in params the first M-step replaces it, and an infinite value
-        # gives a finite fit; without "m" the fit keeps it, and an
-        # infinite value makes every lower bound NaN.
+        # in params the first M-step replaces it, and +inf gives a finite
+        # fit; without "m" the fit keeps it, and an infinite value makes
+        # every lower bound NaN.
         self._check_not_nan("beta_posterior_", self.beta_posterior_)
         if "m" not in self.params:
             self._check_finite("beta_posterior_", self.beta_posterior_)
+        # After the finiteness tests, so that a value refused for both
+        # keeps the message of the first. A "full" or "tied" scale_prior_
+        # is tested below as a matrix, the others by the sign of each
+        # entry. A negative scale_posterior_ stays accepted: a fit that
+        # keeps its means can reach one.
+        for name in ("beta_prior_", "dof_prior_", "dof_posterior_"):
+            self._check_nonnegative(name, getattr(self, name))
+        if self.covariance_type in ("diag", "spherical"):
+            self._check_nonnegative("scale_prior_", self.scale_prior_)
+        # The first E-step factors a matrix scaled by 1 / beta_posterior_,
+        # singular at zero; -inf is refused whatever params holds.
+        if np.any(self.beta_posterior_ <= 0):
+            raise ValueError(
+                "beta_posterior_ must be above 0, got a minimum of "
+                f"{np.min(self.beta_posterior_):.4g}"
+            )
         # A "full" or "tied" scale_prior_ is a Wishart scale: symmetric and
         # positive semi-definite. The lower bound reads it at every
         # iteration, whatever params holds: one that is not gives NaN lower

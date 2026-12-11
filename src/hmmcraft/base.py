@@ -2916,9 +2916,9 @@ class VariationalBaseHMM(_AbstractHMM):
             )
 
     def _store_checked(self):
-        # The priors and posteriors are read by fit alone. Their signs and
-        # sums are not tested: they are concentrations, which a fitted
-        # posterior gives summing to more than 1.
+        # The priors and posteriors are read by fit alone. Their signs are
+        # tested, their sums are not: they are concentrations, which a
+        # fitted posterior gives summing to more than 1.
         super()._store_checked()
         # fit reads the start and transition arrays at these shapes, in the
         # E-step, the M-step and the lower bound, whatever params holds;
@@ -2952,6 +2952,15 @@ class VariationalBaseHMM(_AbstractHMM):
             "transmat_posterior_",
         ):
             self._check_finite(name, getattr(self, name))
+        # After the finiteness tests, so that a value refused for both
+        # keeps the message of the first.
+        for name in (
+            "startprob_prior_",
+            "startprob_posterior_",
+            "transmat_prior_",
+            "transmat_posterior_",
+        ):
+            self._check_nonnegative(name, getattr(self, name))
 
     def _check_for_prediction(self):
         # A prediction reads startprob_ and transmat_, which fit only
