@@ -401,7 +401,9 @@ class ConvergenceMonitor:
     ``verbose``, so values set with ``set_params`` are used; a monitor
     assigned to ``monitor_`` is used as it is. A value set directly on the
     monitor the constructor built is replaced by the model's at the next
-    fit; to keep values of its own, assign a new monitor.
+    fit; to keep values of its own, assign a new monitor. When a monitor
+    whose class redefines ``converged`` stops the loop, the model's
+    ``stop_reason_`` is ``"monitor"``.
 
     >>> from hmmcraft.base import ConvergenceMonitor
     >>> from hmmcraft import hmm
@@ -479,8 +481,7 @@ class ConvergenceMonitor:
             print(message, file=sys.stderr)
 
         # Allow for some wiggleroom based on precision.
-        precision = np.finfo(float).eps ** (1 / 2)
-        if self.history and (log_prob - self.history[-1]) < -precision:
+        if self.history and (log_prob - self.history[-1]) < -_DECREASE_MARGIN:
             delta = log_prob - self.history[-1]
             _log.warning(
                 f"Model is not converging.  Current: {log_prob}"
@@ -505,6 +506,40 @@ class ConvergenceMonitor:
             len(self.history) >= 2
             and self.history[-1] - self.history[-2] < self.tol
         )
+
+
+# A fall larger than this is a decrease: ConvergenceMonitor.report warns of
+# it, and fit's stop_reason_ names it.
+_DECREASE_MARGIN = np.finfo(float).eps ** (1 / 2)
+
+
+def _stop_reason(monitor, converged):
+    """
+    Why fit's iterations ended: the value of ``stop_reason_``.
+
+    ``converged`` is whether the loop broke on ``monitor.converged``.
+    Without a break the iterations ran out: ``"n_iter"``. A monitor whose
+    class redefines ``converged``, or has none, gives ``"monitor"``. With
+    the package's rule, a last gain under ``tol`` gives ``"decrease"`` for
+    a fall of more than ``_DECREASE_MARGIN``, else ``"tol"``; otherwise the
+    loop stopped at ``n_iter``.
+    """
+    if not converged:
+        return "n_iter"
+    if getattr(type(monitor), "converged", None) is not (
+        ConvergenceMonitor.converged
+    ):
+        return "monitor"
+    history = monitor.history
+    if len(history) >= 2:
+        # converged stops at the iteration count before it subtracts, so
+        # this difference can raise a flag the loop never raised (-inf
+        # minus -inf): computed and compared quietly.
+        with np.errstate(all="ignore"):
+            delta = history[-1] - history[-2]
+            if delta < monitor.tol:
+                return "decrease" if delta < -_DECREASE_MARGIN else "tol"
+    return "n_iter"
 
 
 _T = TypeVar("_T")
@@ -575,6 +610,7 @@ class _AbstractHMM(BaseEstimator):
     startprob_: ClassVar[_ConvertedAttribute[np.ndarray]]
     transmat_: ClassVar[_ConvertedAttribute[np.ndarray]]
     monitor_: ConvergenceMonitor
+    stop_reason_: str
 
     if TYPE_CHECKING:
         # Defined by the subclasses (BaseHMM, VariationalBaseHMM).
@@ -1174,6 +1210,22 @@ class _AbstractHMM(BaseEstimator):
         model as it is at that ``fit``, are kept apart from the
         parameters.
 
+        When ``fit`` returns, ``stop_reason_`` says why its iterations
+        ended, read from ``monitor_``: ``"tol"`` when the last value of
+        ``monitor_.history`` minus the one before it is less than the
+        monitor's own ``tol``, ``"decrease"`` when that difference is also
+        a fall of more than the square root of float64's machine epsilon
+        (2**-26, the margin below which
+        :meth:`ConvergenceMonitor.report` logs no warning), ``"n_iter"``
+        when the iterations ran out without either, and ``"monitor"`` when
+        a monitor whose class redefines ``converged`` stopped the loop. At
+        the last iteration the tolerance wins: a gain under ``tol`` there
+        gives ``"tol"`` or ``"decrease"``. For a variational model the
+        values are the lower bound. ``monitor_.iter`` holds the number of
+        iterations run. ``fit`` removes ``stop_reason_`` once it has
+        accepted ``n_components``, ``X`` and ``lengths``, and sets it only
+        when it returns.
+
         Parameters
         ----------
         X : array-like, shape (n_samples, n_features)
@@ -1231,8 +1283,10 @@ class _AbstractHMM(BaseEstimator):
         if lengths is None:
             lengths = np.asarray([X.shape[0]])
 
-        # A fit that runs no EM iteration must not keep an earlier fit's value.
+        # No value of an earlier fit is kept: a fit that runs no EM iteration
+        # sets no state_occupancy_, and a fit that raises no stop_reason_.
         vars(self).pop("state_occupancy_", None)
+        vars(self).pop("stop_reason_", None)
         saved = {
             name: vars(self).get(name, _ABSENT)
             for name in self._derived_from_X
@@ -1249,6 +1303,8 @@ class _AbstractHMM(BaseEstimator):
         # Until the first M-step a raise is a refused fit: what the start
         # derived from X is put back.
         mstep_ran = False
+        # Whether the loop broke on the monitor's converged.
+        converged = False
         try:
             self._init(X, lengths)
             self._check()
@@ -1322,6 +1378,7 @@ class _AbstractHMM(BaseEstimator):
                         zero = zeros[0] if zeros else None
                 self.monitor_.report(lower_bound)
                 if self.monitor_.converged:
+                    converged = True
                     break
         except BaseException:
             if not mstep_ran:
@@ -1333,6 +1390,7 @@ class _AbstractHMM(BaseEstimator):
                     first, last, self._non_finite_hint(first[0]), zero=zero
                 )
             )
+        self.stop_reason_ = _stop_reason(self.monitor_, converged)
         return self
 
     def _fit_scaling(self, X):
@@ -2231,6 +2289,10 @@ class BaseHMM(_AbstractHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     Notes
     -----

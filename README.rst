@@ -59,6 +59,8 @@ What differs from hmmlearn 0.3.3
   probability of each chosen state, not the sum of the probabilities.
 * ``state_occupancy_``: after ``fit``, the expected number of samples in each
   state, for every model.
+* ``stop_reason_``: after ``fit``, why its iterations ended (tolerance,
+  iteration cap, a decrease, or the monitor's own rule).
 * ``GaussianHMM(covars_floor=...)``: a floor on the covariances after every
   M-step. The default, ``None``, applies none and gives hmmlearn 0.3.3's fit.
 * ``n_threads``: every model's ``fit`` can compute the sequences of each

@@ -260,6 +260,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
 
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
+
     emissionprob_prior_ : array, shape (n_components, n_features)
         Prior estimatate of emitting a given symbol when in each state.
 
@@ -593,6 +598,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     means_prior_: array, shape (n_components, n_features)
         Prior estimates for the mean of each state.

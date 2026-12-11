@@ -4,6 +4,7 @@ import functools
 import itertools
 import pickle
 import re
+import types
 import warnings
 from typing import Any, cast
 
@@ -287,6 +288,216 @@ def test_a_refused_fit_leaves_the_monitor_as_it_was(name):
     assert model.monitor_.n_iter == 3
     assert model.monitor_.iter == 3
     assert list(model.monitor_.history) == history
+
+
+class _IterationTwoMonitor(ConvergenceMonitor):
+    """A monitor whose own ``converged`` stops the loop at iteration 2."""
+
+    @property
+    def converged(self):
+        return self.iter == 2
+
+
+def _monitor_with(history, tol=1e-2, cls=ConvergenceMonitor):
+    """A monitor of ``n_iter`` 10 whose ``history`` is set by hand."""
+    monitor = cls(tol, 10, False)
+    monitor.history.extend(history)
+    monitor.iter = len(history)
+    return monitor
+
+
+_BELOW_MARGIN = np.nextafter(-(2.0**-26), -np.inf)
+
+
+@pytest.mark.parametrize(
+    "monitor, converged, expected",
+    [
+        pytest.param(
+            _monitor_with([0.0, -1.0]), False, "n_iter", id="not-converged"
+        ),
+        pytest.param(_monitor_with([0.0, -1.0]), True, "decrease", id="fall"),
+        pytest.param(
+            _monitor_with([0.0, -(2.0**-26)]), True, "tol", id="at-margin"
+        ),
+        pytest.param(
+            _monitor_with([0.0, _BELOW_MARGIN]),
+            True,
+            "decrease",
+            id="past-margin",
+        ),
+        pytest.param(_monitor_with([0.0, 0.005]), True, "tol", id="gain"),
+        pytest.param(_monitor_with([0.0, 0.5]), True, "n_iter", id="cap"),
+        pytest.param(_monitor_with([0.0]), True, "n_iter", id="one-value"),
+        pytest.param(_monitor_with([]), True, "n_iter", id="no-value"),
+        pytest.param(
+            _monitor_with([0.0, -1.0], tol=-np.inf),
+            True,
+            "n_iter",
+            id="tol-minus-inf",
+        ),
+        pytest.param(
+            _monitor_with([0.0, -1.0], tol=-0.5),
+            True,
+            "decrease",
+            id="negative-tol",
+        ),
+        pytest.param(_monitor_with([np.nan, 1.0]), True, "n_iter", id="nan"),
+        pytest.param(
+            _monitor_with([0.0, -1.0], cls=_IterationTwoMonitor),
+            True,
+            "monitor",
+            id="own-converged",
+        ),
+        pytest.param(
+            _monitor_with([0.0, -1.0], cls=_SubclassedMonitor),
+            True,
+            "decrease",
+            id="inherited-converged",
+        ),
+        pytest.param(
+            types.SimpleNamespace(
+                converged=True, history=[0.0, -1.0], tol=1e-2
+            ),
+            True,
+            "monitor",
+            id="duck-typed",
+        ),
+    ],
+)
+def test_stop_reason_reads_why_the_loop_ended(monitor, converged, expected):
+    """
+    The reason ``fit`` records: ``"n_iter"`` when the loop ran out or
+    stopped without the tolerance met; with the package's ``converged``
+    and a last gain under ``tol``, ``"decrease"`` for a fall of more than
+    2**-26 (the margin of ``report``), else ``"tol"``; ``"monitor"`` when
+    the monitor's class redefines ``converged`` or has none.
+    """
+    assert base._stop_reason(monitor, converged) == expected
+
+
+@pytest.mark.parametrize("state", ["raise", "warn"])
+def test_stop_reason_at_the_cap_raises_no_flag(state):
+    """
+    Two values of ``-inf`` at the cap: ``converged`` stops before it
+    subtracts, so the reason is ``"n_iter"`` with no floating-point
+    report, under ``all="raise"`` and ``all="warn"``.
+    """
+    monitor = _monitor_with([-np.inf, -np.inf])
+    with np.errstate(all=state), warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        assert base._stop_reason(monitor, True) == "n_iter"
+    assert not w
+
+
+def test_decrease_margin_is_reports_margin():
+    """The margin is the square root of float64's epsilon, 2**-26."""
+    assert base._DECREASE_MARGIN == 2.0**-26
+
+
+def _reason_from_monitor(monitor):
+    """The reason ``fit`` gives, worked out from the package's monitor."""
+    history = list(monitor.history)
+    if len(history) >= 2 and history[-1] - history[-2] < monitor.tol:
+        return "decrease" if history[-1] - history[-2] < -(2.0**-26) else "tol"
+    return "n_iter"
+
+
+@pytest.mark.parametrize(
+    "built, monitor, expected, iterations",
+    [
+        pytest.param({"n_iter": 0}, None, "n_iter", 0, id="n_iter-0"),
+        pytest.param({"n_iter": 1}, None, "n_iter", 1, id="n_iter-1"),
+        pytest.param(
+            {"n_iter": 5, "tol": -np.inf}, None, "n_iter", 5, id="cap"
+        ),
+        pytest.param({"n_iter": 50, "tol": np.inf}, None, "tol", 2, id="tol"),
+        pytest.param(
+            {"n_iter": 2, "tol": np.inf},
+            None,
+            "tol",
+            2,
+            id="cap-and-tol",
+        ),
+        pytest.param(
+            {"n_iter": 7, "tol": -np.inf},
+            ConvergenceMonitor(np.inf, 3, False),
+            "tol",
+            2,
+            id="assigned-monitor-tol",
+        ),
+        pytest.param(
+            {"n_iter": 7, "tol": -np.inf},
+            _IterationTwoMonitor(-np.inf, 7, False),
+            "monitor",
+            2,
+            id="own-converged",
+        ),
+    ],
+)
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_fit_sets_stop_reason(name, built, monitor, expected, iterations):
+    """
+    After ``fit``, ``stop_reason_`` says why the iterations ended, as
+    ``monitor_.history`` and the monitor's own ``tol`` give it; the
+    tolerance wins at the cap; ``monitor_.iter`` is the number run.
+    """
+    model = _monitor_model(name, **built)
+    if monitor is not None:
+        model.monitor_ = copy.deepcopy(monitor)
+    model.fit(_MONITOR_X)
+    assert model.stop_reason_ == expected
+    assert model.monitor_.iter == iterations
+    if expected != "monitor":
+        assert model.stop_reason_ == _reason_from_monitor(model.monitor_)
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_refit_replaces_the_stop_reason(name):
+    """A second ``fit`` replaces the reason of the first."""
+    model = _monitor_model(name, n_iter=50, tol=np.inf).fit(_MONITOR_X)
+    assert model.stop_reason_ == "tol"
+    model.set_params(n_iter=0).fit(_MONITOR_X)
+    assert model.stop_reason_ == "n_iter"
+    assert model.monitor_.iter == 0
+
+
+class _ScriptedBoundHMM(hmm.CategoricalHMM):
+    """A ``CategoricalHMM`` whose value at each iteration is scripted."""
+
+    script: tuple[float, ...] = ()
+
+    def _compute_lower_bound(self, curr_logprob):
+        return self.script[self.monitor_.iter]
+
+
+@pytest.mark.parametrize(
+    "script, expected",
+    [((0.0, -1.0), "decrease"), ((0.0, -1e-9), "tol")],
+    ids=["decrease", "within-margin"],
+)
+def test_fit_reports_a_decrease(script, expected):
+    """
+    A fit whose value falls by more than 2**-26 at its second iteration
+    stops there with ``"decrease"``; a smaller fall gives ``"tol"``. The
+    E- and M-steps run as usual; only the values are scripted.
+    """
+    model = _categorical_start(_ScriptedBoundHMM(2, init_params=""))
+    model.script = script
+    model.fit(_MONITOR_X)
+    assert model.stop_reason_ == expected
+    assert model.monitor_.iter == 2
+    assert model.stop_reason_ == _reason_from_monitor(model.monitor_)
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_refused_fit_leaves_no_stop_reason(name):
+    """A fit refused after it accepted ``X``'s shape removes the reason
+    of the last fit and sets none."""
+    model = _monitor_model(name, n_iter=3).fit(_MONITOR_X)
+    assert hasattr(model, "stop_reason_")
+    with pytest.raises(ValueError, match="Largest symbol is"):
+        model.fit(np.array([[0], [3], [1]]))
+    assert not hasattr(model, "stop_reason_")
 
 
 @pytest.mark.parametrize("copier", ["pickle", "deepcopy"])
@@ -984,10 +1195,13 @@ def _recording(model, statistic):
 
 
 def _fitted_arrays(model):
+    """The fitted parameters, as arrays: what fit sets beside them (the
+    monitor, the occupancy, the stop reason) is left out."""
     return {
         k: np.asarray(v)
         for k, v in vars(model).items()
-        if k.endswith("_") and k not in ("monitor_", "state_occupancy_")
+        if k.endswith("_")
+        and k not in ("monitor_", "state_occupancy_", "stop_reason_")
     }
 
 
@@ -4013,11 +4227,13 @@ def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
     ``ValueError`` naming the value that was first not finite, in the order
     the M-step computes them, and the iteration, also after NaN has spread
     to the other values; it says that every M-step since left a value not
-    finite only when there was one since. Error state ``all="ignore"``: the
-    suite turns the warnings of these divisions into errors.
+    finite only when there was one since; it removes an earlier
+    ``stop_reason_`` and sets none. Error state ``all="ignore"``: the suite
+    turns the warnings of these divisions into errors.
     """
     build, first = NON_FINITE_FITS[name]
     model, X, lengths = build(n_iter)
+    model.stop_reason_ = "tol"
     with (
         np.errstate(all="ignore"),
         pytest.raises(
@@ -4037,6 +4253,8 @@ def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
         assert "startprob_prior" not in message
     assert model.monitor_.iter == n_iter
     assert not _finite_values(getattr(model, first))
+    # A fit that raises sets no reason and leaves none of an earlier fit.
+    assert not hasattr(model, "stop_reason_")
 
 
 def _far_mean_full(n_iter, cls=hmm.GaussianHMM):
@@ -4944,6 +5162,7 @@ _STATE = {
     "monitor_",
     "startprob_",
     "state_occupancy_",
+    "stop_reason_",
     "transmat_",
 }
 _GAUSSIAN = _STATE | {"_covars_", "means_", "n_features"}

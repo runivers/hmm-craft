@@ -193,6 +193,11 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
 
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
+
     emissionprob_ : array, shape (n_components, n_features)
         Probability of emitting a given symbol when in each state.
 
@@ -392,6 +397,11 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     means_ : array, shape (n_components, n_features)
         Mean parameters for each state.
@@ -936,6 +946,11 @@ class GMMHMM(_emissions.BaseGMMHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     weights_ : array, shape (n_components, n_mix)
         Mixture weights for each state.
@@ -1674,6 +1689,11 @@ class MultinomialHMM(_emissions.BaseMultinomialHMM):
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
 
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
+
     emissionprob_ : array, shape (n_components, n_features)
         Probability of emitting a given symbol when in each state.
 
@@ -1856,6 +1876,11 @@ class PoissonHMM(_emissions.BasePoissonHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     lambdas_ : array, shape (n_components, n_features)
         The expectation value of the waiting time parameters for each

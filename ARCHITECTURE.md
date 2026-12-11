@@ -63,8 +63,11 @@ sequence, one after another; `lengths` gives the length of each, a positive
 integer. `fit` first refuses an `n_components` less than 1, then passes `X`
 and `lengths` to `_utils.split_X_lengths`, which raises `ValueError` for any
 other entry and for a total that is not the number of samples, so no start is
-computed from invalid `lengths`. After `_init`, `_check` and `_store_checked`,
-and before the first E-step, `_check_X` checks `X` against the model. If one
+computed from invalid `lengths`. It then removes the `state_occupancy_` and
+`stop_reason_` an earlier fit left: a fit that runs no iteration sets no
+`state_occupancy_`, and a fit that raises sets no `stop_reason_`. After
+`_init`, `_check` and `_store_checked`, and before the first E-step, `_check_X`
+checks `X` against the model. If one
 of these four raises, or anything after them before the first M-step (the
 monitor, `_set_missing_estimates`, the first E-step), `fit` puts back what its
 start derived from `X`, as the class lists it in `_derived_from_X`:
@@ -101,7 +104,7 @@ flowchart TD
     R --> G{"ConvergenceMonitor:<br/>n_iter reached, or gain below tol?"}
     G -- no --> D
     G -- yes --> N{"a value of the last<br/>M-step not finite?"}
-    N -- no --> H["return self"]
+    N -- no --> H["stop_reason_, return self"]
     N -- yes --> V["raise NumericalError"]
     D -- "ValueError after a value not finite" --> V
 ```
@@ -127,6 +130,18 @@ sequence by its index, before the hint: `fit` gives each E-step an empty
 list, `_estep_zero`, to which `_estep_sequence` appends the index of each
 sequence of log-probability -inf, and keeps the first index of that
 iteration's list.
+
+A loop that breaks on the monitor's `converged` records it in a flag. Just
+before `return self`, after the check of the last M-step's values, `fit` sets
+`stop_reason_` from that flag and `monitor_` (`_stop_reason`): `"n_iter"`
+without a break; `"monitor"` when the monitor's class redefines `converged`;
+otherwise, when the last gain of `monitor_.history` is below the monitor's
+`tol`, `"decrease"` for a fall of more than `_DECREASE_MARGIN` (2**-26, the
+margin of `ConvergenceMonitor.report`'s warning) and `"tol"` for any other,
+and `"n_iter"` when it is not. The difference is taken in the error state
+`all="ignore"`: at the iteration count `converged` returns before it
+subtracts, so two values of -inf there must raise no flag. The helper only
+reads the monitor; no fitted value depends on it.
 
 An M-step that normalizes rows (`transmat_` in `BaseHMM._do_mstep`,
 `emissionprob_` in `CategoricalHMM`'s) calls `_normalize_rows`. It gives a

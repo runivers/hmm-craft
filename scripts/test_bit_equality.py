@@ -110,6 +110,10 @@ def fit_case(name, cov="diag", params="stmc", cls="GaussianHMM", nf=NF):
         "m01_post_sum_last": MASS.copy(),
         "m01_stat_last": MASS.copy(),
     }
+    # Set after the draws, so the stream of the other arrays is unchanged:
+    # the last gain, 0.005, is under the tolerance, so fit gave "tol".
+    arrays["monitor_history"] = np.array([-3.0, -2.0, -1.995])
+    arrays["monitor_iter"] = np.asarray(3)
     meta = {
         "name": name,
         "kind": "fit",
@@ -127,7 +131,7 @@ def fit_case(name, cov="diag", params="stmc", cls="GaussianHMM", nf=NF):
         "meta": meta,
         "arrays": arrays,
         "errors": {},
-        "params": {"n_iter": 10},
+        "params": {"n_iter": 10, "tol": 0.01},
     }
 
 
@@ -168,8 +172,10 @@ def pair(**kwargs):
     return ref, copy.deepcopy(ref)
 
 
-def with_occupancy(fork):
+def with_additions(fork, reason="tol"):
+    """``fork`` with the attributes this package adds to a fitted model."""
     fork["arrays"]["state_occupancy_"] = MASS.copy()
+    fork["arrays"]["stop_reason_"] = np.asarray(reason)
     return fork
 
 
@@ -258,7 +264,7 @@ def test_extra_fork_parameter_fails_unless_named(
     tmp_path, name, default, other
 ):
     ref, fork = pair()
-    with_occupancy(fork)
+    with_additions(fork)
     fork["params"][name] = default
     assert run(tmp_path, [ref], [fork]).code == 1
     assert run(tmp_path / "e6", [ref], [fork], allow=("E6",)).code == 0
@@ -268,7 +274,7 @@ def test_extra_fork_parameter_fails_unless_named(
 
 def test_state_occupancy_is_checked_against_the_recorded_sums(tmp_path):
     ref, fork = pair()
-    with_occupancy(fork)
+    with_additions(fork)
     assert run(tmp_path, [ref], [fork]).code == 1
     assert run(tmp_path / "e6", [ref], [fork], allow=("E6",)).code == 0
     value = fork["arrays"]["state_occupancy_"]
@@ -287,8 +293,47 @@ def test_state_occupancy_skips_the_class_statistic_where_it_is_undefined(
     ref, fork = pair(params="stc")
     ref["arrays"]["m01_stat_last"] = np.zeros(NC)
     fork["arrays"]["m01_stat_last"] = np.zeros(NC)
-    with_occupancy(fork)
+    with_additions(fork)
     assert run(tmp_path, [ref], [fork], allow=("E6",)).code == 0
+
+
+@pytest.mark.parametrize("reason", ["tol", "n_iter", "decrease", "monitor"])
+@pytest.mark.parametrize("params", ["stmc", "stc"], ids=["plain", "e4"])
+def test_stop_reason_is_checked_by_e6(tmp_path, params, reason):
+    """
+    Against hmmlearn 0.3.3, E6 excuses ``stop_reason_`` only where it equals
+    the reason recomputed from the fork's history, count and parameters, as
+    E19 does: ``"tol"`` here. A ``GaussianHMM`` fitted with ``"c"`` but not
+    ``"m"`` (E4) leaves the key to E6.
+    """
+    ref, fork = pair(params=params)
+    if params == "stc":
+        fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
+    with_additions(fork, reason)
+    result = run(tmp_path, [ref], [fork], allow=("E4", "E6"))
+    assert result.fired["E4"] == (params == "stc")
+    if reason == "tol":
+        assert result.code == 0, result.differences
+        assert result.fired["E6"] == 2
+    else:
+        assert result.code == 1
+        assert [d.key for d in result.differences] == ["stop_reason_"]
+
+
+def test_stop_reason_after_a_fit_that_raised_is_reported_by_e6(tmp_path):
+    """Against hmmlearn 0.3.3, a ``stop_reason_`` left by a fit that raised
+    is a difference, E6 allowed; without it, the same fit is equal."""
+    ref, fork = pair()
+    for side in (ref, fork):
+        side["errors"] = {"fit": ["ValueError", "boom"]}
+        side["params"] = None
+    assert run(tmp_path / "absent", [ref], [fork], allow=("E6",)).code == 0
+    with_additions(fork)
+    del fork["arrays"]["state_occupancy_"]
+    result = run(tmp_path / "set", [ref], [fork], allow=("E6",))
+    assert [(d.key, d.text) for d in result.differences] == [
+        ("stop_reason_", "set by a fit that raised")
+    ]
 
 
 def test_exception_not_allowed_fails(tmp_path):
@@ -445,7 +490,7 @@ def test_e4_leaves_a_fork_parameter_to_e6(tmp_path, name, default, other):
     fork adds: its value is still compared, by E6."""
     ref, fork = pair(params="stc")
     fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
-    with_occupancy(fork)
+    with_additions(fork)
     fork["params"][name] = default
     result = run(tmp_path / "default", [ref], [fork], allow=("E4", "E6"))
     assert result.code == 0
@@ -460,7 +505,7 @@ def test_e4_leaves_the_global_generator_compared(tmp_path):
     allowed."""
     ref, fork = pair(params="stc")
     ref["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
-    with_occupancy(fork)
+    with_additions(fork)
     fork["arrays"]["means_"] = fork["arrays"]["means_"] + 1
     fork["arrays"].update(_global_state(be.GLOBAL_SEED, 8))
     result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
@@ -879,7 +924,7 @@ def test_a_case_left_out_by_the_reference_is_reported(
     ref, fork = pair()
     if ref_env is None:
         # Against hmmlearn, E6 wants this package's state occupancy.
-        fork = with_occupancy(fork)
+        fork = with_additions(fork)
     result = run(
         tmp_path,
         [ref],
@@ -1829,7 +1874,7 @@ def underflow_fit_pair():
         "errors": {"fit": list(UNDERFLOW)},
         "params": None,
     }
-    fork = with_occupancy(
+    fork = with_additions(
         dict(copy.deepcopy(fitted), meta=_underflow_meta("fit"))
     )
     return ref, fork
@@ -3323,6 +3368,233 @@ def test_e18_is_refused_against_hmmlearn(tmp_path):
     assert result.refused == [reason]
 
 
+# E19: fit sets stop_reason_ --------------------------------------------------
+
+# float64's machine epsilon is 2**-52: the margin of a decrease is 2**-26.
+MARGIN = 2.0**-26
+
+
+def stop_reason_pair(
+    history=(-3.0, -2.0, -1.995), count=3, reason="tol", **params
+):
+    """
+    A fit case of this package's 0.6.0, which has ``state_occupancy_``, and
+    the fork's equal fit with ``stop_reason_`` set to ``reason``; the
+    history, ``monitor_iter`` and ``params`` (``n_iter``, ``tol``) are those
+    of both sides.
+    """
+    ref = fit_case("c")
+    ref["arrays"]["monitor_history"] = np.array(history, dtype=float)
+    ref["arrays"]["monitor_iter"] = np.asarray(count)
+    ref["params"].update(params)
+    ref["arrays"]["state_occupancy_"] = MASS.copy()
+    fork = with_additions(copy.deepcopy(ref), reason)
+    return ref, fork
+
+
+def test_e19_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E19"].reference == RELEASE
+    assert be.EXCEPTIONS["E19"].item == "hmm-craft issue 267"
+    assert "E19" not in ALL_HMMLEARN
+
+
+@pytest.mark.parametrize(
+    "history, count, n_iter, tol, reason",
+    [
+        pytest.param([-3.0, -2.0, -1.995], 3, 10, 0.01, "tol", id="tol"),
+        pytest.param([-3.0, -2.0, -2.5], 3, 10, 0.01, "decrease", id="fall"),
+        pytest.param([0.0, -MARGIN], 3, 10, 0.01, "tol", id="margin"),
+        pytest.param(
+            [0.0, np.nextafter(-MARGIN, -np.inf)],
+            3,
+            10,
+            0.01,
+            "decrease",
+            id="beyond-margin",
+        ),
+        pytest.param([0.0, -MARGIN / 2], 3, 10, 0.01, "tol", id="in-margin"),
+        pytest.param([-3.0, -2.0, -1.0], 10, 10, 0.01, "n_iter", id="cap"),
+        pytest.param([], 0, 0, 0.01, "n_iter", id="n_iter-0"),
+        pytest.param([-3.0], 1, 1, 0.01, "n_iter", id="n_iter-1"),
+        pytest.param(
+            [-3.0, -2.0, -1.995], 10, 10, 0.01, "tol", id="cap-and-tol"
+        ),
+        pytest.param(
+            [0.0, -1.0], 5, 5, -np.inf, "n_iter", id="negative-infinite-tol"
+        ),
+        pytest.param([0.0, -1.0], 3, 10, -0.5, "decrease", id="negative-tol"),
+        pytest.param(
+            [np.nan, np.nan], 10, 10, 0.01, "n_iter", id="nan-at-the-cap"
+        ),
+        pytest.param(
+            [-np.inf, -np.inf], 10, 10, 0.01, "n_iter", id="inf-at-the-cap"
+        ),
+    ],
+)
+def test_e19_excuses_the_reason_fit_gives(
+    tmp_path, history, count, n_iter, tol, reason
+):
+    """
+    ``stop_reason_``, only in the fork, is one difference without E19; with
+    it the value recomputed from the history, the count and the parameters
+    ``n_iter`` and ``tol`` is excused, the margin of a decrease the square
+    root of float64's machine epsilon.
+    """
+    ref, fork = stop_reason_pair(
+        history, count, reason, n_iter=n_iter, tol=tol
+    )
+    result = run_release(tmp_path / "off", ref, fork, allow=())
+    assert result.code == 1
+    assert [(d.key, d.text) for d in result.differences] == [
+        ("stop_reason_", "only in the fork")
+    ]
+    result = run_release(tmp_path / "on", ref, fork, allow=("E19",))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E19": 1})
+
+
+def _break_e19(ref, fork, change):
+    """Move the pair outside E19's shape."""
+    arrays = fork["arrays"]
+    if change == "wrong-reason":
+        arrays["stop_reason_"] = np.asarray("n_iter")
+    elif change == "monitor":
+        arrays["stop_reason_"] = np.asarray("monitor")
+    elif change == "unknown":
+        arrays["stop_reason_"] = np.asarray("converged")
+    elif change == "missing":
+        del arrays["stop_reason_"]
+    elif change == "short-of-the-cap":
+        for side in (ref, fork):
+            side["arrays"]["monitor_history"] = np.array([-3.0, -2.0, -1.0])
+        arrays["stop_reason_"] = np.asarray("n_iter")
+    elif change == "float":
+        arrays["stop_reason_"] = np.asarray(1.0)
+    elif change == "one-d":
+        arrays["stop_reason_"] = np.asarray(["tol"])
+    elif change == "no-tol":
+        for side in (ref, fork):
+            del side["params"]["tol"]
+    elif change == "no-history":
+        for side in (ref, fork):
+            del side["arrays"]["monitor_history"]
+    elif change == "raised":
+        for side in (ref, fork):
+            side["errors"] = {"fit": ["ValueError", "boom"]}
+            side["params"] = None
+
+
+@pytest.mark.parametrize(
+    "change, text",
+    [
+        ("wrong-reason", "'n_iter', expected 'tol'"),
+        ("monitor", "names a monitor of its own; no case assigns one"),
+        ("unknown", "'converged', expected 'tol'"),
+        ("missing", "missing in the fork"),
+        (
+            "short-of-the-cap",
+            "'n_iter', but 3 of 10 iterations ran without the tolerance met",
+        ),
+        ("float", "not a 0-d string: float64 ()"),
+        ("one-d", "not a 0-d string: <U3 (1,)"),
+        ("no-tol", "cannot be recomputed: tol missing"),
+        ("no-history", "cannot be recomputed: monitor_history missing"),
+        ("raised", "set by a fit that raised"),
+    ],
+)
+def test_e19_fails_outside_its_shape(tmp_path, change, text):
+    """
+    A reason other than the recomputed one, ``"monitor"`` (no case assigns
+    a monitor), a value that is not a 0-d string, a returned fit without
+    the key or without what recomputes it, and the key after a fit that
+    raised are each reported under ``stop_reason_``; the same pair before
+    the change is excused, so the rule is in force.
+    """
+    ref, fork = stop_reason_pair()
+    allow = ("E15", "E16", "E17", "E18", "E19")
+    assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
+    _break_e19(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork, allow=allow)
+    assert result.code == 1
+    assert [(d.key, d.text) for d in result.differences] == [
+        ("stop_reason_", text)
+    ]
+    assert not result.fired
+
+
+def test_e19_leaves_a_fit_that_raised_without_the_key_alone(tmp_path):
+    """A fit that raised on both sides with the same error, no
+    ``stop_reason_``: equal, nothing fires."""
+    ref, fork = stop_reason_pair()
+    del fork["arrays"]["stop_reason_"]
+    for side in (ref, fork):
+        side["errors"] = {"fit": ["ValueError", "boom"]}
+        side["params"] = None
+    result = run_release(tmp_path, ref, fork, allow=("E19",))
+    assert result.code == 0, result.differences
+    assert not result.fired
+
+
+@pytest.mark.parametrize(
+    "kind, step, fired",
+    [
+        ("underflow", "fit", 1),
+        ("underflow", "predict", 0),
+    ],
+    ids=["underflow-fit", "underflow-predict"],
+)
+def test_e19_applies_to_a_fit_case_and_an_underflow_fit(
+    tmp_path, kind, step, fired
+):
+    """E19 checks the reason of an underflow case's fit as of a fit case;
+    in an underflow case that predicts the key is reported as it is."""
+    ref, fork = stop_reason_pair()
+    for side in (ref, fork):
+        side["meta"].update(kind=kind, step=step)
+    result = run_release(tmp_path, ref, fork, allow=("E19",))
+    assert result.fired == Counter({"E19": fired} if fired else {})
+    keys = [d.key for d in result.differences]
+    assert keys == ([] if fired else ["stop_reason_"])
+
+
+def test_e19_fires_nothing_in_a_pickled_model(tmp_path):
+    """A pickled model's case holds only the predictions: no
+    ``stop_reason_``, and E19 fires for its fit alone."""
+    ref, fork = stop_reason_pair()
+    pickled_ref, pickled_fork = _pickled(ref), _pickled(fork)
+    result = run(
+        tmp_path / "pickled",
+        [ref, pickled_ref],
+        [fork, pickled_fork],
+        allow=("E19",),
+        ref_env=_release_environment("0.6.0"),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E19": 1})
+    assert result.examples["E19"] == ["c"]
+
+
+def test_e19_is_refused_against_hmmlearn(tmp_path):
+    """E19 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E19`` is refused (exit 2, no case compared)."""
+    ref, fork = stop_reason_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E19",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E19 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
+
+
 # E8: a PoissonHMM fit with a prior ---------------------------------------
 
 E8_MOVED = (
@@ -3369,6 +3641,7 @@ def poisson_case(prior=2.0, weight=2.0):
     case["meta"]["cov"] = None
     case["params"] = {
         "n_iter": 10,
+        "tol": 0.01,
         "lambdas_prior": prior,
         "lambdas_weight": weight,
     }
@@ -3394,6 +3667,7 @@ def poisson_prior_pair(prior=2.0, weight=2.0):
             moved[0] = value[0]
         arrays[key] = moved
     arrays["state_occupancy_"] = arrays["m01_post_sum_last"].copy()
+    arrays["stop_reason_"] = np.asarray("tol")
     return ref, fork
 
 
@@ -3488,8 +3762,7 @@ def test_e8_does_not_apply_to_another_class(tmp_path):
 
 def test_e8_does_not_apply_to_a_pickled_model(tmp_path):
     ref, fork = poisson_prior_pair()
-    fork_fit = copy.deepcopy(ref)
-    fork_fit["arrays"]["state_occupancy_"] = MASS.copy()
+    fork_fit = with_additions(copy.deepcopy(ref))
     fork["meta"] = dict(fork["meta"], name="pickled:p", kind="pickled")
     fork["arrays"] = {
         k: fork["arrays"][k] for k in ("score", "predict_proba", "lambdas_")
@@ -3502,7 +3775,7 @@ def test_e8_does_not_apply_to_a_pickled_model(tmp_path):
 
 def test_e8_stays_silent_when_the_two_fits_are_equal(tmp_path):
     ref = poisson_case()
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E8"]
@@ -3527,13 +3800,13 @@ def gmm_fit_pair():
     numpy's global generator, the fork left it as the dump seeded it.
     """
     ref = fit_case("g", cls="GMMHMM")
-    ref["params"] = {"n_iter": 10, "random_state": 0}
+    ref["params"] = {"n_iter": 10, "tol": 0.01, "random_state": 0}
     ref["arrays"].update(
         random_state_key=np.arange(4, dtype=np.uint32),
         random_state_pos=np.asarray(4),
         **_global_state(be.GLOBAL_SEED, 8),
     )
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     fork["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
     return ref, fork
 
@@ -3543,7 +3816,7 @@ def gmm_underflow_fit_pair():
     ref, fork = underflow_fit_pair()
     for side in (ref, fork):
         side["meta"]["cls"] = "GMMHMM"
-    fork["params"] = {"n_iter": 10, "random_state": 0}
+    fork["params"] = {"n_iter": 10, "tol": 0.01, "random_state": 0}
     ref["arrays"].update(_global_state(be.GLOBAL_SEED, 8))
     fork["arrays"].update(_global_state(be.GLOBAL_SEED, 0))
     return ref, fork
@@ -3593,6 +3866,8 @@ def _break_e9(ref, fork, change):
     elif change == "fit-raised":
         fork["params"] = None
         fork["errors"] = {"fit": ["ValueError", "boom"]}
+        # A fit that raised sets no reason.
+        del fork["arrays"]["stop_reason_"]
     elif change == "one-ulp":
         value = fork["arrays"]["means_"]
         value[0, 0] = np.nextafter(value[0, 0], np.inf)
@@ -3660,7 +3935,7 @@ def test_e9_fails_outside_its_shape(tmp_path, change, keys, fired):
 
 def test_e9_does_not_apply_to_a_pickled_model(tmp_path):
     ref, fork = gmm_fit_pair()
-    fork_fit = with_occupancy(copy.deepcopy(ref))
+    fork_fit = with_additions(copy.deepcopy(ref))
     fork["meta"] = dict(fork["meta"], name="pickled:g", kind="pickled")
     fork["arrays"] = {
         k: fork["arrays"][k] for k in ("score", "means_", *GLOBAL_KEYS)
@@ -3674,7 +3949,7 @@ def test_e9_does_not_apply_to_a_pickled_model(tmp_path):
 
 def test_e9_stays_silent_when_the_two_fits_are_equal(tmp_path):
     ref, _ = gmm_fit_pair()
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E9"]
@@ -3702,12 +3977,13 @@ def gmm_criteria_pair(n_components=3, n_mix=2):
     ref = fit_case("g", cls="GMMHMM")
     ref["params"] = {
         "n_iter": 10,
+        "tol": 0.01,
         "n_components": n_components,
         "n_mix": n_mix,
     }
     ref["arrays"]["score"] = np.asarray(-1234.5678)
     ref["arrays"].update(_criteria(ref["arrays"]["score"], N_REF))
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     extra = (n_components - 1) * (n_mix - 1)
     fork["arrays"].update(_criteria(ref["arrays"]["score"], N_REF + extra))
     return ref, fork
@@ -3845,7 +4121,7 @@ def test_e10_excuses_nothing_where_its_term_is_zero(
 def test_e10_stays_silent_when_the_two_fits_are_equal(tmp_path):
     """Equal ``aic`` and ``bic`` are equal, not excused."""
     ref, _ = gmm_criteria_pair()
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     result = run(tmp_path, [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert not result.fired["E10"]
@@ -3876,8 +4152,8 @@ def monitor_cases():
     own["arrays"]["transmat_"] = own["arrays"]["transmat_"] + 0.25
     own["arrays"]["monitor_history"] = own["arrays"]["monitor_history"][:1]
     own["arrays"]["score"] = own["arrays"]["score"] - 1.0
-    fork_twin = with_occupancy(copy.deepcopy(twin))
-    fork = with_occupancy(copy.deepcopy(twin))
+    fork_twin = with_additions(copy.deepcopy(twin))
+    fork = with_additions(copy.deepcopy(twin))
     fork["meta"] = copy.deepcopy(own["meta"])
     return [twin, own], [fork_twin, fork]
 
@@ -3923,9 +4199,9 @@ def _break_e11(ref, fork, change):
         value = case["arrays"]["transmat_"]
         value[0, 1] = np.nextafter(value[0, 1], np.inf)
     elif change == "fork-equals-own-reference":
-        fork[1] = with_occupancy(copy.deepcopy(own))
+        fork[1] = with_additions(copy.deepcopy(own))
     elif change == "parameter":
-        case["params"] = {"n_iter": 1}
+        case["params"] = {"n_iter": 1, "tol": 0.01}
     elif change == "reference-equals-twin":
         own["arrays"] = copy.deepcopy(twin["arrays"])
     elif change == "twin-absent":
@@ -3943,9 +4219,11 @@ def _break_e11(ref, fork, change):
     "change, keys, fired",
     [
         pytest.param("fork-ulp", {"transmat_"}, 0, id="fork-ulp"),
+        # The own reference's one log-likelihood, at 3 of 10 iterations,
+        # gives no reason: E6 reports the fork's too.
         pytest.param(
             "fork-equals-own-reference",
-            E11_MOVED,
+            E11_MOVED | {"stop_reason_"},
             0,
             id="fork-equals-own-reference",
         ),
@@ -4129,7 +4407,11 @@ def discrete_case(name="d", cls="CategoricalHMM", **meta):
         random_state_gauss=np.asarray([0.0, 0.0]),
     )
     case["meta"].update(cov=None, stat_key=None, stat_defined=False, **meta)
-    case["params"] = {"n_iter": 10, "random_state": "<RandomState>"}
+    case["params"] = {
+        "n_iter": 10,
+        "tol": 0.01,
+        "random_state": "<RandomState>",
+    }
     return case
 
 
@@ -4138,7 +4420,7 @@ def as_fork(ref):
     This package's result for ``ref``: the seed as passed, no generator
     state, and ``state_occupancy_``.
     """
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     for key in GENERATOR_KEYS:
         fork["arrays"].pop(key, None)
     if fork["params"] is not None:
@@ -4242,7 +4524,7 @@ def test_e12_excuses_the_generator_of_a_fit_that_raised_in_both(tmp_path):
     ref["errors"] = {"fit": ["ValueError", "underflow"]}
     ref["params"] = None
     fork = as_fork(ref)
-    del fork["arrays"]["state_occupancy_"]
+    del fork["arrays"]["state_occupancy_"], fork["arrays"]["stop_reason_"]
     result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E12"] == 3
@@ -4395,7 +4677,7 @@ def test_e12_requires_a_sample_case_to_show_the_move(tmp_path, cls):
         sample_unseeded_X=seeded_X + 1,
         sample_unseeded_states=rs.randint(0, NC, 5),
     )
-    fork = with_occupancy(copy.deepcopy(ref))
+    fork = with_additions(copy.deepcopy(ref))
     result = run(tmp_path / "on", [ref], [fork], allow=ALL_HMMLEARN)
     texts = sorted(d.text for d in result.differences)
     assert {d.key for d in result.differences} == {"E12"}
@@ -4736,6 +5018,7 @@ def gmm_case(name="g", cov="diag", **meta):
     case["meta"].update(meta)
     case["params"] = {
         "n_iter": 10,
+        "tol": 0.01,
         "n_components": NC,
         "n_mix": GMM_NM,
         "covariance_type": cov,
@@ -4769,7 +5052,7 @@ def as_stored_priors(case):
 
 def gmm_prior_pair(cov="diag"):
     fork = gmm_case(cov=cov)
-    return as_stored_priors(fork), with_occupancy(fork)
+    return as_stored_priors(fork), with_additions(fork)
 
 
 @pytest.mark.parametrize("cov", be.COVARIANCE_TYPES)
@@ -4803,7 +5086,7 @@ def test_e13_excuses_arrays_passed_at_another_shape(tmp_path):
         covars_weight=[[6.0]] * NC,
     )
     ref = as_stored_priors(fork)
-    result = run(tmp_path, [ref], [with_occupancy(fork)], allow=ALL_HMMLEARN)
+    result = run(tmp_path, [ref], [with_additions(fork)], allow=ALL_HMMLEARN)
     assert result.code == 0, result.differences
     assert result.fired["E13"] == 5
 
@@ -4889,7 +5172,7 @@ def leftover_cases():
     """
     fork_twin = gmm_case("t", cov="full")
     twin = as_stored_priors(fork_twin)
-    with_occupancy(fork_twin)
+    with_additions(fork_twin)
     own = copy.deepcopy(twin)
     own["meta"].update(
         name="l",
@@ -4943,7 +5226,7 @@ def _break_e13_leftover(ref, fork, change):
         value[0, 1] = np.nextafter(value[0, 1], np.inf)
     elif change == "fork-equals-own-reference":
         case["arrays"] = copy.deepcopy(own["arrays"])
-        case["arrays"]["state_occupancy_"] = MASS.copy()
+        with_additions(case)
     elif change == "reference-equals-twin":
         own["arrays"] = copy.deepcopy(twin["arrays"])
     elif change == "twin-absent":
@@ -5297,3 +5580,33 @@ def test_kept_means_fit_replaces_an_unusable_scale(case, monkeypatch):
     _, _, error = _fit_named(case)
     assert error is None
     assert calls
+
+
+def test_a_fitted_model_records_a_stop_reason_the_rule_accepts():
+    """
+    With the package installed, a fitted model's recorded arrays hold
+    ``stop_reason_`` as a 0-d string (not an object array), the value the
+    rule recomputes from its history, count and parameters. Skipped
+    without the package, or with a build that sets no ``stop_reason_``.
+    """
+    hmm = pytest.importorskip("hmmcraft.hmm")
+    model = hmm.GaussianHMM(n_components=2, n_iter=5, random_state=0)
+    X = np.random.RandomState(0).standard_normal((40, 1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.fit(X)
+    if "stop_reason_" not in vars(model):
+        pytest.skip("this build of the package sets no stop_reason_")
+    arrays = be._model_arrays(model)
+    value = arrays["stop_reason_"]
+    assert value.dtype.kind == "U"
+    assert value.shape == ()
+    assert value.item() == model.stop_reason_
+    fork = {
+        "meta": {"name": "c", "kind": "fit"},
+        "arrays": arrays,
+        "errors": {},
+        "params": be._params_json(model),
+    }
+    case = be._Case("c", fork, fork, (), be.Result())
+    assert be._stop_reason_problem(case, value) is None

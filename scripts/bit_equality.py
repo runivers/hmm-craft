@@ -111,7 +111,7 @@ Named = namedtuple("Named", "reference item what")
 HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
 
 # id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
-# never given twice; the last given is E18.
+# never given twice; the last given is E19.
 EXCEPTIONS = {
     "E1": Named(
         HMMLEARN_REFERENCE,
@@ -145,8 +145,8 @@ EXCEPTIONS = {
         HMMLEARN_REFERENCE,
         "fork additions",
         (
-            "state_occupancy_ and the covars_floor, kmeans_params and "
-            "n_threads parameters"
+            "state_occupancy_, stop_reason_ and the covars_floor, "
+            "kmeans_params and n_threads parameters"
         ),
     ),
     "E7": Named(
@@ -241,6 +241,11 @@ EXCEPTIONS = {
             "ValueError, with the same message"
         ),
     ),
+    "E19": Named(
+        "hmmcraft 0.6.0",
+        "hmm-craft issue 267",
+        "fit sets stop_reason_, why its iterations ended",
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -315,12 +320,74 @@ NUMERICAL_MESSAGES = (
     ),
 )
 
-FORK_ONLY_ARRAYS = ("state_occupancy_",)
+FORK_ONLY_ARRAYS = ("state_occupancy_", "stop_reason_")
 FORK_ONLY_PARAMS = {
     "covars_floor": None,
     "kmeans_params": None,
     "n_threads": 1,
 }
+
+# A fall of the log-likelihood (or lower bound) larger than this is a
+# decrease: the square root of float64's machine epsilon, the margin below
+# which ConvergenceMonitor.report logs no warning.
+STOP_REASON_MARGIN = np.finfo(np.float64).eps ** (1 / 2)
+
+
+def _expected_stop_reason(history, count, tol, n_iter):
+    """
+    The ``stop_reason_`` that ``fit`` gives after ``count`` iterations with
+    the last values of the monitor's ``history`` (Python floats) and the
+    parameters ``tol`` and ``n_iter``; None when no reason fits: the loop
+    ended short of ``n_iter`` without the tolerance met.
+    """
+    if count == 0:
+        return "n_iter"
+    if len(history) >= 2:
+        delta = history[-1] - history[-2]
+        if delta < tol:
+            return "decrease" if delta < -STOP_REASON_MARGIN else "tol"
+    return "n_iter" if count == n_iter else None
+
+
+def _stop_reason_problem(case, value):
+    """
+    What is wrong with ``value``, the fork's ``stop_reason_`` after a fit
+    that returned, or None: it must be a 0-d string equal to the reason
+    recomputed from the fork's own ``monitor_history``, ``monitor_iter`` and
+    parameters ``tol`` and ``n_iter``. ``"monitor"`` is refused: no case
+    assigns a monitor of its own.
+    """
+    if value.dtype.kind != "U" or value.shape != ():
+        return f"not a 0-d string: {value.dtype} {value.shape}"
+    reason = value.item()
+    if reason == "monitor":
+        return "names a monitor of its own; no case assigns one"
+    arrays, params = case.fork["arrays"], case.fork["params"] or {}
+    missing = [
+        n for n in ("monitor_history", "monitor_iter") if n not in arrays
+    ]
+    missing += [n for n in ("tol", "n_iter") if n not in params]
+    if missing:
+        return f"cannot be recomputed: {', '.join(missing)} missing"
+    count, n_iter = int(arrays["monitor_iter"]), params["n_iter"]
+    expected = _expected_stop_reason(
+        arrays["monitor_history"].tolist(), count, params["tol"], n_iter
+    )
+    if expected is None:
+        return (
+            f"{reason!r}, but {count} of {n_iter} iterations ran without the "
+            "tolerance met"
+        )
+    if reason != expected:
+        return f"{reason!r}, expected {expected!r}"
+    return None
+
+
+# A key of FORK_ONLY_ARRAYS whose value a rule recomputes -> the rule: it
+# takes the case and the fork's value and returns what is wrong, or None.
+# E6 checks every key here against hmmlearn 0.3.3; each has its own entry
+# against the release before the one that added it.
+_FORK_VALUE_RULES = {"stop_reason_": _stop_reason_problem}
 
 
 # ---------------------------------------------------------------------------
@@ -2483,6 +2550,8 @@ class _Case:
             self._rule_e18()
         if "E17" in allow and self._e17_applies():
             self._rule_e17()
+        if "E19" in allow and self._e19_applies():
+            self._check_fork_value("E19", "stop_reason_")
         e4_clean = False
         if self.pending and "E4" in allow and self._e4_applies():
             e4_clean = self._rule_e4()
@@ -2836,6 +2905,37 @@ class _Case:
                 return False
         return True
 
+    # E19 ----------------------------------------------------------------
+
+    def _e19_applies(self):
+        # The cases that fit, not a pickled model's, which dumps only its
+        # predictions.
+        return self.meta["kind"] == "fit" or (
+            self.meta["kind"] == "underflow" and self.meta.get("step") == "fit"
+        )
+
+    def _check_fork_value(self, exception, key):
+        """
+        Check *key*, which only the fork records, by its rule in
+        ``_FORK_VALUE_RULES``: absent after a fit that raised, present after
+        one that returned and accepted by the rule. Excused under
+        *exception* when it holds; reported otherwise.
+        """
+        value = self.fork["arrays"].get(key)
+        if "fit" in self.fork["errors"]:
+            if value is not None:
+                self.pending[key] = "set by a fit that raised"
+            return
+        if value is None:
+            self.pending[key] = "missing in the fork"
+            return
+        self.result.n_arrays += 1
+        text = _FORK_VALUE_RULES[key](self, value)
+        if text is not None:
+            self.pending[key] = text
+        elif key in self.pending:
+            self.excuse(exception, key)
+
     # E8 -----------------------------------------------------------------
 
     def _e8_applies(self):
@@ -2938,6 +3038,9 @@ class _Case:
                 )
             ):
                 self.excuse("E6", key)
+        if self.meta["kind"] == "fit":
+            for key in _FORK_VALUE_RULES:
+                self._check_fork_value("E6", key)
         if self.meta["kind"] != "fit" or "fit" in self.fork["errors"]:
             return
         key = "state_occupancy_"
