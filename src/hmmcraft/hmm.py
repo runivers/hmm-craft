@@ -71,6 +71,40 @@ def _check_prior_number(name, value, max_ndim, covariance_type=None):
     )
 
 
+def _prior_numbers(name, value):
+    """
+    Return the prior *value* as an array of numbers; raise ValueError if not.
+
+    A boolean, integer or float array is returned as given, uncast; an object
+    array of numbers as floats. ``None``, a string, bytes, a complex number,
+    a ragged sequence, or any element float conversion refuses, is not a
+    number. The array is for the checks: the caller keeps *value*.
+    """
+    message = f"{name} must be a number or an array of numbers, got {value!r}"
+    if value is None:
+        raise ValueError(message)
+    try:
+        array = np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        # A ragged sequence, or an element NumPy cannot take.
+        raise ValueError(message) from exc
+    if array.dtype.kind in "biuf":
+        # Uncast: a longdouble taken to float64 could overflow.
+        return array
+    if array.dtype.kind != "O":
+        raise ValueError(message)
+    # Float conversion reads None as NaN, "2" or b"2" as 2.0 and a date as
+    # a count, and drops the imaginary part of a complex number with only a
+    # warning: each element, scalar or array, must itself be a number.
+    for element in array.flat:
+        if element is None or np.asarray(element).dtype.kind not in "biufO":
+            raise ValueError(message)
+    try:
+        return array.astype(float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+
+
 def _per_state_column(value, n_components):
     """
     Return the prior *value* as a column when it has one entry per state.
@@ -1938,16 +1972,25 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             Parameters of the Dirichlet prior distribution for each row
             of the transition probabilities :attr:`transmat_`.
 
-        lambdas_prior, lambdas_weight : array, shape (n_components,), optional
+        lambdas_prior, lambdas_weight : float or array, optional
             The gamma prior on the rates: its shape ``alpha``
-            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``),
-            each a number for every state or an array of one entry per
-            state. When either is non-zero, each M-step sets the rates of
-            a state to ``(alpha + s) / (beta + n)``, the mean of the gamma
+            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``).
+            Each is a number for every state, an array of shape
+            ``(n_components,)`` read per state, or an array that broadcasts
+            to ``(n_components, n_features)`` without an added axis, read
+            as numpy broadcasts it: ``(n_components, 1)`` per state,
+            ``(1, n_features)`` per feature. An array of ``n_features``
+            entries is read per feature, except when ``n_features`` equals
+            ``n_components``, where it is per state; write a per-feature
+            prior as ``(1, n_features)``. Entries are finite and at least
+            0. When either is non-zero, each M-step sets the rates of a
+            state to ``(alpha + s) / (beta + n)``, the mean of the gamma
             posterior, where ``n`` is the expected number of samples in
             that state and ``s`` the sum of the counts weighted by the
             state's posterior probabilities. The default, 0 for both, sets
-            no prior.
+            no prior. With ``"l"`` in ``params``, :meth:`fit` raises
+            ValueError naming the prior for any other value, ``None``
+            included, whatever ``n_iter`` is.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -2056,6 +2099,33 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             )
         self._check_finite("lambdas_", self.lambdas_)
         self._check_nonnegative("lambdas_", self.lambdas_)
+
+    def _store_checked(self):
+        super()._store_checked()
+        # The M-step reads the priors only with "l" in params. They are
+        # tested before any iteration, so whatever n_iter is.
+        if "l" in self.params:
+            self._check_priors()
+
+    def _check_priors(self):
+        """
+        Raise ValueError for a prior not of a form the constructor documents.
+
+        Each is tested for numbers, then shape, finiteness and sign; the
+        model keeps the value passed, which the M-step reads.
+        """
+        nc, nf = self.n_components, self._get_n_features()
+        for name in ("lambdas_prior", "lambdas_weight"):
+            values = _prior_numbers(name, getattr(self, name))
+            # (n_components,) is read per state; another shape enters the
+            # update as numpy broadcasts it against (nc, nf). An added axis
+            # would widen lambdas_.
+            self._check_shape(
+                name, values, (nc, nf), also=[(nc,)], broadcast=True
+            )
+            # Finiteness first: NaN never reaches the sign comparison.
+            self._check_finite(name, values)
+            self._check_nonnegative(name, values)
 
     def _do_mstep(self, stats):
         super()._do_mstep(stats)
