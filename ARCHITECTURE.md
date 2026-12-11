@@ -126,6 +126,13 @@ list, `_estep_zero`, to which `_estep_sequence` appends the index of each
 sequence of log-probability -inf, and keeps the first index of that
 iteration's list.
 
+An M-step that normalizes rows (`transmat_` in `BaseHMM._do_mstep`,
+`emissionprob_` in `CategoricalHMM`'s) calls `_normalize_rows`. It gives a
+row whose update and expected counts are all zero the row it had before, and
+records its index in `_mstep_kept`, a dict `fit` puts on the instance for the
+length of each M-step. `fit` then logs one warning per parameter
+(`DIFFERENCES.md`, "State without expected counts").
+
 `_do_estep` splits `X` by `lengths` and, for each sequence:
 
 1. computes the emission probability of every sample in every state
@@ -268,7 +275,9 @@ The five attributes the E-step sets on the instance while it runs
 `__dict__`, and leaves them out of the copy, so a pickle, `copy.copy` or
 `copy.deepcopy` taken while `fit` runs holds none and the running E-step
 keeps its own; `__setstate__` drops them from a state that holds them, as one
-written during `fit` by 0.5.0 could.
+written during `fit` by 0.5.0 could. `_mstep_kept` is not one of them: a copy
+taken during an M-step holds it, as it holds the parameters that M-step has
+written.
 
 `_do_estep` also sums the posteriors into `state_occupancy_`, the expected
 number of samples in each state. `BaseHMM` returns the summed log-likelihood

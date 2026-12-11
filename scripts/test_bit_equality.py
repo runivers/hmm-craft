@@ -1174,13 +1174,15 @@ ADDED_FAMILIES = {
     "refit": 12,
     "leftover": 4,
 }
-# The cases of the branches 0.6.0 added, after the added families; each names
-# that release as its ``since``.
+# The cases of the branches 0.6.0 added, after the added families, and the
+# cases added to show a change named against 0.6.0 (kept-rows, E17); each
+# names that release as its ``since``.
 NAMED_FAMILIES = {
     "empty-state": 34,
     "empty-component": 14,
     "per-state-prior": 2,
     "kept-means": 6,
+    "kept-rows": 2,
 }
 N_NAMED_CASES = sum(NAMED_FAMILIES.values())
 N_ADDED_CASES = sum(ADDED_FAMILIES.values()) + N_NAMED_CASES
@@ -2615,6 +2617,473 @@ def test_e16_is_refused_against_hmmlearn(tmp_path):
         f"{HMMLEARN}: allow only the exceptions named against it"
     )
     assert result.refused == [reason]
+
+
+# E17: a state without mass keeps its rows --------------------------------
+
+# 0.6.0's error where E17 applies: the first state's transmat_ row is zeros.
+ROW_SUMS_060 = [
+    "ValueError",
+    "transmat_ rows must sum to 1 (got row sums of [0. 1. 1.])",
+]
+# The prediction steps 0.6.0 refused where E17 applies -> the keys each
+# records.
+E17_STEPS = {
+    "score": ("score",),
+    "decode_viterbi": ("decode_viterbi_logprob", "decode_viterbi_states"),
+    "decode_map": ("decode_map_logprob", "decode_map_states"),
+    "predict_proba": ("predict_proba",),
+    "sample": ("sample_X", "sample_states"),
+    "aic": ("aic",),
+    "bic": ("bic",),
+}
+E17_KEYS = {"transmat_"} | {
+    key
+    for step, keys in E17_STEPS.items()
+    for key in ("errors:" + step, *keys)
+}
+
+
+def _unreachable(ref, fork, data):
+    for side in (ref, fork):
+        side["meta"]["start"] = "unreachable"
+        side["meta"]["data"] = data
+
+
+def kept_row_pair(**kwargs):
+    """
+    An ``"unreachable"`` fit case against 0.6.0: the reference's
+    ``transmat_`` row 0 is all zeros and each prediction step raised 0.6.0's
+    row-sums error; the fork's row 0 is the start's, and the fork records
+    each prediction, on its side only.
+    """
+    ref, fork = pair(**kwargs)
+    _unreachable(ref, fork, "gauss3")
+    fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    ref["arrays"]["transmat_"][0] = 0.0
+    fork["arrays"]["aic"] = np.asarray(12.5)
+    fork["arrays"]["bic"] = np.asarray(20.25)
+    for step, keys in E17_STEPS.items():
+        ref["errors"][step] = list(ROW_SUMS_060)
+        for key in keys:
+            ref["arrays"].pop(key, None)
+    return ref, fork
+
+
+def kept_nan_pair(named=False):
+    """
+    An ``"unreachable"`` ``GMMHMM`` fit case against 0.6.0 whose fit raised
+    on both sides, so neither records a prediction: the reference's
+    ``transmat_`` row 0 is all zeros, the fork's all NaN. With *named*, the
+    fork raised the error E15 excuses; else the same error as the reference.
+    """
+    ref, fork = pair(cls="GMMHMM", cov="full")
+    _unreachable(ref, fork, "gmm")
+    ref["arrays"]["transmat_"][0] = 0.0
+    fork["arrays"]["transmat_"][0] = np.nan
+    ref["errors"]["fit"] = list(NOT_FINITE_INPUT)
+    fork["errors"]["fit"] = (
+        ["ValueError", NAMED_E_STEP] if named else list(NOT_FINITE_INPUT)
+    )
+    for side in (ref, fork):
+        for keys in E17_STEPS.values():
+            for key in keys:
+                side["arrays"].pop(key, None)
+    return ref, fork
+
+
+def test_e17_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E17"].reference == RELEASE
+    assert be.EXCEPTIONS["E17"].item == "hmm-craft issue 134"
+
+
+@pytest.mark.parametrize(
+    "cls, data, emission",
+    [
+        ("GaussianHMM", "gauss3", False),
+        ("GMMHMM", "gmm", False),
+        ("PoissonHMM", "pois", False),
+        ("CategoricalHMM", "cat", True),
+    ],
+    ids=["gauss3", "gmm", "pois", "cat"],
+)
+def test_e17_start_is_the_start_of_the_unreachable_cases(cls, data, emission):
+    """The rows E17 lets the fork keep are those ``build_model`` gives an
+    ``"unreachable"`` case of each family, byte for byte."""
+    model = types.SimpleNamespace()
+    case = {"cls": cls, "cov": "diag", "start": "unreachable"}
+    be._set_fixed_start(model, case, be.make_data()[data]["truth"])
+    be._move_fixed_start(model, case)
+    expected = be._e17_start("transmat_")
+    assert model.transmat_.tobytes() == expected.tobytes()
+    if emission:
+        expected = be._e17_start("emissionprob_")
+        assert model.emissionprob_.tobytes() == expected.tobytes()
+
+
+def test_e17_excuses_a_kept_row_and_the_predictions_it_allows(tmp_path):
+    ref, fork = kept_row_pair()
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == E17_KEYS
+    assert len(result.differences) == 18
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+    )
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 18})
+
+
+def test_e17_excuses_a_kept_emission_row(tmp_path):
+    """A ``CategoricalHMM`` case: the ``emissionprob_`` row 0.6.0 left all
+    zeros is excused when it is the start's, as the ``transmat_`` row, and
+    so are the predictions, symbols drawn by ``sample`` included."""
+    ref, fork = kept_row_pair(cls="CategoricalHMM")
+    _unreachable(ref, fork, "cat")
+    start = be._e17_start("emissionprob_")
+    fork["arrays"]["emissionprob_"] = np.random.RandomState(2).rand(NC, 4)
+    fork["arrays"]["emissionprob_"][0] = start[0]
+    ref["arrays"]["emissionprob_"] = fork["arrays"]["emissionprob_"].copy()
+    ref["arrays"]["emissionprob_"][0] = 0.0
+    fork["arrays"]["sample_X"] = np.array([[0], [3], [1], [2], [2]])
+    allow = ("E15", "E16", "E17")
+    result = run_release(tmp_path / "on", ref, fork, allow=allow)
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 19})
+    fork["arrays"]["emissionprob_"][0] = start[1]
+    result = run_release(tmp_path / "other-row", ref, fork, allow=allow)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"emissionprob_"}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["same-error", "E15"])
+def test_e17_excuses_a_nan_row_of_a_fit_that_raised(tmp_path, named):
+    ref, fork = kept_nan_pair(named)
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert [d.key for d in result.differences] == ["transmat_"]
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+    )
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 1, **({"E15": 1} if named else {})})
+
+
+def test_e17_needs_the_fit_error_excused_for_a_nan_row(tmp_path):
+    """Without E15, the fork's named error is reported, and the NaN row of
+    that fit with it."""
+    ref, fork = kept_nan_pair(named=True)
+    result = run_release(tmp_path, ref, fork, allow=("E16", "E17"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"errors:fit", "transmat_"}
+
+
+# The bits of a quiet NaN, of the same NaN with its sign bit set, and of a
+# NaN with another payload.
+NAN_BITS = 0x7FF8000000000000
+NEGATIVE_NAN_BITS = 0xFFF8000000000000
+OTHER_NAN_BITS = 0x7FF8000000000001
+
+
+def _set_bits(case, key, index, bits):
+    """Write the float64 of ``bits`` at ``index`` of the array ``key``."""
+    case["arrays"][key][index] = np.array([bits], np.uint64).view(np.float64)[
+        0
+    ]
+
+
+def _nan_sign_pair(ref, fork):
+    """Make entries of two arrays NaN on both sides, the fork's with the sign
+    bit set; return the keys."""
+    for key, index in (("means_", (1, 0)), ("monitor_history", (2,))):
+        _set_bits(ref, key, index, NAN_BITS)
+        _set_bits(fork, key, index, NEGATIVE_NAN_BITS)
+    return {"means_", "monitor_history"}
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["same-error", "E15"])
+def test_e17_excuses_a_nan_sign_in_a_case_of_its_nan_row(tmp_path, named):
+    """Where E17 excused a NaN row, an entry that is NaN on both sides and
+    differs only in the sign bit is excused too, in any array of the case;
+    without E17 it is reported."""
+    ref, fork = kept_nan_pair(named)
+    keys = _nan_sign_pair(ref, fork)
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == keys | {"transmat_"}
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+    )
+    assert result.code == 0, result.differences
+    assert result.fired["E17"] == 1 + len(keys)
+
+
+@pytest.mark.parametrize("kept", ["nan", "start"])
+def test_e17_takes_a_nan_sign_in_another_row_only_beside_a_nan_row(
+    tmp_path, kept
+):
+    """A ``transmat_`` row NaN on both sides, the fork's with the sign bit
+    set, is excused beside a kept row turned NaN, and reported beside a kept
+    start row."""
+    ref, fork = kept_nan_pair()
+    if kept == "start":
+        fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    for index in ((1, 0), (1, 2)):
+        _set_bits(ref, "transmat_", index, NAN_BITS)
+        _set_bits(fork, "transmat_", index, NEGATIVE_NAN_BITS)
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    if kept == "nan":
+        assert result.code == 0, result.differences
+        assert result.fired == Counter({"E17": 1})
+    else:
+        assert result.code == 1
+        assert {d.key for d in result.differences} == {"transmat_"}
+
+
+def test_e17_excuses_a_nan_sign_beside_an_emission_nan_row(tmp_path):
+    """A kept ``emissionprob_`` row turned NaN is a NaN row too: beside it,
+    with ``transmat_`` keeping the start's row, a NaN that differs only in
+    the sign bit is excused."""
+    ref, fork = kept_nan_pair()
+    _unreachable(ref, fork, "cat")
+    fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    emissionprob = np.random.RandomState(2).rand(NC, 4)
+    ref["arrays"]["emissionprob_"] = emissionprob
+    fork["arrays"]["emissionprob_"] = emissionprob.copy()
+    ref["arrays"]["emissionprob_"][0] = 0.0
+    fork["arrays"]["emissionprob_"][0] = np.nan
+    keys = _nan_sign_pair(ref, fork)
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 2 + len(keys)})
+
+
+@pytest.mark.parametrize("emission", ["sign-only", "kept-start-row"])
+def test_e17_takes_a_nan_sign_in_emissionprob_beside_a_transmat_nan_row(
+    tmp_path, emission
+):
+    """Beside a ``transmat_`` row turned NaN, an ``emissionprob_`` row NaN on
+    both sides, the fork's with the sign bit set, is excused, whether or not
+    another of its rows is a kept start row; without the NaN row it is
+    reported."""
+    ref, fork = kept_nan_pair()
+    _unreachable(ref, fork, "cat")
+    emissionprob = np.random.RandomState(2).rand(NC, 4)
+    ref["arrays"]["emissionprob_"] = emissionprob
+    fork["arrays"]["emissionprob_"] = emissionprob.copy()
+    if emission == "kept-start-row":
+        ref["arrays"]["emissionprob_"][0] = 0.0
+        start = be._e17_start("emissionprob_")
+        fork["arrays"]["emissionprob_"][0] = start[0]
+    for index in ((2, 1), (2, 3)):
+        _set_bits(ref, "emissionprob_", index, NAN_BITS)
+        _set_bits(fork, "emissionprob_", index, NEGATIVE_NAN_BITS)
+    allow = ("E15", "E16", "E17")
+    result = run_release(tmp_path / "nan-row", ref, fork, allow=allow)
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 2})
+    fork["arrays"]["transmat_"][0] = be._e17_start("transmat_")[0]
+    result = run_release(tmp_path / "start-row", ref, fork, allow=allow)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"emissionprob_"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "nan-and-finite",
+        "finite-sign",
+        "other-payload",
+        "same-sign-other-payload",
+        "one-ulp",
+    ],
+)
+def test_e17_reports_more_than_a_nan_sign(tmp_path, change):
+    """In a case of E17's NaN row, an entry NaN on one side and finite on
+    the other, a finite entry of the other sign, NaN on both with another
+    payload, or any other change, is reported; the NaN row is still
+    excused."""
+    ref, fork = kept_nan_pair()
+    _nan_sign_pair(ref, fork)
+    if change == "nan-and-finite":
+        fork["arrays"]["means_"][1, 0] = 0.5
+    elif change == "finite-sign":
+        ref["arrays"]["means_"][1, 0] = 0.5
+        fork["arrays"]["means_"][1, 0] = -0.5
+    elif change == "other-payload":
+        _set_bits(fork, "means_", (1, 0), OTHER_NAN_BITS | NEGATIVE_NAN_BITS)
+    elif change == "same-sign-other-payload":
+        _set_bits(fork, "means_", (1, 0), OTHER_NAN_BITS)
+    else:
+        _one_ulp(fork, "means_", (0, 0))
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"means_"}
+    assert result.fired["E17"] == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["fit-returned", "kept-start-row", "not-unreachable", "no-row-moved"],
+)
+def test_e17_reports_a_nan_sign_outside_its_nan_row(tmp_path, case):
+    """A NaN that differs only in the sign bit is reported where E17's NaN
+    row did not apply: a fit that returned, a fit that raised whose kept
+    row is the start's, a case E17 does not cover, and a case whose rows are
+    equal."""
+    if case == "fit-returned":
+        ref, fork = kept_row_pair()
+    elif case == "kept-start-row":
+        ref, fork = kept_nan_pair()
+        start = be._e17_start("transmat_")
+        fork["arrays"]["transmat_"][0] = start[0]
+    elif case == "not-unreachable":
+        ref, fork = kept_nan_pair()
+        for side in (ref, fork):
+            side["meta"]["start"] = "fixed"
+    else:
+        ref, fork = kept_nan_pair()
+        ref["arrays"]["transmat_"] = fork["arrays"]["transmat_"].copy()
+    keys = _nan_sign_pair(ref, fork)
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 1
+    reported = {d.key for d in result.differences}
+    assert keys <= reported
+    assert reported - keys <= {"transmat_"}
+
+
+def _break_e17(ref, fork, change):
+    """Move the pair outside E17's shape; return the key reported."""
+    transmat = fork["arrays"]["transmat_"]
+    if change == "one-ulp-kept-row":
+        transmat[0, 1] = np.nextafter(transmat[0, 1], np.inf)
+        return "transmat_"
+    if change == "one-ulp-other-row":
+        transmat[1, 0] = np.nextafter(transmat[1, 0], np.inf)
+        return "transmat_"
+    if change == "reference-row-not-zero":
+        ref["arrays"]["transmat_"][0, 2] = 5e-324
+        return "transmat_"
+    if change == "reference-row-negative-zero":
+        ref["arrays"]["transmat_"][0, 1] = -0.0
+        return "transmat_"
+    if change == "fork-row-uniform":
+        transmat[0] = 1 / 3
+        return "transmat_"
+    if change == "fork-row-nan-without-fit-error":
+        transmat[0] = np.nan
+        return "transmat_"
+    if change == "reference-error-text":
+        ref["errors"]["score"] = [
+            "ValueError",
+            "transmat_ rows must sum to 1 (got row sums of [1. 0. 1.])",
+        ]
+        return "errors:score"
+    if change == "fork-prediction-error":
+        # The score is still recorded: the error alone is outside the shape.
+        fork["errors"]["score"] = ["ValueError", "score refused"]
+        return "errors:score"
+    if change == "fork-score-nan":
+        fork["arrays"]["score"] = np.asarray(np.nan)
+        return "score"
+    if change == "fork-state-out-of-range":
+        fork["arrays"]["decode_viterbi_states"][0] = NC
+        return "decode_viterbi_states"
+    if change == "fork-key-missing":
+        del fork["arrays"]["decode_map_states"]
+        return "errors:decode_map"
+    if change == "start-fixed":
+        for side in (ref, fork):
+            side["meta"]["start"] = "fixed"
+        return "transmat_"
+    if change == "data-lr-gauss3":
+        for side in (ref, fork):
+            side["meta"]["data"] = "lr-gauss3"
+        return "transmat_"
+    if change == "kind-underflow":
+        for side in (ref, fork):
+            side["meta"].update(kind="underflow", step="fit", expect="error")
+        return "transmat_"
+    # one-ulp-means
+    _one_ulp(fork, "means_", (1, 0))
+    return "means_"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "one-ulp-kept-row",
+        "one-ulp-other-row",
+        "reference-row-not-zero",
+        "reference-row-negative-zero",
+        "fork-row-uniform",
+        "fork-row-nan-without-fit-error",
+        "reference-error-text",
+        "fork-prediction-error",
+        "fork-score-nan",
+        "fork-state-out-of-range",
+        "fork-key-missing",
+        "start-fixed",
+        "data-lr-gauss3",
+        "kind-underflow",
+        "one-ulp-means",
+    ],
+)
+def test_e17_fails_outside_its_shape(tmp_path, change):
+    """Outside E17's shape the difference is reported; the same pair before
+    the change is excused, so the rule is in force."""
+    ref, fork = kept_row_pair()
+    allow = ("E15", "E16", "E17")
+    assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
+    key = _break_e17(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork, allow=allow)
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    assert key in keys
+    if key == "means_":
+        # The rows and the predictions are still excused; the array is not.
+        assert keys == {"means_"}
+        assert result.fired == Counter({"E17": 18})
+    elif key == "transmat_":
+        # Without the kept row, no prediction is excused either.
+        assert keys == E17_KEYS
+        assert not result.fired["E17"]
+
+
+def test_e17_is_refused_against_hmmlearn(tmp_path):
+    """E17 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E17`` is refused (exit 2, no case compared)."""
+    ref, fork = kept_row_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E17",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E17 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
+
+
+def test_e17_is_refused_against_a_build(tmp_path):
+    """A reference that is not the release, a build after it, refuses E17:
+    the exception holds against that release only."""
+    ref, fork = kept_row_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E17",),
+        ref_env=_release_environment("0.6.0.post1"),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
 
 
 # E8: a PoissonHMM fit with a prior ---------------------------------------
@@ -4437,10 +4906,10 @@ def _fit_named(case):
 
 
 def test_named_families_carry_their_release():
-    """The cases of 0.6.0's branches follow every other case, each family
-    with its count, each case naming 0.6.0: hmmlearn's dump and an older
-    release's leave them out, 0.6.0's and a build between releases run
-    them."""
+    """The cases of 0.6.0's branches, and those added to show a change named
+    against 0.6.0, follow every other case, each family with its count,
+    each case naming 0.6.0: hmmlearn's dump and an older release's leave
+    them out, 0.6.0's and a build between releases run them."""
     cases = be.build_cases()
     named = [c for c in cases if c.get("family") in NAMED_FAMILIES]
     assert Counter(c["family"] for c in named) == NAMED_FAMILIES
@@ -4532,6 +5001,19 @@ def test_fit_left_not_finite_raises_once_its_loop_ends(case):
     else:
         assert "not finite (NaN or infinite) after the M-step" in str(error)
         assert len(model.monitor_.history) == be.N_ITER
+
+
+@pytest.mark.parametrize("case", _named("kept-rows"), ids=lambda c: c["name"])
+def test_kept_rows_keep_the_start_rows_of_the_state_without_mass(case):
+    """The first state of a ``CategoricalHMM`` case gets no posterior mass:
+    it keeps its start rows of ``transmat_`` and ``emissionprob_``, the rows
+    E17 excuses, and the fit returns."""
+    start, model, error = _fit_named(case)
+    assert error is None
+    for name in ("transmat_", "emissionprob_"):
+        row = np.asarray(getattr(model, name))[0]
+        assert row.tobytes() == np.asarray(getattr(start, name))[0].tobytes()
+        assert row.tobytes() == be._e17_start(name)[0].tobytes()
 
 
 @pytest.mark.parametrize(

@@ -358,10 +358,13 @@ class CategoricalHMM(_emissions.BaseCategoricalHMM, BaseHMM):
     def _do_mstep(self, stats):
         super()._do_mstep(stats)
         if "e" in self.params:
+            before = self.emissionprob_
             self.emissionprob_ = np.maximum(
                 self.emissionprob_prior - 1 + stats["obs"], 0
             )
-            normalize(self.emissionprob_, axis=1)
+            self._normalize_rows(
+                "emissionprob_", self.emissionprob_, before, stats["obs"]
+            )
 
 
 @_block_estep

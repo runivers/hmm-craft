@@ -250,6 +250,128 @@ class TestCategoricalHMM:
         assert_log_likelihood_increasing(h, X, lengths, n_iter)
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_a_state_without_mass_keeps_its_emissionprob_row(
+        self, implementation
+    ):
+        """
+        A state that gets no posterior mass keeps the ``emissionprob_`` row
+        it had before the M-step, byte for byte; the row of the state that
+        holds every sample is the frequency of each symbol. Every sequence
+        starts in state 0 and never leaves it.
+        """
+        h = hmm.CategoricalHMM(
+            3,
+            init_params="",
+            n_iter=3,
+            tol=-np.inf,
+            implementation=implementation,
+        )
+        h.startprob_ = np.array([1.0, 0.0, 0.0])
+        h.transmat_ = np.eye(3)
+        start = np.array([[1 / 3] * 3, [0.2, 0.3, 0.5], [0.6, 0.3, 0.1]])
+        h.emissionprob_ = start.copy()
+        X = np.random.RandomState(0).randint(0, 3, (30, 1))
+        h.fit(X)
+        emissionprob = np.asarray(h.emissionprob_)
+        assert emissionprob[1:].tobytes() == start[1:].tobytes()
+        assert_allclose(
+            emissionprob[0], np.bincount(X.ravel(), minlength=3) / 30
+        )
+        assert np.asarray(h.transmat_).tobytes() == np.eye(3).tobytes()
+
+    @pytest.mark.parametrize(
+        "prior, counts, expected",
+        [
+            (1.0, [0.0, 0.0], [[0.8, 0.2], [0.3, 0.7]]),
+            (0.5, [0.2, 0.1], [[0.875, 0.125], [0.0, 0.0]]),
+            (2.0, [0.0, 0.0], [[5 / 7, 2 / 7], [0.5, 0.5]]),
+        ],
+        ids=["no-count", "clipped-count", "prior-above-1"],
+    )
+    def test_the_emission_update_keeps_only_a_row_without_expected_counts(
+        self, prior, counts, expected
+    ):
+        """
+        The emission update gives row 1 its row from before the update only
+        when the state's expected counts of every symbol are zero and so is
+        its update; a row that a prior below 1 clips to zeros from positive
+        counts stays zeros, and a prior above 1 gives the row the prior.
+        Row 0, from the counts ``[4, 1]``, is normalized. Called outside
+        ``fit``, the update records nothing on the model.
+        """
+        h = hmm.CategoricalHMM(2, params="e", emissionprob_prior=prior)
+        h.emissionprob_ = np.array([[0.5, 0.5], [0.3, 0.7]])
+        h._do_mstep({"obs": np.array([[4.0, 1.0], counts])})
+        emissionprob = np.asarray(h.emissionprob_)
+        assert_allclose(emissionprob[0], expected[0], rtol=1e-15)
+        assert emissionprob[1].tobytes() == np.array(expected[1]).tobytes()
+        assert "_mstep_kept" not in vars(h)
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
+    def test_a_kept_row_moves_the_later_iterations_of_a_fit(
+        self, implementation, caplog
+    ):
+        """
+        State 1 gets no posterior mass in the first iteration, so its
+        ``transmat_`` row keeps ``[0.5, 0.5]``; its emission row takes the
+        ``emissionprob_prior`` of 2. The second iteration computes with the
+        kept row, so every row of ``transmat_`` and ``emissionprob_`` and the
+        score move, where hmm-craft 0.6.0 returned a row of zeros that every
+        prediction refused. The expected values come from a separate
+        prototype of the rule, written apart from this package, and agree
+        with its results.
+        """
+        h = hmm.CategoricalHMM(
+            n_components=2,
+            n_iter=2,
+            init_params="",
+            params="ste",
+            emissionprob_prior=2,
+            tol=-np.inf,
+            implementation=implementation,
+        )
+        h.startprob_ = np.array([1.0, 0.0])
+        h.transmat_ = np.full((2, 2), 0.5)
+        h.emissionprob_ = np.array([[0.5, 0.5, 0.0], [0.0, 0.0, 1.0]])
+        X = np.array([[0], [1], [0], [1], [2]])
+        with caplog.at_level("WARNING", logger="hmmcraft.base"):
+            h.fit(X)
+        assert_allclose(
+            h.transmat_,
+            [
+                [0.7503705802133225, 0.2496294197866775],
+                [0.43124608080265164, 0.5687539191973485],
+            ],
+            rtol=1e-12,
+        )
+        assert_allclose(
+            h.emissionprob_,
+            [
+                [0.4130883485531961, 0.3814115964352514, 0.2055000550115524],
+                [0.2831219872207106, 0.3346959320874094, 0.3821820806918801],
+            ],
+            rtol=1e-12,
+        )
+        assert_allclose(h.startprob_, [1.0, 0.0])
+        assert_allclose(
+            list(h.monitor_.history),
+            [-5.545177444479562, -5.147769639522211],
+            rtol=1e-12,
+        )
+        assert_allclose(h.score(X), -5.197056501110063, rtol=1e-12)
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if "row of zeros" in r.getMessage()
+        ] == [
+            (
+                "In the M-step of iteration 1, the update of transmat_ gave a "
+                "row of zeros to the states [1], whose expected counts were "
+                "all zero; each keeps the row it had before that M-step."
+            )
+        ]
+
+    @pytest.mark.parametrize("implementation", ["scaling", "log"])
     @pytest.mark.parametrize(
         "method",
         ["score", "score_samples", "decode", "predict", "predict_proba"],

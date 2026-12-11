@@ -116,6 +116,13 @@ What differs from hmmlearn 0.3.3
   their sum, as the start and transition updates do; hmmlearn 0.3.3 returned
   the negative weight, or NaN parameters when ``fit`` went on, or raised.
   ``DIFFERENCES.md`` gives the condition and the rows left as they were.
+* A ``transmat_`` row that the M-step would set to zeros because no expected
+  transition leaves its state keeps the values it had before that M-step,
+  and so does a ``CategoricalHMM`` ``emissionprob_`` row that it would set
+  to zeros because its state gets no posterior mass; ``fit`` logs a warning
+  naming the states. hmmlearn 0.3.3, and hmm-craft up to 0.6.0, set such a
+  row to zeros, which every prediction refuses. ``DIFFERENCES.md`` gives the
+  condition.
 * A ``VariationalGaussianHMM`` that updates covariances but not means
   (``params`` containing ``"c"`` without ``"m"``) keeps ``means_posterior_``
   and ``beta_posterior_``, as hmmlearn 0.3.3 does. When the scale that 0.3.3's
@@ -140,8 +147,8 @@ What differs from hmmlearn 0.3.3
   ones, gave its kernel a sequence without samples, and it then indexed outside
   its arrays.
 
-Apart from the names and the supported versions, ``DIFFERENCES.md`` lists every
-difference.
+``DIFFERENCES.md`` lists every difference except the names and the supported
+versions.
 
 Up to 0.6.0, apart from the differences above, the fits of this package were
 checked to equal hmmlearn 0.3.3's to the bit, on the synthetic data, with the

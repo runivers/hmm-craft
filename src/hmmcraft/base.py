@@ -140,6 +140,18 @@ def _warn_zero_probability(zero, n_sequences):
     )
 
 
+def _warn_kept_rows(name, states, iteration):
+    """Log that the M-step of *iteration* kept the rows *states* of *name*."""
+    _log.warning(
+        "In the M-step of iteration %d, the update of %s gave a row of "
+        "zeros to the states %s, whose expected counts were all zero; each "
+        "keeps the row it had before that M-step.",
+        iteration,
+        name,
+        states,
+    )
+
+
 def _filtered_log(fwdlattice):
     """
     Return the filtered posteriors of a forward lattice in log space.
@@ -1279,7 +1291,15 @@ class _AbstractHMM(BaseEstimator):
 
             # XXX must be before convergence check, because otherwise
             #     there won't be any updates for the case ``n_iter=1``.
-            self._do_mstep(stats)
+            # Written through vars, as _estep_zero: the M-step records the
+            # rows it kept (_normalize_rows), for the warning below.
+            vars(self)["_mstep_kept"] = kept = {}
+            try:
+                self._do_mstep(stats)
+            finally:
+                vars(self).pop("_mstep_kept", None)
+            for parameter, states in kept.items():
+                _warn_kept_rows(parameter, states, iteration)
             name = self._non_finite_mstep_value()
             if name is None:
                 first = last = None
@@ -1291,12 +1311,6 @@ class _AbstractHMM(BaseEstimator):
             self.monitor_.report(lower_bound)
             if self.monitor_.converged:
                 break
-
-            if (self.transmat_.sum(axis=1) == 0).any():
-                _log.warning(
-                    "Some rows of transmat_ have zero sum because no "
-                    "transition from the state was ever observed."
-                )
         if first is not None and last is not None:
             raise ValueError(
                 _non_finite_fit_message(
@@ -1780,6 +1794,10 @@ class _AbstractHMM(BaseEstimator):
     # None, except while fit runs an E-step: then the list of the indices of
     # the sequences that E-step gave a log-probability of -inf, in order.
     _estep_zero: list[int] | None = None
+
+    # None, except while fit runs an M-step: then the name of each parameter
+    # whose rows that M-step kept -> the indices of those rows.
+    _mstep_kept: dict[str, list[int]] | None = None
 
     # The model class whose E-step may be computed by blocks of sequences
     # (_block_estep); None: one sequence at a time.
@@ -2409,12 +2427,32 @@ class BaseHMM(_AbstractHMM):
             self.startprob_ = np.where(self.startprob_ == 0, 0, startprob_)
             normalize(self.startprob_)
         if "t" in self.params:
+            before = self.transmat_
             transmat_ = np.maximum(self.transmat_prior - 1 + stats["trans"], 0)
-            self.transmat_ = np.where(self.transmat_ == 0, 0, transmat_)
-            normalize(self.transmat_, axis=1)
+            self.transmat_ = np.where(before == 0, 0, transmat_)
+            self._normalize_rows(
+                "transmat_", self.transmat_, before, stats["trans"]
+            )
 
     def _compute_lower_bound(self, curr_logprob):
         return curr_logprob
+
+    def _normalize_rows(self, name, rows, before, counts):
+        """
+        Normalize each row of *rows*, the M-step's update of *name*, in place.
+
+        A row that is all zeros, from *counts* that are all zeros, keeps the
+        row of *before*, the value *name* had before the M-step; while fit
+        runs, the indices of those rows are recorded for its warning.
+        """
+        # Comparisons: no floating-point flag, and a NaN row is never kept.
+        empty = (rows == 0).all(axis=1) & (counts == 0).all(axis=1)
+        normalize(rows, axis=1)
+        if empty.any():
+            rows[empty] = np.asarray(before)[empty]
+            kept = self._mstep_kept
+            if kept is not None:
+                kept[name] = np.flatnonzero(empty).tolist()
 
     def _init(self, X, lengths=None):
         """

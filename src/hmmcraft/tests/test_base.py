@@ -20,6 +20,7 @@ from hmmcraft import (
     vhmm,
 )
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
+from hmmcraft.utils import normalize
 
 from .test_sequence_lengths import new_hmm
 
@@ -4383,6 +4384,273 @@ def test_a_value_the_m_step_never_assigns_is_skipped():
     assert len(model.monitor_.history) == 2
 
 
+# A state without mass keeps its rows -----------------------------------------
+
+WITHOUT_MASS_CLASSES = [
+    "CategoricalHMM",
+    "GaussianHMM",
+    "GMMHMM",
+    "MultinomialHMM",
+    "PoissonHMM",
+]
+# The record fit logs for each parameter whose rows an M-step kept.
+KEPT_ROWS_RECORD = (
+    "In the M-step of iteration {}, the update of {} gave a row of zeros to "
+    "the states {}, whose expected counts were all zero; each keeps the row "
+    "it had before that M-step."
+)
+
+
+def _without_mass(name, implementation, params="st"):
+    """
+    ``(model, X)``: a three-state model of class *name* that starts in
+    state 0 and never leaves it (``transmat_`` the identity), on 30 samples
+    drawn with ``RandomState(0)``, three iterations: states 1 and 2 get no
+    posterior mass and no expected transition out of them. ``"two-state"``
+    is a ``CategoricalHMM`` on ``NON_FINITE_SYMBOLS`` that never visits its
+    state 1, two iterations.
+    """
+    keywords = {
+        "init_params": "",
+        "params": params,
+        "tol": -np.inf,
+        "implementation": implementation,
+    }
+    if name == "two-state":
+        model = hmm.CategoricalHMM(2, n_iter=2, **keywords)
+        model.startprob_ = np.array([1.0, 0.0])
+        model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
+        model.emissionprob_ = np.full((2, 2), 0.5)
+        return model, NON_FINITE_SYMBOLS
+    rs = np.random.RandomState(0)
+    if name == "CategoricalHMM":
+        model = hmm.CategoricalHMM(3, n_iter=3, **keywords)
+        model.emissionprob_ = np.full((3, 3), 1 / 3)
+        X = rs.randint(0, 3, (30, 1))
+    elif name == "GaussianHMM":
+        model = hmm.GaussianHMM(3, n_iter=3, **keywords)
+        model.means_ = np.zeros((3, 1))
+        model.covars_ = np.ones((3, 1))
+        X = rs.randn(30, 1)
+    elif name == "GMMHMM":
+        model = hmm.GMMHMM(3, 1, n_iter=3, **keywords)
+        model.weights_ = np.ones((3, 1))
+        model.means_ = np.zeros((3, 1, 1))
+        model.covars_ = np.ones((3, 1, 1))
+        X = rs.randn(30, 1)
+    elif name == "MultinomialHMM":
+        model = hmm.MultinomialHMM(3, 2, n_iter=3, **keywords)
+        model.emissionprob_ = np.full((3, 3), 1 / 3)
+        X = rs.multinomial(2, [1 / 3] * 3, size=30)
+    else:
+        model = hmm.PoissonHMM(3, n_iter=3, **keywords)
+        model.lambdas_ = np.full((3, 1), 2.0)
+        X = rs.poisson(2.0, (30, 1))
+    model.startprob_ = np.array([1.0, 0.0, 0.0])
+    model.transmat_ = np.eye(3)
+    return model, X
+
+
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize("name", [*WITHOUT_MASS_CLASSES, "two-state"])
+def test_a_state_without_transitions_keeps_its_transmat_row(
+    name, implementation
+):
+    """
+    A state with no expected transition out of it keeps the ``transmat_``
+    row it had before the M-step, the start's here, byte for byte; the
+    other rows and ``startprob_`` are updated, and ``score`` and
+    ``predict`` take the fitted model.
+    """
+    model, X = _without_mass(name, implementation)
+    start = np.array(model.transmat_)
+    startprob = np.array(model.startprob_)
+    model.fit(X)
+    transmat = np.asarray(model.transmat_)
+    assert transmat.dtype == start.dtype
+    assert transmat.tobytes() == start.tobytes()
+    assert_array_equal(model.startprob_, startprob)
+    assert np.isfinite(model.score(X))
+    assert_array_equal(model.predict(X), np.zeros(len(X), dtype=int))
+    assert "_mstep_kept" not in vars(model)
+
+
+@pytest.mark.parametrize(
+    "name, params, expected",
+    [
+        (
+            "CategoricalHMM",
+            "ste",
+            [
+                (iteration, parameter, "[1, 2]")
+                for iteration in (1, 2, 3)
+                for parameter in ("transmat_", "emissionprob_")
+            ],
+        ),
+        (
+            "two-state",
+            "st",
+            [(1, "transmat_", "[1]"), (2, "transmat_", "[1]")],
+        ),
+    ],
+    ids=["three-states", "two-states"],
+)
+def test_fit_warns_naming_the_states_whose_rows_were_kept(
+    name, params, expected, caplog
+):
+    """
+    At each iteration, the last included, ``fit`` logs one warning per
+    parameter whose rows its M-step kept, in the M-step's order, naming the
+    iteration, the parameter and the states.
+    """
+    model, X = _without_mass(name, "log", params)
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        model.fit(X)
+    assert [
+        (r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.name == "hmmcraft.base"
+    ] == [("WARNING", KEPT_ROWS_RECORD.format(*e)) for e in expected]
+
+
+@pytest.mark.parametrize("state", ERROR_STATES, ids=ERROR_STATE_IDS)
+def test_a_fit_where_every_state_has_mass_is_unchanged(state, caplog):
+    """
+    When every state has expected transitions and counts, one iteration
+    sets ``startprob_``, ``transmat_`` and ``emissionprob_`` to the clipped
+    and normalized statistics of the E-step, byte for byte, as before, and
+    logs no kept row, under the suite's error state (``all="warn"``),
+    ``all="raise"`` and ``all="ignore"``.
+    """
+    model = hmm.CategoricalHMM(2, n_features=3, init_params="", n_iter=1)
+    model.startprob_ = np.array([0.6, 0.4])
+    model.transmat_ = np.array([[0.7, 0.3], [0.4, 0.6]])
+    model.emissionprob_ = np.array([[0.1, 0.4, 0.5], [0.6, 0.3, 0.1]])
+    X = np.random.RandomState(0).randint(0, 3, (20, 1))
+    with np.errstate(**state):
+        stats, _ = copy.deepcopy(model)._do_estep(X, np.array([20]))
+    startprob = np.maximum(model.startprob_prior - 1 + stats["start"], 0)
+    startprob = np.where(model.startprob_ == 0, 0, startprob)
+    normalize(startprob)
+    transmat = np.maximum(model.transmat_prior - 1 + stats["trans"], 0)
+    transmat = np.where(model.transmat_ == 0, 0, transmat)
+    normalize(transmat, axis=1)
+    emission = np.maximum(model.emissionprob_prior - 1 + stats["obs"], 0)
+    normalize(emission, axis=1)
+    with (
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+        np.errstate(**state),
+    ):
+        model.fit(X)
+    for name, expected in (
+        ("startprob_", startprob),
+        ("transmat_", transmat),
+        ("emissionprob_", emission),
+    ):
+        assert np.asarray(getattr(model, name)).tobytes() == (
+            expected.tobytes()
+        ), name
+    assert not [r for r in caplog.records if "row of zeros" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "prior, counts, start, expected",
+    [
+        (1.0, [0.0, 0.0], [0.3, 0.7], [[0.8, 0.2], [0.3, 0.7]]),
+        (0.5, [0.0, 0.0], [0.3, 0.7], [[0.875, 0.125], [0.3, 0.7]]),
+        (0.5, [0.2, 0.1], [0.3, 0.7], [[0.875, 0.125], [0.0, 0.0]]),
+        (2.0, [0.0, 0.0], [0.3, 0.7], [[5 / 7, 2 / 7], [0.5, 0.5]]),
+        (1.0, [0.0, 0.0], [0.0, 1.0], [[0.8, 0.2], [0.0, 1.0]]),
+        (1.0, [0.0, 2.0], [0.3, 0.7], [[0.8, 0.2], [0.0, 1.0]]),
+    ],
+    ids=[
+        "no-count",
+        "no-count-prior-below-1",
+        "clipped-count",
+        "prior-above-1",
+        "forbidden-entry",
+        "one-count",
+    ],
+)
+def test_the_transition_update_keeps_only_a_row_without_expected_counts(
+    prior, counts, start, expected
+):
+    """
+    The transition update gives row 1 its row from before the update only
+    when the row's expected transitions are all zero and so is its update;
+    a row that a prior below 1 clips to zeros from positive counts stays
+    zeros, a prior above 1 gives the row the prior, and a row with one
+    count is normalized. Row 0, from the counts ``[4, 1]``, is normalized.
+    Called outside ``fit``, the update records nothing on the model.
+    """
+    model = hmm.CategoricalHMM(2, params="t", transmat_prior=prior)
+    model.transmat_ = np.array([[0.5, 0.5], start])
+    model._do_mstep({"trans": np.array([[4.0, 1.0], counts])})
+    transmat = np.asarray(model.transmat_)
+    assert_allclose(transmat[0], expected[0], rtol=1e-15)
+    assert transmat[1].tobytes() == np.array(expected[1]).tobytes()
+    assert "_mstep_kept" not in vars(model)
+
+
+def test_a_row_a_prior_below_1_clips_to_zeros_is_kept_as_zeros(caplog):
+    """
+    A ``transmat_prior`` below 1 clips state 1's row, which has expected
+    transitions, to zeros in the first M-step, which logs nothing for it;
+    from the next iteration on no expected transition leaves the state, so
+    it keeps that row of zeros and the warning names it at each iteration.
+    Every prediction then refuses the model, as before.
+    """
+    model = hmm.CategoricalHMM(
+        2,
+        init_params="",
+        params="t",
+        n_iter=3,
+        tol=-np.inf,
+        transmat_prior=0.5,
+    )
+    model.startprob_ = np.array([0.99, 0.01])
+    model.transmat_ = np.array([[0.9, 0.1], [0.5, 0.5]])
+    model.emissionprob_ = np.array([[0.6, 0.4], [0.4, 0.6]])
+    X = np.array([[0, 1, 0, 0, 1, 0]]).T
+    with caplog.at_level("WARNING", logger="hmmcraft.base"):
+        model.fit(X)
+    assert np.asarray(model.transmat_).tobytes() == (
+        np.array([[1.0, 0.0], [0.0, 0.0]]).tobytes()
+    )
+    assert [
+        r.getMessage() for r in caplog.records if r.name == "hmmcraft.base"
+    ] == [KEPT_ROWS_RECORD.format(i, "transmat_", "[1]") for i in (2, 3)]
+    with pytest.raises(ValueError, match=r"^transmat_ rows must sum to 1"):
+        model.score(X)
+
+
+class _MStepThatRaises(hmm.CategoricalHMM):
+    def _do_mstep(self, stats):
+        super()._do_mstep(stats)
+        raise ValueError("boom")
+
+
+def test_an_m_step_that_raises_leaves_no_record_of_kept_rows(caplog):
+    """
+    An M-step that raises after it kept a row leaves nothing of the kept
+    rows on the model, and ``fit`` logs no kept row: the error is raised as
+    it is.
+    """
+    model = _MStepThatRaises(
+        2, init_params="", params="st", n_iter=2, tol=-np.inf
+    )
+    model.startprob_ = np.array([1.0, 0.0])
+    model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
+    model.emissionprob_ = np.full((2, 2), 0.5)
+    with (
+        caplog.at_level("WARNING", logger="hmmcraft.base"),
+        pytest.raises(ValueError, match=r"^boom$"),
+    ):
+        model.fit(NON_FINITE_SYMBOLS)
+    assert "_mstep_kept" not in vars(model)
+    assert not [r for r in caplog.records if "row of zeros" in r.getMessage()]
+
+
 # The point estimates of a variational model that no M-step sets --------------
 
 VI_SYMBOLS = np.array([[0, 1, 0, 1, 1, 0, 2, 2, 1, 0]]).T
@@ -4647,26 +4915,6 @@ def test_a_kept_posterior_with_a_zero_total_reports_nothing_in_fit(state):
         ValueError, match=r"^startprob_ must contain only finite values$"
     ):
         model.predict(X)
-
-
-def test_a_state_no_transition_leaves_logs_and_returns(caplog):
-    """
-    A state the fit never visits gets a zero row of ``transmat_``, which is
-    finite: ``fit`` logs its warning and returns.
-    """
-    model = hmm.CategoricalHMM(
-        2, init_params="", params="st", n_iter=2, tol=-np.inf
-    )
-    model.startprob_ = np.array([1.0, 0.0])
-    model.transmat_ = np.array([[1.0, 0.0], [0.5, 0.5]])
-    model.emissionprob_ = np.array([[0.5, 0.5], [0.5, 0.5]])
-    with caplog.at_level("WARNING", logger="hmmcraft.base"):
-        model.fit(NON_FINITE_SYMBOLS)
-    assert_array_equal(model.transmat_, [[1.0, 0.0], [0.0, 0.0]])
-    assert any(
-        "Some rows of transmat_ have zero sum" in r.getMessage()
-        for r in caplog.records
-    )
 
 
 def test_an_object_start_prior_fits_with_finite_values():

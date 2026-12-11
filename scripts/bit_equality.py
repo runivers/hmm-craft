@@ -27,7 +27,8 @@ variational models fitted with one letter left out of ``params``, the
 models that drew their emission start from ``random_state`` fitted twice or
 sampled without it, and a ``GMMHMM`` fitted as ``tied`` and then as
 ``full``) and their pickled models, and last the fits that reach the branches
-0.6.0 added, which name that release. It refuses to run unless the
+0.6.0 added and two that show a change named against that release, all of
+which name it. It refuses to run unless the
 thread-count variables are all ``1``: where a start is seeded,
 the k-means partial sums are added in the order the threads finish. ``compare``
 checks the two dumps byte for byte. A difference is accepted only where the
@@ -39,7 +40,8 @@ Each entry of ``EXCEPTIONS`` names the reference it is a difference from
 (hmmlearn 0.3.3, or a release of this package): ``compare`` refuses
 ``--allow`` naming an entry of another reference than the dump it is given.
 A fit case may name the first release of this package that runs it
-(``since``), the first with the option it uses or the branch it reaches: a
+(``since``), the first with the option it uses or the branch it reaches or,
+for a case added to show a change named against a release, that release: a
 dump of hmmlearn, or of an older release (a version of three numbers),
 leaves it out and records it, whether or not it could fit it, and
 ``compare`` reports it apart from the differences, without comparing it.
@@ -72,6 +74,7 @@ import pickle
 import platform
 import re
 import sys
+import types
 import warnings
 from collections import Counter, namedtuple
 from pathlib import Path
@@ -108,7 +111,7 @@ Named = namedtuple("Named", "reference item what")
 HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
 
 # id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
-# never given twice; the last given is E16.
+# never given twice; the last given is E17.
 EXCEPTIONS = {
     "E1": Named(
         HMMLEARN_REFERENCE,
@@ -221,6 +224,15 @@ EXCEPTIONS = {
             "raises an error that names it"
         ),
     ),
+    "E17": Named(
+        "hmmcraft 0.6.0",
+        "hmm-craft issue 134",
+        (
+            "a state with no expected transition out of it keeps its "
+            "transmat_ row, and a CategoricalHMM state without posterior "
+            "mass its emissionprob_ row"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -247,6 +259,13 @@ ZERO_PROBABILITY_ERROR_060 = [
         "forward pass failed with underflow; a sequence has probability "
         "zero under the model (its log-probability is -inf)"
     ),
+]
+
+# The error 0.6.0's predictions raise where E17 applies: the first state's
+# transmat_ row is all zeros.
+ROW_SUMS_ERROR_060 = [
+    "ValueError",
+    "transmat_ rows must sum to 1 (got row sums of [0. 1. 1.])",
 ]
 
 # The error 0.6.0's fit raises where E15 applies: numpy's finiteness check,
@@ -649,8 +668,9 @@ _LETTERS_CLASSES = (
 )
 
 
-# The cases of the branches 0.6.0 added to the M-steps and to fit, each
-# carrying that release as its ``since``. Two starts move the fixed start:
+# The cases of the branches 0.6.0 added to the M-steps and to fit, and the
+# cases added to show a change named against 0.6.0, each carrying that
+# release as its ``since``. Two starts move the fixed start:
 # "unreachable" sets the first state's start probability and every
 # transition into it to zero, each row then divided by its new sum;
 # "zero-weight" gives the second mixture component of the first state the
@@ -880,7 +900,9 @@ def _named_cases():
     posterior mass (``empty-state``), a mixture component without it
     (``empty-component``), a ``PoissonHMM`` prior of unequal entries per
     state (``per-state-prior``) and ``VariationalGaussianHMM`` covariances
-    with kept means (``kept-means``).
+    with kept means (``kept-means``); then the ``CategoricalHMM`` fits with a
+    state without posterior mass (``kept-rows``), which reach no branch 0.6.0
+    added and name 0.6.0, the release E17 is named against.
     """
 
     def case(cls, data, cov, start, impl, family, prior=None, params=None):
@@ -976,6 +998,10 @@ def _named_cases():
             params="stc",
         )
         for cov in ("spherical", "diag", "full")
+        for impl in IMPLEMENTATIONS
+    ]
+    cases += [
+        case("CategoricalHMM", "cat", None, "unreachable", impl, "kept-rows")
         for impl in IMPLEMENTATIONS
     ]
     return cases
@@ -1270,10 +1296,24 @@ def _move_fixed_start(model, case):
         model.weights_ = weights
 
 
+def _fixed_chain(truth):
+    """The fixed start's ``startprob_`` and ``transmat_`` for ``truth``."""
+    nc = N_COMPONENTS
+    return (
+        0.8 * truth["startprob"] + 0.2 / nc,
+        0.8 * truth["transmat"] + 0.2 / nc,
+    )
+
+
+def _fixed_emission(truth):
+    """The fixed start's ``emissionprob_`` for ``truth``."""
+    n_symbols = truth["emission"].shape[1]
+    return 0.8 * truth["emission"] + 0.2 / n_symbols
+
+
 def _set_fixed_start(model, case, truth):
     nc = N_COMPONENTS
-    model.startprob_ = 0.8 * truth["startprob"] + 0.2 / nc
-    model.transmat_ = 0.8 * truth["transmat"] + 0.2 / nc
+    model.startprob_, model.transmat_ = _fixed_chain(truth)
     name = case["cls"]
     if name == "GaussianHMM":
         model.means_ = truth["means"] + 0.5
@@ -1283,10 +1323,25 @@ def _set_fixed_start(model, case, truth):
         model.means_ = truth["mix_means"] + 0.5
         model.covars_ = _mixture_covars(truth["mix_covs"], case["cov"], 2)
     elif name in ("CategoricalHMM", "MultinomialHMM"):
-        n_symbols = truth["emission"].shape[1]
-        model.emissionprob_ = 0.8 * truth["emission"] + 0.2 / n_symbols
+        model.emissionprob_ = _fixed_emission(truth)
     elif name == "PoissonHMM":
         model.lambdas_ = truth["lambdas"] + 0.5
+
+
+def _e17_start(name):
+    """
+    The ``"unreachable"`` start's ``transmat_`` or ``emissionprob_`` (*name*)
+    of the families drawn from the default chain, computed here: the rows
+    E17 lets this package keep.
+    """
+    if name == "emissionprob_":
+        return _fixed_emission({"emission": _CAT_PROBS})
+    startprob, transmat = _fixed_chain(
+        {"startprob": _STARTPROB, "transmat": _TRANSMAT}
+    )
+    start = types.SimpleNamespace(startprob_=startprob, transmat_=transmat)
+    _move_fixed_start(start, {"start": "unreachable"})
+    return start.transmat_
 
 
 # ---------------------------------------------------------------------------
@@ -1867,7 +1922,8 @@ def runs_case(since, package, version):
     cases that name it or an older one; any other version is a build between
     two releases, which runs every case of its own script. ``since`` is the
     first release with the option the case uses or the branch it reaches,
-    which can be older than the release the case was written in.
+    which can be older than the release the case was written in, or, for a
+    case added to show a change named against a release, that release.
     """
     if since is None:
         return True
@@ -2078,6 +2134,21 @@ _E14_STEPS = {
     "predict": tuple("scaling:" + step for step in _E7_STEPS),
     "fit": ("fit",),
 }
+# The families of the "unreachable" cases, drawn from the default chain.
+_E17_DATA = ("gauss3", "gmm", "pois", "cat")
+# The parameters whose rows E17 may excuse.
+_E17_ROWS = ("transmat_", "emissionprob_")
+# The prediction steps 0.6.0 refused where E17 applies -> the keys each
+# records.
+_E17_STEPS = {
+    "score": ("score",),
+    "decode_viterbi": ("decode_viterbi_logprob", "decode_viterbi_states"),
+    "decode_map": ("decode_map_logprob", "decode_map_states"),
+    "predict_proba": ("predict_proba",),
+    "sample": ("sample_X", "sample_states"),
+    "aic": ("aic",),
+    "bic": ("bic",),
+}
 
 
 # The parameters whose non-zero value makes E8 apply, and the keys it
@@ -2140,6 +2211,33 @@ def _same(a, b):
         a.dtype == b.dtype
         and a.shape == b.shape
         and (a.tobytes() == b.tobytes())
+    )
+
+
+def _nan_sign_only(ref, fork):
+    """
+    Whether ``fork`` differs from ``ref`` only in the sign bit of NaN
+    entries: the same dtype (a float of 2, 4 or 8 bytes) and shape, one
+    entry or more that differs, and every entry that differs NaN on both
+    sides with the same payload.
+    """
+    if (
+        ref.dtype != fork.dtype
+        or ref.shape != fork.shape
+        or ref.dtype.kind != "f"
+        or ref.dtype.itemsize not in (2, 4, 8)
+    ):
+        return False
+    bits = np.dtype(f"u{ref.dtype.itemsize}")
+    a = np.ascontiguousarray(ref).view(bits)
+    b = np.ascontiguousarray(fork).view(bits)
+    sign = bits.type(1) << bits.type(8 * ref.dtype.itemsize - 1)
+    differ = a != b
+    return bool(
+        differ.any()
+        and ((a ^ b)[differ] == sign).all()
+        and np.isnan(ref[differ]).all()
+        and np.isnan(fork[differ]).all()
     )
 
 
@@ -2347,6 +2445,8 @@ class _Case:
             self._rule_e15()
         if "E16" in allow and self._e14_applies():
             self._rule_e16()
+        if "E17" in allow and self._e17_applies():
+            self._rule_e17()
         e4_clean = False
         if self.pending and "E4" in allow and self._e4_applies():
             e4_clean = self._rule_e4()
@@ -2553,6 +2653,125 @@ class _Case:
                 and self.fork["errors"].get(step) == ZERO_PROBABILITY_ERROR
             ):
                 self.excuse("E16", key)
+
+    # E17 ----------------------------------------------------------------
+
+    def _e17_applies(self):
+        return (
+            self.meta["kind"] == "fit"
+            and self.meta.get("start") == "unreachable"
+            and self.meta.get("data") in _E17_DATA
+        )
+
+    def _rule_e17(self):
+        # Only the rows 0.6.0 left all zeros that this package kept, the
+        # predictions 0.6.0 refused for them and, in a fit that raised with a
+        # kept row turned NaN, the sign of a NaN: every other row, array and
+        # error stays compared.
+        rows = {
+            name: self._e17_rows_kept(name)
+            for name in _E17_ROWS
+            if name in self.pending
+        }
+        nan_row = any(kind == "nan" for kind, _ in rows.values())
+        transmat_kept = False
+        for name, (kind, signed) in rows.items():
+            if kind in ("start", "nan") and (nan_row or not signed):
+                self.excuse("E17", name)
+                transmat_kept = transmat_kept or name == "transmat_"
+        if nan_row:
+            # A NaN the later iterations give can have either sign.
+            for key in list(self.pending):
+                a = self.ref["arrays"].get(key)
+                b = self.fork["arrays"].get(key)
+                if a is not None and b is not None and _nan_sign_only(a, b):
+                    self.excuse("E17", key)
+        if not transmat_kept or "fit" in self.fork["errors"]:
+            return
+        n_components = self.fork["arrays"]["transmat_"].shape[0]
+        for step, keys in _E17_STEPS.items():
+            key = "errors:" + step
+            if key in self.pending and self._e17_answers(
+                step, keys, n_components
+            ):
+                self.excuse("E17", key)
+                for name in keys:
+                    self.excuse("E17", name)
+
+    def _e17_rows_kept(self, name):
+        """
+        ``(kind, signed)``: how *name* differs in rows the reference holds
+        all zeros, and the count of rows that differ only in the sign of
+        NaN entries, allowed after a fit that raised the same error on both
+        sides (or one E15 excused). *kind* is ``"start"`` when the fork holds
+        the start's row in each kept row, byte for byte, ``"nan"`` when it
+        holds all NaN in one or more of them after such a fit, ``None`` when
+        no row is kept or another row differs.
+        """
+        ref = self.ref["arrays"].get(name)
+        fork = self.fork["arrays"].get(name)
+        if (
+            ref is None
+            or fork is None
+            or ref.dtype != fork.dtype
+            or ref.shape != fork.shape
+            or ref.ndim != 2
+        ):
+            return None, 0
+        rows = [
+            r
+            for r in range(ref.shape[0])
+            if ref[r].tobytes() != fork[r].tobytes()
+        ]
+        start = _e17_start(name)
+        zeros = np.zeros(ref.shape[1], ref.dtype).tobytes()
+        raised = (
+            "fit" in self.fork["errors"] and "errors:fit" not in self.pending
+        )
+        kept = nan = signed = 0
+        for r in rows:
+            if raised and _nan_sign_only(ref[r], fork[r]):
+                signed += 1
+                continue
+            if ref[r].tobytes() != zeros:
+                return None, signed
+            kept += 1
+            if start.shape == fork.shape and (
+                fork[r].tobytes() == start[r].tobytes()
+            ):
+                continue
+            if not (
+                raised and fork.dtype.kind == "f" and np.isnan(fork[r]).all()
+            ):
+                return None, signed
+            nan += 1
+        if nan:
+            return "nan", signed
+        return ("start" if kept else None), signed
+
+    def _e17_answers(self, step, keys, n_components):
+        """
+        Whether the reference refused *step* with 0.6.0's row-sums error
+        and the fork answered it, with each of *keys* recorded on its side
+        only: finite values, and states of the model.
+        """
+        if (
+            self.ref["errors"].get(step) != ROW_SUMS_ERROR_060
+            or step in self.fork["errors"]
+        ):
+            return False
+        for key in keys:
+            if self.pending.get(key) != "only in the fork":
+                return False
+            value = self.fork["arrays"][key]
+            if key.endswith("_states"):
+                if value.dtype.kind not in "iu" or not (
+                    ((value >= 0) & (value < n_components)).all()
+                ):
+                    return False
+            elif value.dtype.kind not in "fiu" or not np.isfinite(value).all():
+                return False
+        return True
 
     # E8 -----------------------------------------------------------------
 
