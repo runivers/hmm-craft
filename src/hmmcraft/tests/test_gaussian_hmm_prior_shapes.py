@@ -312,7 +312,7 @@ RAISES = [
     *[
         _refused(
             ct,
-            _number_message("covars_weight", value),
+            _number_message("covars_weight", value, ct),
             priors={"covars_weight": value},
         )
         for ct in COVARS_SHAPES
@@ -321,7 +321,7 @@ RAISES = [
     *[
         _refused(
             ct,
-            _number_message("covars_weight", _weight_3d),
+            _number_message("covars_weight", _weight_3d, ct),
             priors={"covars_weight": _weight_3d},
         )
         for ct in ["spherical", "diag"]
@@ -423,6 +423,49 @@ def test_undocumented_prior_shape_raises(
     ValueError naming the prior, before the start is changed.
     """
     _assert_refused(covariance_type, priors, message, n_features, params)
+
+
+# Values that are not numbers or arrays of numbers, each of shape () or
+# with no shape (the ragged sequence), so no shape test fires first.
+NOT_NUMBERS = [
+    ("None", None),
+    ("str", "2.0"),
+    ("bytes", b"2"),
+    ("complex", 1j),
+    ("object-None", np.array(None, dtype=object)),
+    ("ragged", [[1.0], [1.0, 2.0]]),
+]
+PRIORS = ["means_prior", "means_weight", "covars_prior", "covars_weight"]
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        pytest.param(name, value, id=f"{name}-{label}")
+        for name in PRIORS
+        for label, value in NOT_NUMBERS
+    ],
+)
+@pytest.mark.parametrize("covariance_type", ["diag", "full"])
+@pytest.mark.parametrize("n_iter", [0, 1], ids=lambda n: f"n_iter{n}")
+def test_fit_refuses_a_prior_that_is_not_numbers(
+    n_iter, covariance_type, name, value
+):
+    """
+    With "m" and "c" in params, fit raises a ValueError naming a prior that
+    is not a number or an array of numbers, whatever n_iter is: before the
+    first iteration, so the start is left as it was, and the prior is the
+    object given.
+    """
+    h, X = _model(covariance_type, {name: value}, n_iter=n_iter)
+    means, covars = np.array(h.means_), h._covars_.copy()
+    message = f"{name} must be a number or an array of numbers, got {value!r}"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$") as info:
+        h.fit(X)
+    assert info.type is ValueError
+    assert_array_equal(h.means_, means)
+    assert_array_equal(h._covars_, covars)
+    assert getattr(h, name) is value
 
 
 def _constant(shape, number=2.0):
@@ -561,6 +604,11 @@ def test_prior_close_to_symmetric_fits(covariance_type):
             {"means_weight": np.full((NC, NF), 2.0)},
             {"means_weight": 2.0},
         ),
+        # not numbers
+        ("diag", "stm", {"covars_prior": None}, {}),
+        ("full", "stm", {"covars_weight": "a"}, {}),
+        ("diag", "st", {"means_prior": None}, {}),
+        ("full", "st", {"means_weight": 1j}, {}),
     ],
     ids=[
         "spherical-covars_prior-stm",
@@ -569,14 +617,19 @@ def test_prior_close_to_symmetric_fits(covariance_type):
         "diag-means_prior-st",
         "full-means_weight-st",
         "full-means_weight-by-state-stm",
+        "diag-covars_prior-None-stm",
+        "full-covars_weight-str-stm",
+        "diag-means_prior-None-st",
+        "full-means_weight-complex-st",
     ],
 )
 def test_prior_the_fit_does_not_read_is_not_tested(
     covariance_type, params, priors, same_as
 ):
     """
-    A prior the M-step does not read under ``params`` is not tested: the
-    fit has the bytes of the fit without it. A "full" means_weight with
+    A prior the M-step does not read under ``params`` is not tested, of a
+    shape fit refuses or not a number: the fit has the bytes of the fit
+    without it. A "full" means_weight with
     "m" and not "c" weighs the means only, where a value per state and
     feature is valid, and gives the fit of its number when all are equal.
     """

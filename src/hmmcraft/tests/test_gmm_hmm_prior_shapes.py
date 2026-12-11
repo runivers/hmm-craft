@@ -257,10 +257,179 @@ def test_undocumented_prior_shape_raises(covariance_type, prior, shape):
     With n_components, n_mix and n_features pairwise different, an array
     of shape (n_mix,) raises ValueError for every prior whose M-step shape
     does not end in n_mix, and an array of shape (n_components,) for every
-    prior whose M-step shape is (n_components, n_mix).
+    prior whose M-step shape is (n_components, n_mix). The error names the
+    prior and the shape the M-step reads it with.
     """
-    with pytest.raises(ValueError, match="could not be broadcast"):
+    message = (
+        f"{prior} must broadcast to shape "
+        f"{FITTED_SHAPES[prior][covariance_type]}, actual shape: {shape}"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$") as info:
         _fit(covariance_type, **{prior: np.full(shape, NUMBERS[prior])})
+    assert info.type is ValueError
+
+
+# (covariance_type, prior, shape) of a prior set on a fitted model
+PREDICTED_WITH = [
+    ("diag", "weights_prior", (NC,)),
+    ("diag", "means_prior", (NM,)),
+    ("diag", "means_weight", (NC,)),
+    ("full", "covars_prior", (NM,)),
+    ("tied", "covars_weight", (NM,)),
+]
+
+
+@pytest.mark.parametrize(
+    "covariance_type, prior, shape",
+    PREDICTED_WITH,
+    ids=lambda v: str(v).replace(" ", ""),
+)
+def test_prediction_names_a_prior_that_does_not_broadcast(
+    covariance_type, prior, shape
+):
+    """
+    A fitted model given a prior that does not broadcast to the shape the
+    M-step reads it with raises, in score, decode (both algorithms),
+    predict_proba and sample, a ValueError naming the prior.
+    """
+    h, X = _model_and_sample(covariance_type)
+    h.fit(X)
+    setattr(h, prior, np.full(shape, NUMBERS[prior]))
+    message = (
+        f"{prior} must broadcast to shape "
+        f"{FITTED_SHAPES[prior][covariance_type]}, actual shape: {shape}"
+    )
+    calls = [
+        lambda: h.score(X),
+        lambda: h.decode(X, algorithm="viterbi"),
+        lambda: h.decode(X, algorithm="map"),
+        lambda: h.predict_proba(X),
+        lambda: h.sample(5, random_state=0),
+    ]
+    for call in calls:
+        with pytest.raises(
+            ValueError, match=f"^{re.escape(message)}$"
+        ) as info:
+            call()
+        assert info.type is ValueError
+
+
+# Values that are not numbers or arrays of numbers, each of shape () or
+# with no shape (the ragged sequence), so no shape test fires first.
+NOT_NUMBERS = [
+    ("None", None),
+    ("str", "2.0"),
+    ("bytes", b"2"),
+    ("complex", 1j),
+    ("object-None", np.array(None, dtype=object)),
+    ("ragged", [[1.0], [1.0, 2.0]]),
+]
+NOT_NUMBERS_ROWS = [
+    pytest.param(name, value, id=f"{name}-{label}")
+    for name in NUMBERS
+    for label, value in NOT_NUMBERS
+    # None is the default of a covariance prior
+    if not (value is None and name in ("covars_prior", "covars_weight"))
+]
+
+
+def _not_numbers(name, value):
+    return f"{name} must be a number or an array of numbers, got {value!r}"
+
+
+@pytest.mark.parametrize("name, value", NOT_NUMBERS_ROWS)
+@pytest.mark.parametrize("covariance_type", ["diag", "full"])
+@pytest.mark.parametrize("n_iter", [0, 1], ids=lambda n: f"n_iter{n}")
+def test_fit_refuses_a_prior_that_is_not_numbers(
+    n_iter, covariance_type, name, value
+):
+    """
+    With every parameter in params, fit raises a ValueError naming a prior
+    that is not a number or an array of numbers, whatever n_iter is:
+    before the first iteration, so the start is left as it was, and the
+    prior is the object given.
+    """
+    h, X = _model_and_sample(covariance_type, **{name: value})
+    h.n_iter = n_iter
+    start = {attribute: np.copy(getattr(h, attribute)) for attribute in START}
+    message = _not_numbers(name, value)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$") as info:
+        h.fit(X)
+    assert info.type is ValueError
+    for attribute in START:
+        assert_array_equal(getattr(h, attribute), start[attribute])
+    assert getattr(h, name) is value
+
+
+def _above_zero(minimum):
+    return f"weights_prior must be above 0, got a minimum of {minimum}"
+
+
+FINITE = "weights_prior must contain only finite values"
+WEIGHTS_PRIOR_REFUSED = [
+    pytest.param(0.0, _above_zero("0"), id="zero"),
+    pytest.param(-0.0, _above_zero("-0"), id="negative-zero"),
+    pytest.param(-1.0, _above_zero("-1"), id="negative"),
+    pytest.param(False, _above_zero("0"), id="False"),
+    pytest.param(np.array([2.0, 0.0]), _above_zero("0"), id="n_mix-zero"),
+    pytest.param(
+        np.array([[1.0], [-0.5], [2.0]]),
+        _above_zero("-0.5"),
+        id="column-negative",
+    ),
+    pytest.param(np.nan, FINITE, id="nan"),
+    pytest.param(np.inf, FINITE, id="inf"),
+    pytest.param(-np.inf, FINITE, id="-inf"),
+    pytest.param(np.array([[1.0], [np.nan], [2.0]]), FINITE, id="column-nan"),
+]
+
+
+@pytest.mark.parametrize("value, message", WEIGHTS_PRIOR_REFUSED)
+@pytest.mark.parametrize("n_iter", [0, 1], ids=lambda n: f"n_iter{n}")
+def test_fit_refuses_a_weights_prior_not_finite_or_above_zero(
+    n_iter, value, message
+):
+    """
+    With "w" in params, fit raises a ValueError naming weights_prior when
+    an entry is NaN, an infinity, 0 or below 0, whatever n_iter is: before
+    the first iteration, so the start is left as it was.
+    """
+    h, X = _model_and_sample("diag", weights_prior=value)
+    h.n_iter = n_iter
+    start = {attribute: np.copy(getattr(h, attribute)) for attribute in START}
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$") as info:
+        h.fit(X)
+    assert info.type is ValueError
+    for attribute in START:
+        assert_array_equal(getattr(h, attribute), start[attribute])
+    assert h.weights_prior is value
+
+
+@pytest.mark.parametrize(
+    "value, broadcast",
+    [
+        pytest.param(np.nextafter(0.0, 1.0), None, id="smallest-subnormal"),
+        pytest.param(0.5, np.full((NC, NM), 0.5), id="half"),
+        pytest.param(True, None, id="True"),
+        pytest.param(np.array([0.25, 0.75]), None, id="n_mix-below-one"),
+    ],
+)
+def test_fit_accepts_a_weights_prior_above_zero(value, broadcast):
+    """
+    A weights_prior whose entries are above 0, below 1 included, fits:
+    with n_iter=0 the start is returned as it was, and 0.5 gives, after
+    one iteration, the fit of the array it broadcasts to.
+    """
+    h, X = _model_and_sample("diag", weights_prior=value)
+    h.n_iter = 0
+    start = {attribute: np.copy(getattr(h, attribute)) for attribute in START}
+    assert h.fit(X) is h
+    for attribute in START:
+        assert_array_equal(getattr(h, attribute), start[attribute])
+    if broadcast is not None:
+        h, X = _model_and_sample("diag", weights_prior=value)
+        ref, _ = _model_and_sample("diag", weights_prior=broadcast)
+        assert _fit_state(h.fit(X), X) == _fit_state(ref.fit(X), X)
 
 
 PRIORS = list(NUMBERS)
@@ -680,15 +849,39 @@ def _fit_state(model, X):
     return out
 
 
-@pytest.mark.parametrize("covariance_type", ["full", "tied"])
-def test_covars_prior_is_not_tested_without_c_in_params(covariance_type):
+UNREAD = [
+    ("diag", "stmc", "weights_prior", None),
+    ("diag", "stmc", "weights_prior", -1.0),
+    ("diag", "stw", "means_prior", "a"),
+    ("diag", "stw", "means_weight", None),
+    ("full", "stmw", "covars_prior", "a"),
+    ("full", "stmw", "covars_weight", 1j),
+    # asymmetric
+    ("full", "stmw", "covars_prior", ROW),
+    ("tied", "stmw", "covars_prior", ROW),
+]
+
+
+@pytest.mark.parametrize(
+    "covariance_type, params, prior, value",
+    UNREAD,
+    ids=[
+        f"{ct}-{params}-{prior}-{'x'.join(map(str, np.shape(value))) or value}"
+        for ct, params, prior, value in UNREAD
+    ],
+)
+def test_a_prior_the_m_step_does_not_read_is_not_tested(
+    covariance_type, params, prior, value
+):
     """
-    Without "c" in params the M-step does not read covars_prior, which is
-    not tested: an asymmetric one gives the fit of the default prior.
+    A prior the M-step does not read under params (weights_prior without
+    "w", means_prior and means_weight without "m" or "c", the covariance
+    priors without "c") is not tested: one that is not a number, not
+    above 0 or not symmetric gives the fit of the default prior.
     """
-    h, X = _model_and_sample(covariance_type, covars_prior=ROW)
+    h, X = _model_and_sample(covariance_type, **{prior: value})
     ref, _ = _model_and_sample(covariance_type)
-    h.params = ref.params = "stmw"
+    h.params = ref.params = params
     assert _fit_state(h.fit(X), X) == _fit_state(ref.fit(X), X)
 
 

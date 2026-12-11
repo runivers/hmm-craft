@@ -71,6 +71,40 @@ def _check_prior_number(name, value, max_ndim, covariance_type=None):
     )
 
 
+def _prior_numbers(name, value):
+    """
+    Return the prior *value* as an array of numbers; raise ValueError if not.
+
+    A boolean, integer or float array is returned as given, uncast; an object
+    array of numbers as floats. ``None``, a string, bytes, a complex number,
+    a ragged sequence, or any element float conversion refuses, is not a
+    number. The array is for the checks: the caller keeps *value*.
+    """
+    message = f"{name} must be a number or an array of numbers, got {value!r}"
+    if value is None:
+        raise ValueError(message)
+    try:
+        array = np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        # A ragged sequence, or an element NumPy cannot take.
+        raise ValueError(message) from exc
+    if array.dtype.kind in "biuf":
+        # Uncast: a longdouble taken to float64 could overflow.
+        return array
+    if array.dtype.kind != "O":
+        raise ValueError(message)
+    # Float conversion reads None as NaN, "2" or b"2" as 2.0 and a date as
+    # a count, and drops the imaginary part of a complex number with only a
+    # warning: each element, scalar or array, must itself be a number.
+    for element in array.flat:
+        if element is None or np.asarray(element).dtype.kind not in "biufO":
+            raise ValueError(message)
+    try:
+        return array.astype(float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+
+
 def _per_state_column(value, n_components):
     """
     Return the prior *value* as a column when it has one entry per state.
@@ -536,16 +570,20 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             distribution.
 
         covars_weight : float, optional
-            A number, not an array.  ``covars_weight - 1`` ("spherical",
-            "diag") or ``covars_weight - n_features`` ("full", "tied") is
-            added to the posterior mass the covariance update divides by,
-            when it is positive, so the default, 1, has no effect.
+            A number, or an array of one element, in at most two dimensions
+            (three with "full" or "tied"), which fits as its number.
+            ``covars_weight - 1`` ("spherical", "diag") or
+            ``covars_weight - n_features`` ("full", "tied") is added to the
+            posterior mass the covariance update divides by, when it is
+            positive, so the default, 1, has no effect.
 
             :meth:`fit` tests the priors ``params`` lets the M-step read
             (``means_prior`` and ``means_weight`` with "m" or "c", the
-            others with "c") and raises ValueError for one that does not
-            broadcast, as ``np.broadcast_to`` does and without an added
-            axis, to ``(n_components, n_features)``, or for a "full"
+            others with "c") and raises ValueError for one that is not a
+            number or an array of numbers, such as ``None``, a string or a
+            complex number, for one that does not broadcast, as
+            ``np.broadcast_to`` does and without an added axis, to
+            ``(n_components, n_features)``, or for a "full"
             ``covars_prior`` to ``(n_components, n_features, n_features)``
             and a "tied" one to ``(n_features, n_features)`` or
             ``(1, n_features, n_features)``; a "full" or "tied"
@@ -763,6 +801,14 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
         reads_covars = "c" in self.params
         if not reads_means:
             return
+        names = ["means_prior", "means_weight"]
+        if reads_covars:
+            names += ["covars_prior", "covars_weight"]
+        # Numbers first: None, a string or a complex number would otherwise
+        # meet the shape and symmetry tests or the M-step and fail naming
+        # nothing. The tests below read the value passed, as the M-step does.
+        for name in names:
+            _prior_numbers(name, getattr(self, name))
         nc, nf = self.n_components, self.n_features
         covariance_type = self.covariance_type
         full_or_tied = covariance_type in ("full", "tied")
@@ -807,8 +853,13 @@ class GaussianHMM(_emissions.BaseGaussianHMM, BaseHMM):
             self._check_shape(
                 "covars_prior", self.covars_prior, (nc, nf), broadcast=True
             )
+        # The limit on dimensions depends on the covariance type, which the
+        # message names.
         _check_prior_number(
-            "covars_weight", self.covars_weight, 3 if full_or_tied else 2
+            "covars_weight",
+            self.covars_weight,
+            3 if full_or_tied else 2,
+            covariance_type,
         )
 
     def _get_n_features(self):
@@ -1052,7 +1103,10 @@ class GMMHMM(_emissions.BaseGMMHMM):
             ``(n_components, )`` is matched to the mixture components, not
             to the states: it is accepted only when ``n_components`` is 1
             or equals ``n_mix``, and :meth:`fit` raises ValueError
-            otherwise.  The default, 1, puts no prior on the weights.
+            otherwise.  Its entries are finite and above 0, values below 1
+            included: with "w" in ``params``, :meth:`fit` raises ValueError
+            naming it for any other value, ``None`` included, whatever
+            ``n_iter`` is.  The default, 1, puts no prior on the weights.
 
         means_prior : float or array, optional
             Mean of the Normal prior distribution for :attr:`means_`.  A
@@ -1086,12 +1140,18 @@ class GMMHMM(_emissions.BaseGMMHMM):
               ``weights_prior`` accepts.
             * "diag": a number, or an array of a shape ``means_prior``
               accepts.
-            * "full": a number, or a symmetric array of shape
+            * "full": a number, or a symmetric array that broadcasts, as
+              ``np.broadcast_to`` does, to
+              ``(n_components, n_mix, n_features, n_features)``, such as
               ``(n_features, n_features)``,
               ``(n_mix, n_features, n_features)`` or
-              ``(n_components, n_mix, n_features, n_features)``.
-            * "tied": a number, or a symmetric array of shape
-              ``(n_features, n_features)`` or
+              ``(n_components, n_mix, n_features, n_features)``.  The axes
+              are matched from the right: an array of three axes is matched
+              to the mixture components, not to the states, and one matrix
+              per state is ``(n_components, 1, n_features, n_features)``.
+            * "tied": a number, or a symmetric array that broadcasts in the
+              same way to ``(n_components, n_features, n_features)``, such
+              as ``(n_features, n_features)`` or
               ``(n_components, n_features, n_features)``.
 
             With "full" or "tied", a number is added to every entry of the
@@ -1137,6 +1197,16 @@ class GMMHMM(_emissions.BaseGMMHMM):
             ``(n_components, )`` with "tied",
             ``(n_components, n_mix, n_features)`` with "diag" and
             ``(n_components, n_mix)`` otherwise.
+
+            A prior that does not broadcast to its shape, as
+            ``np.broadcast_to`` does, makes :meth:`fit` and every prediction
+            raise ValueError naming it.  :meth:`fit` also raises ValueError
+            naming a prior the M-step reads under ``params`` ("w" for
+            ``weights_prior``, "m" or "c" for ``means_prior`` and
+            ``means_weight``, "c" for the covariance priors) that is not a
+            number or an array of numbers, whatever ``n_iter`` is; ``None``
+            is the default of a covariance prior.  A ragged sequence is
+            refused as not numbers, whatever ``params`` is.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1404,7 +1474,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
         ]
         covars = {
             "full": ((nc, nm, nf, nf), (nc, nm)),
-            "tied": ((nc, nf, nf), nc),
+            "tied": ((nc, nf, nf), (nc,)),
             "diag": ((nc, nm, nf), (nc, nm, nf)),
             "spherical": ((nc, nm), (nc, nm)),
         }.get(self.covariance_type)
@@ -1424,6 +1494,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
         the covariance type for the model as it is now. The parameters are
         read, never written.
         """
+        self._check_prior_shapes(nf)
         shapes = self._prior_shapes(nf)
         values = {name: getattr(self, name) for name, _ in shapes}
         for name, default in self._covar_prior_defaults(nf).items():
@@ -1434,8 +1505,53 @@ class GMMHMM(_emissions.BaseGMMHMM):
             for name, shape in shapes
         }
 
+    def _check_prior_shapes(self, nf):
+        """
+        Raise ValueError naming a prior that does not broadcast to its shape.
+
+        The priors and shapes are those of :meth:`_prior_shapes`, in its
+        order, for *nf* features; the test is ``np.broadcast_to``'s, which
+        :meth:`_priors_for` applies. The parameters are read, never written.
+        """
+        for name, shape in self._prior_shapes(nf):
+            value = getattr(self, name)
+            try:
+                np.shape(value)
+            except ValueError:
+                # A ragged sequence has no shape: refused as not numbers,
+                # whether the M-step reads it or not, as the broadcast
+                # would refuse it.
+                _prior_numbers(name, value)
+                raise
+            self._check_shape(name, value, shape, broadcast=True)
+
     def _store_checked(self):
         super()._store_checked()
+        # The priors the M-step reads under params, tested whatever n_iter
+        # is: weights_prior with "w", means_prior and means_weight with "m"
+        # or "c", the covariance priors with "c". None is the default of a
+        # covariance prior.
+        names = []
+        if "w" in self.params:
+            names.append("weights_prior")
+        if "m" in self.params or "c" in self.params:
+            names += ["means_prior", "means_weight"]
+        if "c" in self.params:
+            names += ["covars_prior", "covars_weight"]
+        for name in names:
+            value = getattr(self, name)
+            if value is None and name in ("covars_prior", "covars_weight"):
+                continue
+            values = _prior_numbers(name, value)
+            if name == "weights_prior":
+                # A Dirichlet parameter: finite and above 0. Finiteness
+                # first, so that NaN never reaches the comparison.
+                self._check_finite(name, values)
+                if np.any(values <= 0):
+                    raise ValueError(
+                        f"{name} must be above 0, got a minimum of "
+                        f"{np.min(values):.4g}"
+                    )
         # The M-step adds covars_prior, transposed, to every covariance
         # matrix: a scale matrix that is not symmetric gives covariances
         # that are not. Tested whatever n_iter is, and only with "c", as
@@ -1459,8 +1575,7 @@ class GMMHMM(_emissions.BaseGMMHMM):
 
         # A prior must broadcast to the shape fit stores it with; nothing
         # is stored here.
-        for name, shape in self._prior_shapes(nf):
-            np.broadcast_to(getattr(self, name), shape)
+        self._check_prior_shapes(nf)
 
         # Checking covariance type
         if self.covariance_type not in COVARIANCE_TYPES:
@@ -1938,16 +2053,25 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             Parameters of the Dirichlet prior distribution for each row
             of the transition probabilities :attr:`transmat_`.
 
-        lambdas_prior, lambdas_weight : array, shape (n_components,), optional
+        lambdas_prior, lambdas_weight : float or array, optional
             The gamma prior on the rates: its shape ``alpha``
-            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``),
-            each a number for every state or an array of one entry per
-            state. When either is non-zero, each M-step sets the rates of
-            a state to ``(alpha + s) / (beta + n)``, the mean of the gamma
+            (``lambdas_prior``) and its rate ``beta`` (``lambdas_weight``).
+            Each is a number for every state, an array of shape
+            ``(n_components,)`` read per state, or an array that broadcasts
+            to ``(n_components, n_features)`` without an added axis, read
+            as numpy broadcasts it: ``(n_components, 1)`` per state,
+            ``(1, n_features)`` per feature. An array of ``n_features``
+            entries is read per feature, except when ``n_features`` equals
+            ``n_components``, where it is per state; write a per-feature
+            prior as ``(1, n_features)``. Entries are finite and at least
+            0. When either is non-zero, each M-step sets the rates of a
+            state to ``(alpha + s) / (beta + n)``, the mean of the gamma
             posterior, where ``n`` is the expected number of samples in
             that state and ``s`` the sum of the counts weighted by the
             state's posterior probabilities. The default, 0 for both, sets
-            no prior.
+            no prior. With ``"l"`` in ``params``, :meth:`fit` raises
+            ValueError naming the prior for any other value, ``None``
+            included, whatever ``n_iter`` is.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -2056,6 +2180,33 @@ class PoissonHMM(_emissions.BasePoissonHMM):
             )
         self._check_finite("lambdas_", self.lambdas_)
         self._check_nonnegative("lambdas_", self.lambdas_)
+
+    def _store_checked(self):
+        super()._store_checked()
+        # The M-step reads the priors only with "l" in params. They are
+        # tested before any iteration, so whatever n_iter is.
+        if "l" in self.params:
+            self._check_priors()
+
+    def _check_priors(self):
+        """
+        Raise ValueError for a prior not of a form the constructor documents.
+
+        Each is tested for numbers, then shape, finiteness and sign; the
+        model keeps the value passed, which the M-step reads.
+        """
+        nc, nf = self.n_components, self._get_n_features()
+        for name in ("lambdas_prior", "lambdas_weight"):
+            values = _prior_numbers(name, getattr(self, name))
+            # (n_components,) is read per state; another shape enters the
+            # update as numpy broadcasts it against (nc, nf). An added axis
+            # would widen lambdas_.
+            self._check_shape(
+                name, values, (nc, nf), also=[(nc,)], broadcast=True
+            )
+            # Finiteness first: NaN never reaches the sign comparison.
+            self._check_finite(name, values)
+            self._check_nonnegative(name, values)
 
     def _do_mstep(self, stats):
         super()._do_mstep(stats)

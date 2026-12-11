@@ -2916,9 +2916,9 @@ class VariationalBaseHMM(_AbstractHMM):
             )
 
     def _store_checked(self):
-        # The priors and posteriors are read by fit alone. Their signs and
-        # sums are not tested: they are concentrations, which a fitted
-        # posterior gives summing to more than 1.
+        # The priors and posteriors are read by fit alone. Their signs are
+        # tested, their sums are not: they are concentrations, which a
+        # fitted posterior gives summing to more than 1.
         super()._store_checked()
         # fit reads the start and transition arrays at these shapes, in the
         # E-step, the M-step and the lower bound, whatever params holds;
@@ -2952,16 +2952,29 @@ class VariationalBaseHMM(_AbstractHMM):
             "transmat_posterior_",
         ):
             self._check_finite(name, getattr(self, name))
+        # After the finiteness tests, so that a value refused for both
+        # keeps the message of the first.
+        for name in (
+            "startprob_prior_",
+            "startprob_posterior_",
+            "transmat_prior_",
+            "transmat_posterior_",
+        ):
+            self._check_nonnegative(name, getattr(self, name))
 
     def _check_for_prediction(self):
         # A prediction reads startprob_ and transmat_, which fit only
-        # writes. Rows not summing to 1 are not refused: such a model
-        # scores a finite number.
+        # writes, as the other models' probabilities: a row that does not
+        # sum to 1 is refused, as in BaseHMM._check. The row sums come
+        # after the finiteness and sign tests, so that a value refused for
+        # both keeps the message of the first.
         super()._check_for_prediction()
         for name in ("startprob_", "transmat_"):
             value = getattr(self, name)
             self._check_finite(name, value)
             self._check_nonnegative(name, value)
+        for name in ("startprob_", "transmat_"):
+            self._check_sum_1(name)
 
     def _compute_subnorm_likelihood(self, X):
         if (

@@ -1,4 +1,5 @@
 import re
+from fractions import Fraction
 from typing import cast
 
 import numpy as np
@@ -187,6 +188,8 @@ class TestPoissonHMM:
                 np.array([[2.0, 0.5, 1.0], [1.0, 2.0, 0.5]]),
             ),
             (np.array([1.0, 2.0, 0.5]), np.array([2.0, 0.5, 1.0])),
+            (np.array([2.0]), np.array([[2.0]])),
+            (2, 1),
         ],
         ids=[
             "both",
@@ -196,6 +199,8 @@ class TestPoissonHMM:
             "row",
             "per-state-and-feature",
             "three-entries",
+            "one-element",
+            "int",
         ],
     )
     def test_fit_with_a_prior_updates_each_state_with_its_own_mass(
@@ -205,10 +210,10 @@ class TestPoissonHMM:
         With a non-zero ``lambdas_prior`` (alpha) or ``lambdas_weight``
         (beta), one M-step sets the rates of each state to
         ``(alpha + S) / (beta + N)``, with ``N`` and ``S`` that state's own
-        expected number of samples and weighted sum of counts. A
-        two-dimensional prior, and a one-dimensional one whose length is
-        not ``n_components``, enter the expression as numpy broadcasts
-        them.
+        expected number of samples and weighted sum of counts. A number
+        (an int too), an array of one element, a two-dimensional prior, and
+        a one-dimensional one whose length is not ``n_components``, enter
+        the expression as numpy broadcasts them.
         """
         X = self._counts()
         N, S = self._statistics(self.new_hmm(implementation), X, lengths)
@@ -366,13 +371,141 @@ class TestPoissonHMM:
         h.fit(X, lengths)
         assert_array_equal(h.lambdas_, old_line)
 
-    @pytest.mark.parametrize("name", ["lambdas_prior", "lambdas_weight"])
-    def test_fit_raises_type_error_for_a_prior_of_none(self, name):
-        """A prior of ``None`` raises TypeError in the first M-step."""
+    def _assert_fit_refuses(self, name, value, n_iter, message):
+        """
+        ``fit`` with *value* as the prior *name* raises a plain ValueError
+        whose message starts with *message*.
+        """
         h = self.new_hmm("log")
-        h.set_params(n_iter=1, init_params="", **{name: None})
-        with pytest.raises(TypeError):
+        h.set_params(n_iter=n_iter, init_params="", **{name: value})
+        with pytest.raises(ValueError, match=re.escape(message)) as error:
             h.fit(self._counts())
+        assert error.type is ValueError
+
+    @pytest.mark.parametrize("n_iter", [0, 1])
+    @pytest.mark.parametrize("name", ["lambdas_prior", "lambdas_weight"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            "2.0",
+            b"2",
+            1j,
+            np.array([1.0, None], dtype=object),
+            [1.0, "a"],
+            [[1.0], [1.0, 2.0]],
+        ],
+        ids=[
+            "none",
+            "string",
+            "bytes",
+            "complex",
+            "object-array-with-none",
+            "list-with-a-string",
+            "ragged",
+        ],
+    )
+    def test_fit_refuses_a_prior_that_is_not_numbers(
+        self, value, name, n_iter
+    ):
+        """
+        With ``"l"`` in ``params``, ``fit`` raises ValueError naming a prior
+        that is not a number or an array of numbers, before any iteration:
+        with ``n_iter=0`` too. Float conversion alone would read ``None`` as
+        NaN and ``"2.0"`` as 2.
+        """
+        self._assert_fit_refuses(
+            name,
+            value,
+            n_iter,
+            f"{name} must be a number or an array of numbers, got ",
+        )
+
+    @pytest.mark.parametrize("n_iter", [0, 1])
+    @pytest.mark.parametrize("name", ["lambdas_prior", "lambdas_weight"])
+    @pytest.mark.parametrize(
+        "shape",
+        [(4,), (0,), (3, 1), (2, 2), (1, 2), (2, 3, 1), (1, 2, 3), (1, 1, 1)],
+        ids=[
+            "four-entries",
+            "empty",
+            "three-rows",
+            "two-columns",
+            "row-of-two",
+            "three-axes",
+            "added-axis",
+            "added-axis-one-element",
+        ],
+    )
+    def test_fit_refuses_a_prior_that_does_not_broadcast_to_the_rates(
+        self, shape, name, n_iter
+    ):
+        """
+        ``fit`` raises ValueError naming a prior that does not broadcast to
+        the shape of ``lambdas_``, (2, 3) here, without an added axis, and
+        is not of shape ``(n_components,)``.
+        """
+        self._assert_fit_refuses(
+            name,
+            np.ones(shape),
+            n_iter,
+            f"{name} must broadcast to shape (2, 3), actual shape: {shape}",
+        )
+
+    @pytest.mark.parametrize("n_iter", [0, 1])
+    @pytest.mark.parametrize("name", ["lambdas_prior", "lambdas_weight"])
+    @pytest.mark.parametrize(
+        "value, message",
+        [
+            (-2.0, "must not have negative entries, got a minimum of -2"),
+            (np.nan, "must contain only finite values"),
+            (np.inf, "must contain only finite values"),
+            (-np.inf, "must contain only finite values"),
+            (
+                np.array([1.0, -1.0]),
+                "must not have negative entries, got a minimum of -1",
+            ),
+            (np.array([[np.nan], [1.0]]), "must contain only finite values"),
+        ],
+        ids=["negative", "nan", "inf", "minus-inf", "per-state", "column"],
+    )
+    def test_fit_refuses_a_prior_not_finite_or_negative(
+        self, value, message, name, n_iter
+    ):
+        """
+        ``fit`` raises ValueError naming a prior with NaN, an infinity or a
+        negative entry; finiteness is tested first.
+        """
+        self._assert_fit_refuses(name, value, n_iter, f"{name} {message}")
+
+    @pytest.mark.parametrize("name", ["lambdas_prior", "lambdas_weight"])
+    def test_fit_without_l_in_params_does_not_test_the_priors(self, name):
+        """
+        Without ``"l"`` in ``params`` the M-step reads neither prior, and
+        ``fit`` does not test them: a prior of ``None`` fits.
+        """
+        h = self.new_hmm("log")
+        h.set_params(n_iter=1, init_params="", params="st", **{name: None})
+        h.fit(self._counts())
+        assert getattr(h, name) is None
+
+    @pytest.mark.parametrize("name", ["lambdas_prior", "lambdas_weight"])
+    @pytest.mark.parametrize(
+        "value",
+        [[1.0, 2.0], np.array([1.0, 2.0], dtype=object)],
+        ids=["list", "object-array"],
+    )
+    def test_fit_keeps_the_priors_as_passed(self, value, name):
+        """
+        ``fit`` tests a prior without replacing it: the model holds the
+        object passed, of the same type and dtype.
+        """
+        dtype = np.asarray(value).dtype
+        h = self.new_hmm("log")
+        h.set_params(n_iter=0, init_params="", **{name: value})
+        h.fit(self._counts())
+        assert getattr(h, name) is value
+        assert np.asarray(getattr(h, name)).dtype == dtype
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_score_samples(self, implementation):
@@ -454,3 +587,61 @@ class TestPoissonHMM:
         assert np.all(np.asarray(bic) > 0)
         # AIC and BIC pick the true number of states only now and then
         # here, so which one they pick is not checked.
+
+
+@pytest.mark.parametrize(
+    "value, dtype",
+    [
+        (True, np.bool_),
+        (2, np.int_),
+        (np.longdouble(2.0), np.longdouble),
+        (np.array([1, 2], dtype=object), np.float64),
+        (np.array([Fraction(1, 2), np.float32(2)], dtype=object), np.float64),
+    ],
+    ids=["bool", "int", "longdouble", "object-ints", "object-numbers"],
+)
+def test_prior_numbers_returns_numbers_uncast_or_as_floats(value, dtype):
+    """
+    A boolean, integer or float prior comes back with its own dtype, so no
+    cast can overflow; an object array of numbers comes back as floats.
+    """
+    values = hmm._prior_numbers("p", value)
+    assert values.dtype == dtype
+    assert_array_equal(values, np.asarray(value, dtype=float))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.array([10**400], dtype=object),
+        np.array([1.0, np.complex64(1j)], dtype=object),
+        np.array([1.0, b"2"], dtype=object),
+        np.array([[1.0, 2.0], 3.0], dtype=object),
+        np.datetime64("2000-01-01"),
+        np.array([1.0, np.array("2")], dtype=object),
+        np.array([1.0, np.array(1j)], dtype=object),
+        np.array([1.0, np.datetime64("2000-01-01")], dtype=object),
+        np.array([1.0, np.timedelta64(3, "D")], dtype=object),
+    ],
+    ids=[
+        "huge-int",
+        "complex64",
+        "bytes",
+        "nested-array",
+        "datetime",
+        "string-array-element",
+        "complex-array-element",
+        "datetime-element",
+        "timedelta-element",
+    ],
+)
+def test_prior_numbers_refuses_what_is_not_a_number(value):
+    """
+    An object array holding an int too large for a float, a sequence, or a
+    complex, bytes, string, datetime or timedelta element (a scalar or a
+    0-d array), and a non-numeric dtype, raise ValueError naming the prior,
+    never a TypeError, an OverflowError or a warning.
+    """
+    message = "p must be a number or an array of numbers, got "
+    with pytest.raises(ValueError, match=re.escape(message)):
+        hmm._prior_numbers("p", value)

@@ -50,6 +50,17 @@ def get_sequences(length, N, model, rs=None):
     return sequences, lengths
 
 
+PREDICTIONS = {
+    "score": lambda model, X: model.score(X),
+    "score_samples": lambda model, X: model.score_samples(X),
+    "decode-viterbi": lambda model, X: model.decode(X, algorithm="viterbi"),
+    "decode-map": lambda model, X: model.decode(X, algorithm="map"),
+    "predict": lambda model, X: model.predict(X),
+    "predict_proba": lambda model, X: model.predict_proba(X),
+    "sample": lambda model, X: model.sample(5, random_state=0),
+}
+
+
 class _TestGaussian:
     covariance_type: str
     test_fit_mcgrory_titterington1d_mean: float
@@ -109,6 +120,61 @@ class _TestGaussian:
             pytest.raises(ValueError, match="X must have"),
         ):
             getattr(model, method)(rs.normal(size=(10, n_columns)))
+
+    def _fitted(self):
+        """A two-state model fitted on two features, and its ``X``."""
+        rs = np.random.RandomState(10)
+        X = rs.normal(size=(30, 2)) + 3 * rs.randint(0, 2, (30, 1))
+        model = vhmm.VariationalGaussianHMM(
+            2, self.covariance_type, n_iter=5, random_state=0
+        ).fit(X)
+        return model, X
+
+    @pytest.mark.parametrize("method", list(PREDICTIONS))
+    @pytest.mark.parametrize("attr", ["means_posterior_", "covars_"])
+    def test_prediction_refuses_an_infinite_mean_or_covariance(
+        self, attr, method
+    ):
+        """
+        Every prediction refuses a fitted model with an infinite entry in
+        ``means_posterior_`` or in the stored ``covars_``, naming it.
+        """
+        model, X = self._fitted()
+        if attr == "means_posterior_":
+            means = model.means_posterior_.copy()
+            means[1, 0] = np.inf
+            model.means_posterior_ = means
+        else:
+            # Stored as fit stores it: the full and tied setter refuses an
+            # infinite matrix with SciPy's error before any prediction.
+            covars = model._covars_.copy()
+            covars.flat[0] = np.inf
+            model._covars_ = covars
+        with (
+            np.errstate(all="ignore"),
+            pytest.raises(
+                ValueError, match=f"{attr} must contain only finite values"
+            ),
+        ):
+            PREDICTIONS[method](model, X)
+
+    def test_prediction_names_nan_covariances_before_an_infinite_mean(self):
+        """
+        A model with a NaN in the stored ``covars_`` and an infinite mean is
+        refused for its covariances.
+        """
+        model, X = self._fitted()
+        covars = model._covars_.copy()
+        covars.flat[0] = np.nan
+        model._covars_ = covars
+        means = model.means_posterior_.copy()
+        means[1, 0] = np.inf
+        model.means_posterior_ = means
+        with (
+            np.errstate(all="ignore"),
+            pytest.raises(ValueError, match="covars_ must not contain NaN"),
+        ):
+            model.score(X)
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_fit_mcgrory_titterington1d(self, implementation):
@@ -1413,6 +1479,345 @@ def test_determinant_sign_at_the_ends_of_the_range(matrix, expected, state):
         with np.errstate(all=state):
             sign = vhmm._determinant_sign(np.array(matrix))
     assert sign == expected or (math.isnan(sign) and math.isnan(expected))
+
+
+def _integer_determinant(rows):
+    """The determinant of a small matrix of integers, by Leibniz's formula."""
+    n = len(rows)
+    total = 0
+    for permutation in itertools.permutations(range(n)):
+        inversions = sum(
+            permutation[i] > permutation[j]
+            for i in range(n)
+            for j in range(i + 1, n)
+        )
+        product = 1
+        for i, j in enumerate(permutation):
+            product *= rows[i][j]
+        total += -product if inversions % 2 else product
+    return total
+
+
+def test_semidefinite_of_every_matrix_of_minus_one_zero_and_one():
+    """
+    Every symmetric matrix of -1, 0 and 1, from 1 x 1 to 3 x 3, is
+    positive semi-definite exactly when each of its principal minors,
+    computed in integers, is at least 0. The elimination is exact on them.
+    """
+    for n in (1, 2, 3):
+        lower = [(i, j) for i in range(n) for j in range(i + 1)]
+        for entries in itertools.product((-1, 0, 1), repeat=len(lower)):
+            rows = [[0] * n for _ in range(n)]
+            for (i, j), entry in zip(lower, entries, strict=True):
+                rows[i][j] = rows[j][i] = entry
+            expected = all(
+                _integer_determinant([[rows[i][j] for j in sub] for i in sub])
+                >= 0
+                for size in range(1, n + 1)
+                for sub in itertools.combinations(range(n), size)
+            )
+            matrix = np.array(rows, dtype=float)
+            assert vhmm._semidefinite(matrix) is expected, rows
+
+
+SEMIDEFINITE_EDGES = {
+    "subnormal-negative-diagonal": ([[-0.25, 0.0], [0.0, 2e-320]], False),
+    "subnormal-diagonal": ([[2e-320, 0.0], [0.0, 1.0]], True),
+    "subnormal-off-diagonal": ([[1e-320, 5e-324], [5e-324, 1e-320]], True),
+    "subnormal-column-above-pivot": (
+        [[1e-320, 2e-320], [2e-320, 1e-320]],
+        False,
+    ),
+    "subnormal-diagonal-of-an-indefinite": (
+        [[5e-324, 1.0], [1.0, 1.0]],
+        False,
+    ),
+    "overflowing-singular": ([[1.7e308, 1.7e308], [1.7e308, 1.7e308]], True),
+    "overflowing-definite": ([[1.7e308, -1.6e308], [-1.6e308, 1.7e308]], True),
+    "overflowing-negative-diagonal": (
+        [[1.7e308, 1.7e308], [1.7e308, -1.7e308]],
+        False,
+    ),
+    "overflowing-elimination": (
+        [
+            [1.7e308, 1.5e308, -1.5e308],
+            [1.5e308, 1.7e308, 1.5e308],
+            [-1.5e308, 1.5e308, 1.7e308],
+        ],
+        False,
+    ),
+    "indefinite-within-rounding": (
+        [[3.53, 0.67, 4.23], [0.67, 0.13, 0.87], [4.23, 0.87, 6.66]],
+        True,
+    ),
+    "definite-negative-computed-pivot": (
+        [
+            [0.6499999999999999, 0.8099999999999999, 0.48999999999999994],
+            [0.8099999999999999, 1.1300000000000001, 0.48999999999999994],
+            [0.48999999999999994, 0.48999999999999994, 0.48999999999999994],
+        ],
+        True,
+    ),
+    "computed-pivot-within-the-margin": ([[1.0, 1.0], [1.0, 1 - 1e-13]], True),
+    "computed-pivot-beyond-the-margin": (
+        [[1.0, 1.0], [1.0, 1 - 1e-12]],
+        False,
+    ),
+    "stored-diagonal-just-below-zero": ([[1.0, 0.0], [0.0, -1e-13]], False),
+    "stored-diagonal-below-zero-large": ([[1e20, 0.0], [0.0, -1e3]], False),
+    "stored-diagonal-below-zero-small": ([[1e6, 0.0], [0.0, -1e-7]], False),
+    "badly-scaled-within-the-margin": ([[1e20, 1e9], [1e9, 1e-3]], True),
+    "stored-block-beside-a-large-entry": (
+        [[1e20, 0.0, 0.0], [0.0, 1e-3, 1e3], [0.0, 1e3, 1e-3]],
+        False,
+    ),
+    "stored-zero-pivot-beside-a-large-entry": (
+        [[1e20, 0.0, 0.0], [0.0, 0.0, 1e3], [0.0, 1e3, 0.0]],
+        False,
+    ),
+    "stored-diagonal-below-zero-then-computed": (
+        [[1.0, 1e-20], [1e-20, -1e-13]],
+        False,
+    ),
+    "small-stored-block-beside-a-large-entry": (
+        [[1.0, 0.0, 0.0], [0.0, 1e-14, 1e-14], [0.0, 1e-14, 1e-14]],
+        True,
+    ),
+    "stored-column-entry-one-ulp-above-its-pivot": (
+        [[1.0, 1.0 + 2.0**-52], [1.0 + 2.0**-52, 1.0]],
+        False,
+    ),
+    "stored-entry-between-a-computed-pivot-and-its-exact-value": (
+        [
+            [1.0, 0.6470814796065004, 0.0],
+            [0.6470814796065004, 0.4187144412497379, 6.106226635438361e-17],
+            [0.0, 6.106226635438361e-17, 5.551115123125783e-17],
+        ],
+        True,
+    ),
+    "negative-zero": ([[-0.0, 0.0], [0.0, -0.0]], True),
+    "zero": ([[0.0, 0.0], [0.0, 0.0]], True),
+    "ones": ([[1.0, 1.0], [1.0, 1.0]], True),
+    "off-diagonal-only": ([[0.0, 1.0], [1.0, 0.0]], False),
+    "lower-triangle-read": ([[1.0, 5.0], [0.0, 1.0]], True),
+    "upper-triangle-not-read": ([[1.0, 0.0], [5.0, 1.0]], False),
+}
+
+
+@pytest.mark.parametrize("state", ["raise", "warn", "ignore"])
+@pytest.mark.parametrize(
+    "matrix, expected",
+    list(SEMIDEFINITE_EDGES.values()),
+    ids=list(SEMIDEFINITE_EDGES),
+)
+def test_semidefinite_at_the_ends_of_the_range(matrix, expected, state):
+    """
+    A diagonal entry below zero, as stored, is refused whatever its size.
+    Comparisons of stored entries, which the elimination has not changed,
+    are exact, however small the entries are beside the largest: a
+    stored pivot at zero with a column entry that is not, or a stored
+    column entry one ulp above its stored pivot, is refused. A
+    comparison that reads an entry the elimination computes allows a
+    margin of ``1024 * n_features`` machine epsilons times the largest
+    entry in size: 1 - 1e-13 minus 1 is inside it, 1 - 1e-12 minus 1 is
+    not. A matrix singular to within rounding is accepted, whether it is
+    indefinite as stored (its determinant, in exact arithmetic, below 0)
+    or definite with a last pivot computed below 0. The margin is
+    relative: a badly scaled matrix that is not positive semi-definite,
+    whose second pivot is computed, can pass. A column entry larger than
+    its pivot is refused, so no factor exceeds about 1 in size and a
+    subnormal pivot divides nothing into an overflow; an entry the
+    elimination makes infinite is refused.
+    Only the lower triangle is read. No warning and no error in numpy's
+    error states ``all="raise"``, ``"warn"`` and ``"ignore"``.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with np.errstate(all=state):
+            verdict = vhmm._semidefinite(np.array(matrix))
+    assert verdict is expected
+
+
+def test_semidefinite_of_a_read_only_view_writes_nothing():
+    """
+    The default ``full`` prior is a read-only broadcast view: each of its
+    matrices is accepted and left as it was.
+    """
+    view = np.broadcast_to(np.identity(3) * 1e-3, (2, 3, 3))
+    before = view.tobytes()
+    assert [vhmm._semidefinite(matrix) for matrix in view] == [True, True]
+    assert view.tobytes() == before
+
+
+NOT_SEMIDEFINITE = {
+    "minus-1000-identity": -1000.0 * np.identity(2),
+    "negative-determinant": np.diag([1.0, -1.0]),
+    "minus-identity": -np.identity(2),
+    "off-diagonal-only": np.array([[0.0, 1.0], [1.0, 0.0]]),
+}
+
+
+def _refused_prior(covariance_type, matrix):
+    """
+    The ``scale_prior`` argument with ``matrix`` as state 1's for "full",
+    after a default state 0, or as the one matrix for "tied".
+    """
+    if covariance_type == "tied":
+        return matrix
+    return np.stack([np.identity(len(matrix)) * 1e-3, matrix])
+
+
+@pytest.mark.parametrize(
+    "params, n_iter",
+    [("stmc", 10), ("stm", 10), ("stmc", 0)],
+    ids=["stmc", "stm", "no-iteration"],
+)
+@pytest.mark.parametrize(
+    "matrix", list(NOT_SEMIDEFINITE.values()), ids=list(NOT_SEMIDEFINITE)
+)
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_fit_refuses_a_scale_prior_not_positive_semi_definite(
+    covariance_type, matrix, params, n_iter
+):
+    """
+    ``fit`` raises ValueError naming ``scale_prior_``, and for "full" the
+    state, when a "full" or "tied" scale prior is not positive
+    semi-definite, before any iteration and whatever ``params`` and
+    ``n_iter`` are: the lower bound reads the prior at every iteration.
+    """
+    model = vhmm.VariationalGaussianHMM(
+        2,
+        covariance_type,
+        scale_prior=_refused_prior(covariance_type, matrix),
+        params=params,
+        n_iter=n_iter,
+        random_state=1,
+    )
+    which = "of state 1 " if covariance_type == "full" else ""
+    message = (
+        f"scale_prior_ {which}must be positive semi-definite with "
+        f'covariance_type="{covariance_type}"'
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.fit(_seeded_normal(2))
+    assert list(model.monitor_.history) == []
+    assert not hasattr(model, "stop_reason_")
+
+
+@pytest.mark.parametrize(
+    "params, n_iter",
+    [("stmc", 10), ("stm", 10), ("stmc", 0)],
+    ids=["stmc", "stm", "no-iteration"],
+)
+@pytest.mark.parametrize(
+    "matrix",
+    [np.array([[1.0, 5.0], [0.0, 1.0]]), np.array([[1.0, 0.0], [5.0, 1.0]])],
+    ids=["upper", "lower"],
+)
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_fit_refuses_an_asymmetric_scale_prior(
+    covariance_type, matrix, params, n_iter
+):
+    """
+    ``fit`` raises ValueError naming ``scale_prior_`` when a "full" or
+    "tied" scale prior is not symmetric, as ``np.allclose`` tests it,
+    before any iteration and whatever ``params`` and ``n_iter`` are.
+    """
+    model = vhmm.VariationalGaussianHMM(
+        2,
+        covariance_type,
+        scale_prior=_refused_prior(covariance_type, matrix),
+        params=params,
+        n_iter=n_iter,
+        random_state=1,
+    )
+    message = (
+        "scale_prior_ must be symmetric with "
+        f'covariance_type="{covariance_type}"'
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.fit(_seeded_normal(2))
+    assert list(model.monitor_.history) == []
+
+
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_fit_refuses_a_negative_definite_block_of_a_scale_prior(
+    covariance_type,
+):
+    """
+    A scale prior whose determinant is positive but which has a negative
+    definite block, ``diag(-200, -200, 1e-3)``, is refused by ``fit``
+    naming ``scale_prior_``, and for "full" the first state. hmm-craft
+    0.6.0 fitted it, and ``score`` then raised ValueError "'covars' must
+    be symmetric, positive-definite".
+    """
+    indefinite = np.diag([-200.0, -200.0, 1e-3])
+    if covariance_type == "full":
+        scale_prior = np.stack([indefinite, indefinite])
+    else:
+        scale_prior = indefinite
+    model = vhmm.VariationalGaussianHMM(
+        n_components=2,
+        covariance_type=covariance_type,
+        n_iter=5,
+        scale_prior=scale_prior,
+        random_state=2,
+    )
+    message = (
+        "scale_prior_ of state 0 must be positive semi-definite"
+        if covariance_type == "full"
+        else "scale_prior_ must be positive semi-definite"
+    )
+    with pytest.raises(ValueError, match="scale_prior_") as caught:
+        model.fit(_seeded_normal(3))
+    assert str(caught.value).startswith(message)
+
+
+ACCEPTED_SCALE_PRIORS = {
+    "default": None,
+    "twice-identity": 2.0 * np.identity(2),
+    "zero": np.zeros((2, 2)),
+    "ones": np.ones((2, 2)),
+    "singular-to-rounding": np.array(
+        SEMIDEFINITE_EDGES["definite-negative-computed-pivot"][0]
+    ),
+    "asymmetric-to-rounding": np.array([[1.0, 0.5], [0.5 + 1e-12, 1.0]]),
+}
+
+
+def _fit_outcome(covariance_type, matrix):
+    """The fitted bytes and the warnings of a seeded fit with the prior."""
+    if matrix is not None and covariance_type == "full":
+        matrix = np.stack([matrix, matrix])
+    n_features = 2 if matrix is None else matrix.shape[-1]
+    model = vhmm.VariationalGaussianHMM(
+        2, covariance_type, scale_prior=matrix, n_iter=10, random_state=1
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(_seeded_normal(n_features))
+    return _fitted_bytes(model), [(w.category, str(w.message)) for w in caught]
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    list(ACCEPTED_SCALE_PRIORS.values()),
+    ids=list(ACCEPTED_SCALE_PRIORS),
+)
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_fit_with_an_accepted_scale_prior_is_as_without_the_tests(
+    covariance_type, matrix, monkeypatch
+):
+    """
+    A "full" or "tied" scale prior that is positive semi-definite, singular
+    ones and one singular to within rounding included, and symmetric to
+    within ``np.allclose``'s tolerance fits as it does without the tests:
+    every fitted array, ``monitor_.history`` and the warnings.
+    """
+    tested = _fit_outcome(covariance_type, matrix)
+    monkeypatch.setattr(vhmm, "_semidefinite", lambda matrix: True)
+    monkeypatch.setattr(vhmm, "_check_prior_symmetric", lambda *args: None)
+    assert tested == _fit_outcome(covariance_type, matrix)
 
 
 def _mstep_outcome(
