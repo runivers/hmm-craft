@@ -20,7 +20,7 @@ from .base import (
     _ConvertedAttribute,
     _over_row_totals,
 )
-from .hmm import COVARIANCE_TYPES
+from .hmm import COVARIANCE_TYPES, _check_prior_symmetric
 from .stats import _log_multivariate_normal_density_full, _uncounted
 from .utils import fill_covars
 
@@ -99,6 +99,74 @@ def _determinant_sign(matrix):
             for j in range(k + 1, n):
                 row[j] -= factor * pivot_row[j]
     return sign
+
+
+def _semidefinite(matrix):
+    """
+    Return whether a float matrix is positive semi-definite within rounding.
+
+    The entries are finite. The matrix is the symmetric one its lower
+    triangle gives, as the density's factorization reads it. A diagonal
+    entry below zero refuses it as stored. Then a symmetric elimination
+    takes the largest remaining diagonal entry as its pivot. A pivot below
+    zero refuses the matrix; one at zero refuses it unless every entry left
+    in its column is zero, and is then dropped; above zero, a column entry
+    larger than the pivot in size refuses it, and the column is eliminated.
+    A comparison that reads only stored entries, which no step of the
+    elimination has changed, is exact; one that reads an entry the
+    elimination has computed allows a margin of ``1024 * n`` machine
+    epsilons times the largest entry in size, so that a matrix singular to
+    within rounding is accepted. A column entry no larger than its pivot
+    keeps every factor at about 1 in size, so a subnormal pivot divides
+    nothing into an overflow, and an entry the elimination makes infinite or
+    NaN fails a comparison. On Python floats, one IEEE double operation each
+    and no library routine, so a matrix has one verdict on every platform
+    and nothing is reported in any numpy error state.
+    """
+    rows = matrix.tolist()
+    n = len(rows)
+    lower = [row[: i + 1] for i, row in enumerate(rows)]
+    if any(lower[i][i] < 0.0 for i in range(n)):
+        return False
+    largest = max((abs(x) for row in lower for x in row), default=0.0)
+    margin = 1024 * n * float(np.finfo(np.float64).eps) * largest
+    # The (row, column) pairs, row >= column, of the entries the elimination
+    # has changed: a comparison that reads one of them allows the margin.
+    computed = set()
+    remaining = list(range(n))
+    while remaining:
+        k = max(remaining, key=lambda i: lower[i][i])
+        pivot = lower[k][k]
+        remaining.remove(k)
+        tolerance = margin if (k, k) in computed else 0.0
+        # Each comparison is written so that NaN fails it.
+        if not pivot >= -tolerance:
+            return False
+        column = {i: (max(i, k), min(i, k)) for i in remaining}
+        bounds = {
+            i: (margin if (k, k) in computed or at in computed else 0.0)
+            for i, at in column.items()
+        }
+        if not pivot > tolerance:
+            # Zero, to within rounding when computed: so is its column.
+            if not all(
+                abs(lower[r][c]) <= bounds[i] for i, (r, c) in column.items()
+            ):
+                return False
+            continue
+        values = {i: lower[r][c] for i, (r, c) in column.items()}
+        if not all(abs(values[i]) <= pivot + bounds[i] for i in remaining):
+            return False
+        for i in remaining:
+            if values[i] == 0.0:
+                continue
+            factor = values[i] / pivot
+            row = lower[i]
+            for j in remaining:
+                if j <= i and values[j] != 0.0:
+                    computed.add((i, j))
+                    row[j] -= factor * values[j]
+    return True
 
 
 def _unusable_full_scales(scale_posterior, dof_posterior):
@@ -676,6 +744,10 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         * (n_components, n_features, n_features)  if "full",
         * (n_features, n_features)                if "tied".
 
+        With "full" or "tied", each matrix is symmetric, as ``np.allclose``
+        tests it, and positive semi-definite to within rounding, read from
+        its lower triangle; :meth:`fit` raises ValueError otherwise.
+
     scale_posterior_ : array
         Inverse scale parameter for each state's wishart distribution.
         The wishart distribution is the conjugate prior for the covariance.
@@ -768,6 +840,12 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
             * (n_components, n_features)              if "diag",
             * (n_components, n_features, n_features)  if "full",
             * (n_features, n_features)                if "tied".
+
+            With "full" or "tied", each scale_prior matrix is symmetric, as
+            ``np.allclose`` tests it, and positive semi-definite to within
+            rounding, read from its lower triangle: :meth:`fit` raises
+            ValueError naming ``scale_prior_`` otherwise, whatever
+            ``params`` and ``n_iter`` are.
 
         algorithm : {"viterbi", "map"}, optional
             Decoder algorithm.
@@ -1157,6 +1235,33 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         self._check_not_nan("beta_posterior_", self.beta_posterior_)
         if "m" not in self.params:
             self._check_finite("beta_posterior_", self.beta_posterior_)
+        # A "full" or "tied" scale_prior_ is a Wishart scale: symmetric and
+        # positive semi-definite. The lower bound reads it at every
+        # iteration, whatever params holds: one that is not gives NaN lower
+        # bounds or covariances no prediction can factor. The verdict takes
+        # no LAPACK result, which can differ between platforms at the edges.
+        covariance_type = self.covariance_type
+        if covariance_type in ("full", "tied"):
+            scale_prior = np.asarray(self.scale_prior_)
+            _check_prior_symmetric(
+                "scale_prior_",
+                scale_prior,
+                scale_prior.shape,
+                covariance_type,
+            )
+            if covariance_type == "tied":
+                if not _semidefinite(scale_prior):
+                    raise ValueError(
+                        "scale_prior_ must be positive semi-definite with "
+                        'covariance_type="tied"'
+                    )
+            else:
+                for c, matrix in enumerate(scale_prior):
+                    if not _semidefinite(matrix):
+                        raise ValueError(
+                            f"scale_prior_ of state {c} must be positive "
+                            'semi-definite with covariance_type="full"'
+                        )
 
     def _check_for_prediction(self):
         super()._check_for_prediction()
