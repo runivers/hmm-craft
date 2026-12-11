@@ -2127,6 +2127,60 @@ REFUSED_PARAMETERS = [
         [[1.0, np.nan], [1.0, 1.0]],
         "covars_ must not contain NaN",
     ),
+    (
+        "VariationalCategoricalHMM",
+        "startprob_",
+        [0.5, 0.6],
+        r"startprob_ must sum to 1 \(got 1\.1000\)",
+    ),
+    (
+        "VariationalCategoricalHMM",
+        "transmat_",
+        [[0.5, 0.6], [0.4, 0.6]],
+        "transmat_ rows must sum to 1",
+    ),
+    (
+        "VariationalCategoricalHMM",
+        "emissionprob_",
+        [[0.2, 0.3, 0.6], [0.5, 0.3, 0.2]],
+        "emissionprob_ rows must sum to 1",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "startprob_",
+        [0.5, 0.4],
+        "startprob_ must sum to 1",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "transmat_",
+        [[0.7, 0.2], [0.4, 0.6]],
+        "transmat_ rows must sum to 1",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "means_posterior_",
+        [[0.0, np.inf], [3.0, 3.0]],
+        "means_posterior_ must contain only finite values",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "covars_",
+        [[1.0, np.inf], [1.0, 1.0]],
+        "covars_ must contain only finite values",
+    ),
+    (
+        "VariationalGaussianHMM",
+        "transmat_",
+        [[0.5, -0.1], [0.4, 0.6]],
+        "transmat_ must not have negative entries",
+    ),
+    (
+        "VariationalCategoricalHMM",
+        "emissionprob_",
+        [[0.5, -0.1, 0.2], [0.5, 0.3, 0.2]],
+        "emissionprob_ must not have negative entries",
+    ),
 ]
 REFUSED_IDS = [
     "GaussianHMM-negative-startprob_",
@@ -2153,6 +2207,15 @@ REFUSED_IDS = [
     "VariationalGaussianHMM-nan-transmat_",
     "VariationalGaussianHMM-nan-means_posterior_",
     "VariationalGaussianHMM-nan-covars_",
+    "VariationalCategoricalHMM-unnormalized-startprob_",
+    "VariationalCategoricalHMM-unnormalized-transmat_",
+    "VariationalCategoricalHMM-unnormalized-emissionprob_",
+    "VariationalGaussianHMM-unnormalized-startprob_",
+    "VariationalGaussianHMM-unnormalized-transmat_",
+    "VariationalGaussianHMM-inf-means_posterior_",
+    "VariationalGaussianHMM-inf-covars_",
+    "VariationalGaussianHMM-negative-unnormalized-transmat_",
+    "VariationalCategoricalHMM-negative-unnormalized-emissionprob_",
 ]
 
 
@@ -2177,6 +2240,47 @@ def test_refused_prediction_assigns_nothing(name, attr, value, match, method):
         call()
     assert assigned == []
     _assert_unchanged(h, snapshot)
+
+
+@pytest.mark.parametrize("method", ["score", "decode", "sample"])
+@pytest.mark.parametrize("offset", [0.9, -0.9, 1.1, -1.1])
+@pytest.mark.parametrize(
+    "name, attr",
+    [
+        ("VariationalCategoricalHMM", "startprob_"),
+        ("VariationalCategoricalHMM", "transmat_"),
+        ("VariationalCategoricalHMM", "emissionprob_"),
+        ("VariationalGaussianHMM", "startprob_"),
+        ("VariationalGaussianHMM", "transmat_"),
+    ],
+)
+def test_prediction_takes_rows_within_the_sum_tolerance(
+    name, attr, offset, method
+):
+    """
+    A variational prediction takes a row whose sum differs from 1 by less
+    than the sum test's tolerance (``np.allclose``'s defaults at 1,
+    ``1e-08 + 1e-05``) and refuses one off by more, naming it.
+    """
+    h, X = _hand_built(name)
+    value = np.array(getattr(h, attr), dtype=float)
+    value.flat[0] += offset * (1e-08 + 1e-05)
+    setattr(h, attr, value)
+    if method == "sample":
+        call = functools.partial(h.sample, 5, random_state=0)
+    else:
+        call = functools.partial(getattr(h, method), X)
+    if abs(offset) > 1:
+        with pytest.raises(ValueError, match=f"{attr} (rows )?must sum to 1"):
+            call()
+        return
+    result = call()
+    if method == "score":
+        assert np.isfinite(result)
+    elif method == "decode":
+        assert np.isfinite(result[0])
+    else:
+        assert len(result[0]) == 5
 
 
 FIT_ONLY_VALUES = [
@@ -2263,34 +2367,6 @@ def test_prediction_does_not_test_what_only_fit_reads(name, attr, value):
     setattr(h, attr, value)
     for call in _predictions(name).values():
         assert _as_bytes(call(h, X)) == _as_bytes(call(expected, X))
-
-
-@pytest.mark.parametrize("covariance_type", ["spherical", "diag"])
-@pytest.mark.parametrize("attr", ["means_posterior_", "covars_"])
-def test_infinite_gaussian_state_is_not_refused_on_prediction(
-    attr, covariance_type
-):
-    """
-    A ``spherical`` or ``diag`` ``VariationalGaussianHMM`` with an infinite
-    mean or variance in one state scores and decodes: that state emits
-    nothing, so the score is finite and every state is the other one.
-    """
-    h, X = _hand_built("VariationalGaussianHMM")
-    assert isinstance(h, vhmm.VariationalGaussianHMM)
-    if covariance_type == "spherical":
-        h.covariance_type = "spherical"
-        h.scale_prior_ = np.full(2, 1e-3)
-        h.scale_posterior_ = np.full(2, 12.0)
-        h.covars_ = np.ones(2)
-    if attr == "means_posterior_":
-        h.means_posterior_ = np.array([[0.0, np.inf], [3.0, 3.0]])
-    else:
-        covars = h._covars_.copy()
-        covars[0] = np.inf
-        h._covars_ = covars
-    assert np.isfinite(h.score(X))
-    assert (h.predict(X) == 1).all()
-    assert np.isfinite(h.predict_proba(X)).all()
 
 
 FIT_REFUSED = [

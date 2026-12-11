@@ -323,6 +323,8 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         :meth:`fit` sets it in every M-step when ``"s"`` is in ``params``,
         and otherwise, or when no iteration runs, once from the posterior it
         starts with, unless it is already set.
+        A prediction raises ValueError unless its entries are finite, not
+        negative and sum to 1.
 
     transmat_ : array, shape (n_components, n_components)
         Matrix of transition probabilities between states: each row of
@@ -330,6 +332,8 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         :meth:`fit` sets it in every M-step when ``"t"`` is in ``params``,
         and otherwise, or when no iteration runs, once from the posterior it
         starts with, unless it is already set.
+        A prediction raises ValueError unless each row has finite entries,
+        not negative, that sum to 1.
 
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
@@ -354,6 +358,8 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         :meth:`fit` sets it in every M-step when ``"e"`` is in ``params``,
         and otherwise, or when no iteration runs, once from the posterior it
         starts with, unless it is already set.
+        A prediction raises ValueError unless each row has finite entries,
+        not negative, that sum to 1.
 
     References
     ----------
@@ -604,6 +610,7 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
         if hasattr(self, "emissionprob_"):
             self._check_finite("emissionprob_", self.emissionprob_)
             self._check_nonnegative("emissionprob_", self.emissionprob_)
+            self._check_sum_1("emissionprob_")
 
     def _compute_subnorm_log_likelihood(self, X):
         return self.emissionprob_log_subnorm_[:, X.squeeze(1)].T
@@ -683,6 +690,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         :meth:`fit` sets it in every M-step when ``"s"`` is in ``params``,
         and otherwise, or when no iteration runs, once from the posterior it
         starts with, unless it is already set.
+        A prediction raises ValueError unless its entries are finite, not
+        negative and sum to 1.
 
     transmat_ : array, shape (n_components, n_components)
         Matrix of transition probabilities between states: each row of
@@ -690,6 +699,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         :meth:`fit` sets it in every M-step when ``"t"`` is in ``params``,
         and otherwise, or when no iteration runs, once from the posterior it
         starts with, unless it is already set.
+        A prediction raises ValueError unless each row has finite entries,
+        not negative, that sum to 1.
 
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
@@ -705,6 +716,8 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
     means_posterior_: array, shape (n_components, n_features)
         Posterior estimates for the mean of each state.
+        Its entries are finite: :meth:`fit` and every prediction raise
+        ValueError otherwise.
 
     beta_prior_: array, shape (n_components, )
         Prior estimate on the scale of the variance over the means.
@@ -737,6 +750,7 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
         every M-step when ``"c"`` is in ``params``, and otherwise, or when no
         iteration runs, once from the posteriors it starts with, unless
         covariances are already stored.
+        A prediction raises ValueError if a stored value is not finite.
 
     dof_prior_: int / array
         The Degrees Of Freedom prior for each state's Wishart distribution.
@@ -1254,9 +1268,9 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
                 f"found {self.scale_posterior_.shape}"
             )
 
-        # Both fit and a prediction read the means. An infinite mean is
-        # refused by fit alone (_store_checked): on a prediction it is a
-        # state that emits nothing, and the score is finite.
+        # Both fit and a prediction read the means; NaN is refused here. An
+        # infinite mean is refused by each apart, fit after its priors
+        # (_store_checked) and a prediction in _check_for_prediction.
         self._check_not_nan("means_posterior_", self.means_posterior_)
 
     def _store_checked(self):
@@ -1324,11 +1338,15 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
 
     def _check_for_prediction(self):
         super()._check_for_prediction()
-        # fit reads covars_ only after setting it. An infinite variance is
-        # a state that emits nothing, as an infinite mean is.
+        # fit reads covars_ only after setting it. An infinite mean or
+        # variance is refused, as GaussianHMM refuses them; after the NaN
+        # test, so that a model refused for both keeps that message.
         covars = getattr(self, "_covars_", None)
         if covars is not None:
             self._check_not_nan("covars_", covars)
+        self._check_finite("means_posterior_", self.means_posterior_)
+        if covars is not None:
+            self._check_finite("covars_", covars)
 
     def _takes_blocks(self, X):
         # A scale matrix whose inverse has a negative determinant warns at

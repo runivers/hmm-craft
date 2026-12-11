@@ -50,6 +50,17 @@ def get_sequences(length, N, model, rs=None):
     return sequences, lengths
 
 
+PREDICTIONS = {
+    "score": lambda model, X: model.score(X),
+    "score_samples": lambda model, X: model.score_samples(X),
+    "decode-viterbi": lambda model, X: model.decode(X, algorithm="viterbi"),
+    "decode-map": lambda model, X: model.decode(X, algorithm="map"),
+    "predict": lambda model, X: model.predict(X),
+    "predict_proba": lambda model, X: model.predict_proba(X),
+    "sample": lambda model, X: model.sample(5, random_state=0),
+}
+
+
 class _TestGaussian:
     covariance_type: str
     test_fit_mcgrory_titterington1d_mean: float
@@ -109,6 +120,61 @@ class _TestGaussian:
             pytest.raises(ValueError, match="X must have"),
         ):
             getattr(model, method)(rs.normal(size=(10, n_columns)))
+
+    def _fitted(self):
+        """A two-state model fitted on two features, and its ``X``."""
+        rs = np.random.RandomState(10)
+        X = rs.normal(size=(30, 2)) + 3 * rs.randint(0, 2, (30, 1))
+        model = vhmm.VariationalGaussianHMM(
+            2, self.covariance_type, n_iter=5, random_state=0
+        ).fit(X)
+        return model, X
+
+    @pytest.mark.parametrize("method", list(PREDICTIONS))
+    @pytest.mark.parametrize("attr", ["means_posterior_", "covars_"])
+    def test_prediction_refuses_an_infinite_mean_or_covariance(
+        self, attr, method
+    ):
+        """
+        Every prediction refuses a fitted model with an infinite entry in
+        ``means_posterior_`` or in the stored ``covars_``, naming it.
+        """
+        model, X = self._fitted()
+        if attr == "means_posterior_":
+            means = model.means_posterior_.copy()
+            means[1, 0] = np.inf
+            model.means_posterior_ = means
+        else:
+            # Stored as fit stores it: the full and tied setter refuses an
+            # infinite matrix with SciPy's error before any prediction.
+            covars = model._covars_.copy()
+            covars.flat[0] = np.inf
+            model._covars_ = covars
+        with (
+            np.errstate(all="ignore"),
+            pytest.raises(
+                ValueError, match=f"{attr} must contain only finite values"
+            ),
+        ):
+            PREDICTIONS[method](model, X)
+
+    def test_prediction_names_nan_covariances_before_an_infinite_mean(self):
+        """
+        A model with a NaN in the stored ``covars_`` and an infinite mean is
+        refused for its covariances.
+        """
+        model, X = self._fitted()
+        covars = model._covars_.copy()
+        covars.flat[0] = np.nan
+        model._covars_ = covars
+        means = model.means_posterior_.copy()
+        means[1, 0] = np.inf
+        model.means_posterior_ = means
+        with (
+            np.errstate(all="ignore"),
+            pytest.raises(ValueError, match="covars_ must not contain NaN"),
+        ):
+            model.score(X)
 
     @pytest.mark.parametrize("implementation", ["scaling", "log"])
     def test_fit_mcgrory_titterington1d(self, implementation):

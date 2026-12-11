@@ -15,8 +15,8 @@ Unreleased
   ``covars_`` of a ``GaussianHMM`` or ``VariationalGaussianHMM`` set to one; both returned ``None``.
 - Changed: ``fit`` names a parameter not finite if the next E-step raises; errors name a sequence of
   probability zero; ``fit`` raising before any M-step drops ``X``'s row totals; see DIFFERENCES.md.
-- Changed: ``fit`` raises ``ValueError`` naming an undocumented ``PoissonHMM``, ``GaussianHMM``,
-  ``GMMHMM`` or variational prior value, variational posterior value or ``PoissonHMM`` prior shape.
+- Changed: ``ValueError`` names an undocumented ``PoissonHMM``, ``GaussianHMM``, ``GMMHMM`` or
+  variational prior, posterior, row off 1, infinite mean or covariance, ``PoissonHMM`` prior shape.
 - Added: ``exceptions.NumericalError``, a ``ValueError`` raised on a numerical failure; ``fit`` sets
   ``stop_reason_`` (why EM stopped) and ``n_covars_regularized_``; predictions log such covariances.
 - Documented: CITATION.cff gives the version and its release date; LICENSE.txt's third clause
