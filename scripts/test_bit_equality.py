@@ -2166,9 +2166,10 @@ def test_contraction_script_reads_the_report_script():
 
 # E14: a sequence of probability zero with implementation="scaling" ---------
 
-# The fork's error, naming the first sequence of the case.
+# The fork's error, naming the first sequence of the case, of the class E18
+# names.
 ZERO_PROBABILITY = [
-    "ValueError",
+    "NumericalError",
     (
         "forward pass failed with underflow; a sequence has probability "
         "zero under the model (the first at index 0; its log-probability is "
@@ -2222,6 +2223,9 @@ def _break_e14(ref, fork, change):
     if change == "fork-type":
         fork["errors"]["scaling:score"] = ["RuntimeError", ZERO_PROBABILITY[1]]
         return "errors:scaling:score"
+    if change == "fork-value-error":
+        fork["errors"]["scaling:score"] = ["ValueError", ZERO_PROBABILITY[1]]
+        return "errors:scaling:score"
     if change == "reference-text":
         ref["errors"]["scaling:score"] = ["ValueError", "shape mismatch"]
         return "errors:scaling:score"
@@ -2247,6 +2251,7 @@ def _break_e14(ref, fork, change):
     [
         "fork-text",
         "fork-type",
+        "fork-value-error",
         "reference-text",
         "fork-returns",
         "one-ulp",
@@ -2295,16 +2300,16 @@ NAMED_E_STEP_HINT = (
 def named_e_step_pair(text=NAMED_E_STEP):
     """
     A ``GMMHMM`` fit case: the reference's fit raised numpy's error for an
-    array not finite, the fork's the error naming the parameter; every array
-    equal.
+    array not finite, the fork's the ``NumericalError`` naming the parameter;
+    every array equal.
     """
     ref, fork = pair(cls="GMMHMM", cov="full")
     ref["errors"] = {"fit": list(NOT_FINITE_INPUT)}
-    fork["errors"] = {"fit": ["ValueError", text]}
+    fork["errors"] = {"fit": ["NumericalError", text]}
     return ref, fork
 
 
-def run_release(tmp_path, ref, fork, allow=("E15",)):
+def run_release(tmp_path, ref, fork, allow=("E15", "E18")):
     """Compare against a dump of this package's release 0.6.0."""
     return run(
         tmp_path,
@@ -2333,7 +2338,17 @@ def test_e15_excuses_the_named_e_step_error(tmp_path, text):
     assert [d.key for d in result.differences] == ["errors:fit"]
     result = run_release(tmp_path / "on", ref, fork)
     assert result.code == 0, result.differences
-    assert result.fired == Counter({"E15": 1})
+    assert result.fired == Counter({"E15": 1, "E18": 1})
+
+
+def test_e15_needs_e18_for_the_class(tmp_path):
+    """E15 excuses the message, E18 the class: without E18 the fork's
+    ``NumericalError`` is reported and nothing is excused."""
+    ref, fork = named_e_step_pair()
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 1
+    assert [d.key for d in result.differences] == ["errors:fit"]
+    assert not result.fired
 
 
 def _break_e15(ref, fork, change):
@@ -2361,6 +2376,9 @@ def _break_e15(ref, fork, change):
         return "errors:fit"
     if change == "fork-type":
         fork["errors"]["fit"][0] = "FloatingPointError"
+        return "errors:fit"
+    if change == "fork-value-error":
+        fork["errors"]["fit"][0] = "ValueError"
         return "errors:fit"
     if change == "fork-returns":
         del fork["errors"]["fit"]
@@ -2399,6 +2417,7 @@ def _break_e15(ref, fork, change):
         "fork-loop-end",
         "fork-streak-unnamed",
         "fork-type",
+        "fork-value-error",
         "fork-returns",
         "reference-text",
         "reference-covars",
@@ -2420,9 +2439,9 @@ def test_e15_fails_outside_its_shape(tmp_path, change):
     if key == "means_":
         # The error is still excused; the array is not.
         assert keys == {"means_"}
-        assert result.fired == Counter({"E15": 1})
+        assert result.fired == Counter({"E15": 1, "E18": 1})
     else:
-        assert not result.fired["E15"]
+        assert not result.fired
 
 
 def test_e15_applies_only_to_a_fit_case(tmp_path):
@@ -2505,13 +2524,29 @@ def test_e16_is_named_against_the_previous_release():
 
 @pytest.mark.parametrize("step", ["predict", "fit"])
 def test_e16_excuses_the_error_naming_the_sequence(tmp_path, step):
+    """E16 excuses the message, E18 the class, each error counted under
+    both; E18 alone excuses nothing, as the message changed."""
     ref, fork = zero_probability_release_pair(step)
-    result = run_release(tmp_path / "off", ref, fork, allow=("E15",))
+    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E18"))
     assert result.code == 1
     assert {d.key for d in result.differences} == set(E14_KEYS[step])
-    result = run_release(tmp_path / "on", ref, fork, allow=("E15", "E16"))
+    assert not result.fired
+    result = run_release(
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E18")
+    )
     assert result.code == 0, result.differences
-    assert result.fired == Counter({"E16": len(E14_KEYS[step])})
+    n = len(E14_KEYS[step])
+    assert result.fired == Counter({"E16": n, "E18": n})
+
+
+def test_e16_needs_e18_for_the_class(tmp_path):
+    """Without E18 the fork's ``NumericalError`` is reported in each step
+    and E16 excuses nothing."""
+    ref, fork = zero_probability_release_pair("predict")
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E17"))
+    assert result.code == 1
+    assert {d.key for d in result.differences} == set(E14_KEYS["predict"])
+    assert not result.fired
 
 
 def _break_e16(ref, fork, change):
@@ -2528,6 +2563,9 @@ def _break_e16(ref, fork, change):
         return key
     if change == "fork-type":
         fork["errors"]["scaling:score"][0] = "RuntimeError"
+        return key
+    if change == "fork-value-error":
+        fork["errors"]["scaling:score"][0] = "ValueError"
         return key
     if change == "fork-returns":
         del fork["errors"]["scaling:score"]
@@ -2565,6 +2603,7 @@ def _break_e16(ref, fork, change):
         "fork-trailing",
         "fork-old-text",
         "fork-type",
+        "fork-value-error",
         "fork-returns",
         "reference-hmmlearn",
         "reference-text",
@@ -2577,7 +2616,7 @@ def test_e16_fails_outside_its_shape(tmp_path, change):
     """Outside E16's shape the difference is reported; the same pair before
     the change is excused, so the rule is in force."""
     ref, fork = zero_probability_release_pair("predict")
-    allow = ("E15", "E16")
+    allow = ("E15", "E16", "E18")
     assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
     key = _break_e16(ref, fork, change)
     result = run_release(tmp_path / "changed", ref, fork, allow=allow)
@@ -2587,16 +2626,17 @@ def test_e16_fails_outside_its_shape(tmp_path, change):
     if key == "score":
         # The errors are still excused; the array is not.
         assert keys == {"score"}
-        assert result.fired == Counter({"E16": len(E14_KEYS["predict"])})
+        n = len(E14_KEYS["predict"])
+        assert result.fired == Counter({"E16": n, "E18": n})
 
 
 def test_e16_does_not_apply_to_a_fallback_case(tmp_path):
     ref, fork = zero_probability_release_pair("predict")
     for side in (ref, fork):
         side["meta"] = _underflow_meta("predict")
-    result = run_release(tmp_path, ref, fork, allow=("E15", "E16"))
+    result = run_release(tmp_path, ref, fork, allow=("E15", "E16", "E18"))
     assert result.code == 1
-    assert not result.fired["E16"]
+    assert not result.fired
 
 
 def test_e16_is_refused_against_hmmlearn(tmp_path):
@@ -2675,7 +2715,8 @@ def kept_nan_pair(named=False):
     An ``"unreachable"`` ``GMMHMM`` fit case against 0.6.0 whose fit raised
     on both sides, so neither records a prediction: the reference's
     ``transmat_`` row 0 is all zeros, the fork's all NaN. With *named*, the
-    fork raised the error E15 excuses; else the same error as the reference.
+    fork raised the error E15 and E18 excuse; else the same error as the
+    reference.
     """
     ref, fork = pair(cls="GMMHMM", cov="full")
     _unreachable(ref, fork, "gmm")
@@ -2683,7 +2724,7 @@ def kept_nan_pair(named=False):
     fork["arrays"]["transmat_"][0] = np.nan
     ref["errors"]["fit"] = list(NOT_FINITE_INPUT)
     fork["errors"]["fit"] = (
-        ["ValueError", NAMED_E_STEP] if named else list(NOT_FINITE_INPUT)
+        ["NumericalError", NAMED_E_STEP] if named else list(NOT_FINITE_INPUT)
     )
     for side in (ref, fork):
         for keys in E17_STEPS.values():
@@ -2759,23 +2800,48 @@ def test_e17_excuses_a_kept_emission_row(tmp_path):
 @pytest.mark.parametrize("named", [False, True], ids=["same-error", "E15"])
 def test_e17_excuses_a_nan_row_of_a_fit_that_raised(tmp_path, named):
     ref, fork = kept_nan_pair(named)
-    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    result = run_release(
+        tmp_path / "off", ref, fork, allow=("E15", "E16", "E18")
+    )
     assert result.code == 1
     assert [d.key for d in result.differences] == ["transmat_"]
     result = run_release(
-        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17", "E18")
     )
     assert result.code == 0, result.differences
-    assert result.fired == Counter({"E17": 1, **({"E15": 1} if named else {})})
+    named_fired = {"E15": 1, "E18": 1} if named else {}
+    assert result.fired == Counter({"E17": 1, **named_fired})
 
 
-def test_e17_needs_the_fit_error_excused_for_a_nan_row(tmp_path):
-    """Without E15, the fork's named error is reported, and the NaN row of
-    that fit with it."""
+@pytest.mark.parametrize(
+    "allow",
+    [("E16", "E17", "E18"), ("E15", "E16", "E17")],
+    ids=["without-E15", "without-E18"],
+)
+def test_e17_needs_the_fit_error_excused_for_a_nan_row(tmp_path, allow):
+    """Without E15, or without E18 for its class, the fork's named error is
+    reported, and the NaN row of that fit with it."""
     ref, fork = kept_nan_pair(named=True)
-    result = run_release(tmp_path, ref, fork, allow=("E16", "E17"))
+    result = run_release(tmp_path, ref, fork, allow=allow)
     assert result.code == 1
     assert {d.key for d in result.differences} == {"errors:fit", "transmat_"}
+
+
+def test_e17_excuses_a_nan_row_after_e18_excused_the_fit_error(tmp_path):
+    """A fit that raised the same message on both sides, 0.6.0's as
+    ``ValueError`` and the fork's as ``NumericalError``: once E18 excuses
+    the class, the fit counts as raised and E17 excuses the NaN row; without
+    E18 both are reported."""
+    ref, fork = kept_nan_pair()
+    ref["errors"]["fit"] = ["ValueError", LOOP_END]
+    fork["errors"]["fit"] = ["NumericalError", LOOP_END]
+    allow = ("E15", "E16", "E17")
+    result = run_release(tmp_path / "off", ref, fork, allow=allow)
+    assert result.code == 1
+    assert {d.key for d in result.differences} == {"errors:fit", "transmat_"}
+    result = run_release(tmp_path / "on", ref, fork, allow=(*allow, "E18"))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E17": 1, "E18": 1})
 
 
 # The bits of a quiet NaN, of the same NaN with its sign bit set, and of a
@@ -2808,11 +2874,13 @@ def test_e17_excuses_a_nan_sign_in_a_case_of_its_nan_row(tmp_path, named):
     without E17 it is reported."""
     ref, fork = kept_nan_pair(named)
     keys = _nan_sign_pair(ref, fork)
-    result = run_release(tmp_path / "off", ref, fork, allow=("E15", "E16"))
+    result = run_release(
+        tmp_path / "off", ref, fork, allow=("E15", "E16", "E18")
+    )
     assert result.code == 1
     assert {d.key for d in result.differences} == keys | {"transmat_"}
     result = run_release(
-        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17")
+        tmp_path / "on", ref, fork, allow=("E15", "E16", "E17", "E18")
     )
     assert result.code == 0, result.differences
     assert result.fired["E17"] == 1 + len(keys)
@@ -3084,6 +3152,175 @@ def test_e17_is_refused_against_a_build(tmp_path):
     )
     assert result.code == 2
     assert result.n_cases == 0
+
+
+# E18: a numerical failure raises NumericalError --------------------------
+
+# The messages of the errors whose class E18 excuses, as this package raises
+# them.
+CHOLESKY = "'covars' must be symmetric, positive-definite"
+LOOP_END = (
+    "weights_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 1; fit ended after that M-step."
+)
+LOOP_END_STREAK = (
+    "means_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 1, and every M-step since left a value that is not finite; "
+    "fit ended at iteration 3 with covars_ not finite."
+)
+LOOP_END_HINT = (
+    "lambdas_ was not finite (NaN or infinite) after the M-step of "
+    "iteration 2; fit ended after that M-step. lambdas_weight is 0."
+)
+ZERO_PROBABILITY_INDEX_2 = ZERO_PROBABILITY[1].replace("index 0", "index 2")
+# An argument error with the same words: an assigned covariance refused.
+COMPONENT_REFUSED = (
+    "component 0 of 'full' covars must be symmetric, positive-definite"
+)
+E18_MESSAGES = {
+    "cholesky": CHOLESKY,
+    "loop-end": LOOP_END,
+    "loop-end-streak": LOOP_END_STREAK,
+    "loop-end-hint": LOOP_END_HINT,
+    "zero-probability": ZERO_PROBABILITY[1],
+    "zero-probability-index-2": ZERO_PROBABILITY_INDEX_2,
+}
+
+
+def numerical_error_pair(message=LOOP_END, step="fit"):
+    """
+    A fit case against 0.6.0 whose *step* raised *message* on both sides,
+    0.6.0's as ``ValueError``, the fork's as ``NumericalError``; every array
+    equal.
+    """
+    ref, fork = pair(cls="GMMHMM", cov="diag")
+    ref["errors"] = {step: ["ValueError", message]}
+    fork["errors"] = {step: ["NumericalError", message]}
+    return ref, fork
+
+
+def test_e18_is_named_against_the_previous_release():
+    assert be.EXCEPTIONS["E18"].reference == RELEASE
+    assert be.EXCEPTIONS["E18"].item == "hmm-craft issue 269"
+    assert "E18" not in ALL_HMMLEARN
+
+
+@pytest.mark.parametrize("step", ["fit", "score"])
+@pytest.mark.parametrize(
+    "message", E18_MESSAGES.values(), ids=E18_MESSAGES.keys()
+)
+def test_e18_excuses_the_class_of_a_numerical_error(tmp_path, message, step):
+    ref, fork = numerical_error_pair(message, step)
+    result = run_release(tmp_path / "off", ref, fork, allow=())
+    assert result.code == 1
+    assert [d.key for d in result.differences] == ["errors:" + step]
+    result = run_release(tmp_path / "on", ref, fork, allow=("E18",))
+    assert result.code == 0, result.differences
+    assert result.fired == Counter({"E18": 1})
+
+
+def _break_e18(ref, fork, change):
+    """Move the pair outside E18's shape; return the key reported."""
+    key = "errors:fit"
+    messages = {
+        # Another message on the fork's side only.
+        "different-message": (LOOP_END, CHOLESKY),
+        "trailing": (LOOP_END + "x", LOOP_END + "x"),
+        "not-numerical": ("shape mismatch", "shape mismatch"),
+        # An argument error: an assigned covariance refused.
+        "argument-error": (
+            "'tied' covars must be symmetric, positive-definite",
+            "'tied' covars must be symmetric, positive-definite",
+        ),
+        "argument-error-component": (COMPONENT_REFUSED, COMPONENT_REFUSED),
+        # Messages of the families E15 and E16 change.
+        "e-step-variant": (NAMED_E_STEP, NAMED_E_STEP),
+        "unindexed-zero": (ZERO_PROBABILITY_060[1], ZERO_PROBABILITY_060[1]),
+    }
+    if change in messages:
+        ref["errors"]["fit"][1], fork["errors"]["fit"][1] = messages[change]
+        return key
+    classes = {
+        "reverse": ("NumericalError", "ValueError"),
+        "fork-other-class": ("ValueError", "FloatingPointError"),
+        "reference-other-class": ("LinAlgError", "NumericalError"),
+        "both-numerical": ("NumericalError", "NumericalError"),
+    }
+    if change in classes:
+        ref["errors"]["fit"][0], fork["errors"]["fit"][0] = classes[change]
+        return key
+    if change == "fork-returns":
+        del fork["errors"]["fit"]
+        return key
+    # one-ulp
+    _one_ulp(fork, "means_", (1, 0))
+    return "means_"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "different-message",
+        "trailing",
+        "not-numerical",
+        "argument-error",
+        "argument-error-component",
+        "e-step-variant",
+        "unindexed-zero",
+        "reverse",
+        "fork-other-class",
+        "reference-other-class",
+        "fork-returns",
+        "one-ulp",
+    ],
+)
+def test_e18_fails_outside_its_shape(tmp_path, change):
+    """Outside E18's shape the difference is reported; the same pair before
+    the change is excused, so the rule is in force."""
+    ref, fork = numerical_error_pair()
+    allow = ("E15", "E16", "E17", "E18")
+    assert run_release(tmp_path / "intact", ref, fork, allow=allow).code == 0
+    key = _break_e18(ref, fork, change)
+    result = run_release(tmp_path / "changed", ref, fork, allow=allow)
+    assert result.code == 1
+    keys = {d.key for d in result.differences}
+    if key == "means_":
+        # The error is still excused; the array is not.
+        assert keys == {"means_"}
+        assert result.fired == Counter({"E18": 1})
+    else:
+        assert keys == {key}
+        assert not result.fired
+
+
+def test_e18_leaves_an_equal_numerical_error_alone(tmp_path):
+    """Both sides ``NumericalError`` with the same message: equal, nothing
+    to excuse."""
+    ref, fork = numerical_error_pair()
+    _break_e18(ref, fork, "both-numerical")
+    result = run_release(tmp_path, ref, fork, allow=("E18",))
+    assert result.code == 0, result.differences
+    assert not result.fired
+
+
+def test_e18_is_refused_against_hmmlearn(tmp_path):
+    """E18 is a difference from this package's 0.6.0: against hmmlearn
+    0.3.3 ``--allow E18`` is refused (exit 2, no case compared)."""
+    ref, fork = numerical_error_pair()
+    result = run(
+        tmp_path,
+        [ref],
+        [fork],
+        allow=("E18",),
+        fork_env=_release_environment(FORK_BUILD),
+    )
+    assert result.code == 2
+    assert result.n_cases == 0
+    reason = (
+        f"E18 is a difference from {RELEASE}; the reference is "
+        f"{HMMLEARN}: allow only the exceptions named against it"
+    )
+    assert result.refused == [reason]
 
 
 # E8: a PoissonHMM fit with a prior ---------------------------------------

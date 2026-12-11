@@ -12,6 +12,7 @@ from hmmcraft import (
     _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
     stats,
 )
+from hmmcraft.exceptions import NumericalError
 from hmmcraft.hmm import GMMHMM, GaussianHMM
 
 from . import scipy_linalg_converting_by_hand, value_bytes
@@ -118,8 +119,10 @@ def _full_as_written(X, means, covars, min_covar=1.0e-7):
     """The full log-density as the package wrote it before it could hold
     factors; with ``_tied_as_written``, the reference the held factors must
     reproduce as bytes, with their warnings and errors. It is not edited
-    with the package; it calls ``linalg`` through the module, so a test that
-    replaces ``linalg.cholesky`` replaces it here too."""
+    with the package, apart from the class of the error it raises when a
+    covariance does not factor (``NumericalError`` since that class was
+    added); it calls ``linalg`` through the module, so a test that replaces
+    ``linalg.cholesky`` replaces it here too."""
     _, nf = means.shape
     log_prob = []
     for _c, (mu, cv) in enumerate(zip(means, covars, strict=False)):
@@ -133,7 +136,7 @@ def _full_as_written(X, means, covars, min_covar=1.0e-7):
                     cv + min_covar * np.eye(nf), lower=True
                 )
             except linalg.LinAlgError as err:
-                raise ValueError(
+                raise NumericalError(
                     "'covars' must be symmetric, positive-definite"
                 ) from err
 
@@ -483,7 +486,7 @@ def test_a_covariance_that_does_not_factor_raises_from_the_cholesky_error(
     covariance_type,
 ):
     """The full and tied densities refuse a covariance that does not factor
-    even with ``min_covar`` added, with a ValueError caused by scipy's
+    even with ``min_covar`` added, with a NumericalError caused by scipy's
     LinAlgError."""
     X, means, covars = _covar([[1.0, 2.0], [2.0, 1.0]])(covariance_type)
     with pytest.raises(
@@ -492,6 +495,7 @@ def test_a_covariance_that_does_not_factor_raises_from_the_cholesky_error(
         stats.log_multivariate_normal_density(
             X, means, covars, covariance_type
         )
+    assert type(raised.value) is NumericalError
     assert isinstance(raised.value.__cause__, linalg.LinAlgError)
     assert raised.value.__context__ is raised.value.__cause__
 

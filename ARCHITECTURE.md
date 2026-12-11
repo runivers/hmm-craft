@@ -15,6 +15,7 @@ disagree.
 | `src/hmmcraft/vhmm.py` | the two variational models: `VariationalCategoricalHMM`, `VariationalGaussianHMM` |
 | `src/hmmcraft/utils.py` | public helpers: `normalize`, `log_normalize`, `fill_covars` |
 | `src/hmmcraft/stats.py` | `log_multivariate_normal_density` for the four covariance types |
+| `src/hmmcraft/exceptions.py` | `NumericalError`, the `ValueError` of a numerical failure |
 | `src/hmmcraft/_utils.py`, `_kl_divergence.py` | private helpers; the KL divergences of the variational lower bound |
 | `ext/_hmmc.cpp` | the C++ kernel, built by `setup.py` with pybind11 as `hmmcraft._hmmc` |
 | `ext/_emissionsc.cpp` | emission loops in C++, built by `setup.py` with pybind11 as `hmmcraft._emissionsc` |
@@ -101,7 +102,7 @@ flowchart TD
     G -- no --> D
     G -- yes --> N{"a value of the last<br/>M-step not finite?"}
     N -- no --> H["return self"]
-    N -- yes --> V["raise ValueError"]
+    N -- yes --> V["raise NumericalError"]
     D -- "ValueError after a value not finite" --> V
 ```
 
@@ -113,8 +114,8 @@ assigned is skipped. The test is the comparison `_check_finite` makes, so it
 sets no floating-point flag. Nothing is raised inside the loop for the values
 themselves: a value can be infinite after one M-step and finite after the
 next, and such a fit returns. When the last M-step left a value that is not
-finite, `fit` raises `ValueError` after the loop, naming the value that was
-first not finite since the M-steps last left every one finite, with its
+finite, `fit` raises `NumericalError` after the loop, naming the value that
+was first not finite since the M-steps last left every one finite, with its
 iteration, and the first such value after the last M-step; `_non_finite_hint`
 may add a sentence. An E-step that raises `ValueError` after the last M-step
 left a value that is not finite ends the fit with that error, raised from the
@@ -217,13 +218,13 @@ instead (`_fit_log`): its statistics are accumulated with the log accumulator,
 selected by the private class attribute `_accumulate_as_log`, which
 `_do_estep` sets on the instance for that one call and deletes after it. When
 the log forward pass gives the sequence a log-likelihood of minus infinity, a
-`ValueError` whose message starts with the same words and says the sequence
-has probability zero is raised before the backward pass, with the original
-error as its cause (`_raise_unless_finite`); a NaN raises the original error
-again. The hooks are given one sequence, so the caller, which knows its index
-in `lengths`, raises that error again naming the index, with the same cause
-(`_raise_naming_the_sequence`, called by `_estep_sequence` and by
-`_score_scaling` for the predictions). One warning is logged per E-step in
+`NumericalError` whose message starts with the same words and says the
+sequence has probability zero is raised before the backward pass, with the
+original error as its cause (`_raise_unless_finite`); a NaN raises the
+original error again. The hooks are given one sequence, so the caller, which
+knows its index in `lengths`, raises that error again naming the index, with
+the same cause (`_raise_naming_the_sequence`, called by `_estep_sequence` and
+by `_score_scaling` for the predictions). One warning is logged per E-step in
 which a sequence fell back. The other sequences are computed as before, in
 `lengths` order. In a block, `estep_scaling` flags such a sequence instead
 of raising; `_do_estep` then calls `forward_scaling` on that sequence's

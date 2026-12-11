@@ -1465,7 +1465,7 @@ def test_an_impossible_sequence_raises_the_probability_zero_error(
     result, *_ = _fitted(model, X, [2, 5, 3])
     assert result == (
         "error",
-        "ValueError",
+        "NumericalError",
         ZERO_PROBABILITY_TEXT.format(1),
         False,
     )
@@ -1485,7 +1485,7 @@ def test_fit_names_the_sequence_of_probability_zero_on_both_paths(
     context; the model keeps no E-step attribute."""
     model = path(_three_state_cycle())
     result, *_ = _fitted(model, CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
-    assert result == ("error", "ValueError", CYCLE_FIT_ZERO_TEXT, True)
+    assert result == ("error", "NumericalError", CYCLE_FIT_ZERO_TEXT, True)
     assert (_count(kernel_calls, "estep_log") > 0) == (
         path is not per_sequence
     )

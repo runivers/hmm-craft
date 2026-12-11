@@ -34,6 +34,7 @@ from . import (
     _utils,
 )
 from . import _kl_divergence as _kl
+from .exceptions import NumericalError
 from .utils import log_normalize, normalize
 
 _log = logging.getLogger(__name__)
@@ -70,14 +71,14 @@ def _raise_unless_finite(log_prob, underflow):
     Raise when *log_prob* is not finite after an underflow.
 
     *log_prob* is the log-probability the log functions give a sequence whose
-    scaled forward pass raised *underflow*. For -inf, raise a ValueError saying
-    the sequence has probability zero, caused by *underflow*; otherwise raise
-    *underflow* again. Do nothing when *underflow* is None.
+    scaled forward pass raised *underflow*. For -inf, raise a NumericalError
+    saying the sequence has probability zero, caused by *underflow*;
+    otherwise raise *underflow* again. Do nothing when *underflow* is None.
     """
     if underflow is None or np.isfinite(log_prob):
         return
     if log_prob == -np.inf:
-        raise ValueError(_ZERO_PROBABILITY) from underflow
+        raise NumericalError(_ZERO_PROBABILITY) from underflow
     raise underflow
 
 
@@ -97,11 +98,11 @@ def _raise_naming_the_sequence(error, underflow, index):
     *underflow*; otherwise return.
     """
     if (
-        type(error) is ValueError
+        type(error) is NumericalError
         and error.__cause__ is underflow
         and str(error) == _ZERO_PROBABILITY
     ):
-        raise ValueError(_zero_probability_message(index)) from underflow
+        raise NumericalError(_zero_probability_message(index)) from underflow
 
 
 def _sums_to_1(s):
@@ -703,8 +704,9 @@ class _AbstractHMM(BaseEstimator):
         sample of its sequence, the samples after it included. A sequence
         the model gives probability zero (log-probability ``-inf``) logs one
         warning per call on the ``hmmcraft.base`` logger, and its posteriors
-        are NaN; with ``implementation="scaling"`` it raises ValueError
-        instead, naming the first such sequence by its index.
+        are NaN; with ``implementation="scaling"`` it raises
+        :class:`~hmmcraft.exceptions.NumericalError` instead, naming the
+        first such sequence by its index.
 
         Parameters
         ----------
@@ -934,7 +936,8 @@ class _AbstractHMM(BaseEstimator):
         is decoded on its own. A sequence the model gives probability zero
         (log-probability ``-inf``) logs one warning per call on the
         ``hmmcraft.base`` logger, and its states are undefined; with "map"
-        and ``implementation="scaling"`` it raises ValueError instead.
+        and ``implementation="scaling"`` it raises
+        :class:`~hmmcraft.exceptions.NumericalError` instead.
 
         Parameters
         ----------
@@ -1193,7 +1196,7 @@ class _AbstractHMM(BaseEstimator):
             than the model's number of features, and for the multinomial
             and Poisson models a count that is not a non-negative whole
             number.
-
+        hmmcraft.exceptions.NumericalError
             If a parameter that the last M-step updated holds NaN or an
             infinity. The message names the parameter that was first not
             finite since the M-steps last left every one finite, and the
@@ -1208,6 +1211,11 @@ class _AbstractHMM(BaseEstimator):
             from it, naming the iteration of that E-step; any other error
             raised before the loop ends, such as the ``FloatingPointError``
             of ``np.errstate(all="raise")``, is raised there.
+
+            Also if a covariance cannot be factored and, with
+            ``implementation="scaling"``, if a sequence has probability zero
+            under the model, as :class:`~hmmcraft.exceptions.NumericalError`
+            lists.
         """
         # Refuse an invalid number of states before anything is computed
         # or written.
@@ -1277,7 +1285,7 @@ class _AbstractHMM(BaseEstimator):
                     # values, is raised as it is.
                     if first is None or last is None:
                         raise
-                    raise ValueError(
+                    raise NumericalError(
                         _non_finite_fit_message(
                             first,
                             last,
@@ -1320,7 +1328,7 @@ class _AbstractHMM(BaseEstimator):
                 self._restore_derived_from_X(saved)
             raise
         if first is not None and last is not None:
-            raise ValueError(
+            raise NumericalError(
                 _non_finite_fit_message(
                     first, last, self._non_finite_hint(first[0]), zero=zero
                 )

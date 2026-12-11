@@ -111,7 +111,7 @@ Named = namedtuple("Named", "reference item what")
 HMMLEARN_REFERENCE = "hmmlearn 0.3.3"
 
 # id -> Named. The rules are in ``_KEY_RULES`` and ``_Case`` below. An id is
-# never given twice; the last given is E17.
+# never given twice; the last given is E18.
 EXCEPTIONS = {
     "E1": Named(
         HMMLEARN_REFERENCE,
@@ -233,6 +233,14 @@ EXCEPTIONS = {
             "mass its emissionprob_ row"
         ),
     ),
+    "E18": Named(
+        "hmmcraft 0.6.0",
+        "hmm-craft issue 269",
+        (
+            "a numerical failure raises NumericalError, a subclass of "
+            "ValueError, with the same message"
+        ),
+    ),
 }
 # The error hmmlearn 0.3.3 raises where E7 applies.
 UNDERFLOW_ERROR = [
@@ -244,8 +252,9 @@ UNDERFLOW_ERROR = [
 ]
 # The error this package raises where E14 and E16 apply, matched whole: in
 # each case the sequence of probability zero is the first of its sequences.
+# Its class is the one E18 names.
 ZERO_PROBABILITY_ERROR = [
-    "ValueError",
+    "NumericalError",
     (
         "forward pass failed with underflow; a sequence has probability "
         "zero under the model (the first at index 0; its log-probability is "
@@ -281,6 +290,29 @@ NAMED_E_STEP_ERROR = re.compile(
     r"(?P<streak>, and every M-step since left a value that is not finite)?"
     r"; fit ended in the E-step of iteration (?P<estep>[1-9]\d*)"
     r"(?P<last> with \w+ not finite)?\.(?: [^\n]+)?"
+)
+
+# The class of this package's error where E18 applies, and the messages it
+# has there, each matched whole: the factorization of a covariance that
+# fails even with the diagonal raised (stats.py; not _utils.py's check of
+# an assigned covariance, an argument error), fit's error for a parameter
+# not finite when its loop ends, and the error naming a sequence of
+# probability zero. Where E15 or E16 also changes the message, that entry
+# requires E18 for the class.
+NUMERICAL_ERROR = "NumericalError"
+NUMERICAL_MESSAGES = (
+    re.compile(r"'covars' must be symmetric, positive-definite"),
+    re.compile(
+        r"\w+ was not finite \(NaN or infinite\) after the M-step of "
+        r"iteration [1-9]\d*(?:; fit ended after that M-step|, and every "
+        r"M-step since left a value that is not finite; fit ended at "
+        r"iteration [1-9]\d* with \w+ not finite)\.(?: [^\n]+)?"
+    ),
+    re.compile(
+        r"forward pass failed with underflow; a sequence has probability "
+        r"zero under the model \(the first at index (?:0|[1-9]\d*); its "
+        r"log-probability is -inf\)"
+    ),
 )
 
 FORK_ONLY_ARRAYS = ("state_occupancy_",)
@@ -2445,6 +2477,10 @@ class _Case:
             self._rule_e15()
         if "E16" in allow and self._e14_applies():
             self._rule_e16()
+        # Before E17, which counts a fit as raised only once the error of
+        # its fit is excused.
+        if "E18" in allow:
+            self._rule_e18()
         if "E17" in allow and self._e17_applies():
             self._rule_e17()
         e4_clean = False
@@ -2628,23 +2664,29 @@ class _Case:
         # Only the error of the fit is excused, and only from numpy's error
         # for an array not finite to the error naming the parameter: every
         # array of the case and every other error stays compared.
+        # The class is E18's to excuse, so both must be allowed.
         key = "errors:fit"
         fork = self.fork["errors"].get("fit")
         if (
             key in self.pending
+            and "E18" in self.allow
             and self.ref["errors"].get("fit") == NOT_FINITE_INPUT_ERROR
             and fork is not None
-            and fork[0] == "ValueError"
+            and fork[0] == NUMERICAL_ERROR
             and _names_the_e_step(fork[1])
         ):
             self.excuse("E15", key)
+            self.result.fire("E18", self.name)
 
     # E16 ----------------------------------------------------------------
 
     def _rule_e16(self):
         # Only the error of each step E14 may excuse, and only from 0.6.0's
         # probability-zero error to the one naming the sequence: every array
-        # of the case and every other error stays compared.
+        # of the case and every other error stays compared. The class is
+        # E18's to excuse, so both must be allowed.
+        if "E18" not in self.allow:
+            return
         for step in _E14_STEPS[self.meta["step"]]:
             key = "errors:" + step
             if (
@@ -2653,6 +2695,27 @@ class _Case:
                 and self.fork["errors"].get(step) == ZERO_PROBABILITY_ERROR
             ):
                 self.excuse("E16", key)
+                self.result.fire("E18", self.name)
+
+    # E18 ----------------------------------------------------------------
+
+    def _rule_e18(self):
+        # Only the class of an error, from ValueError to NumericalError,
+        # with the same message, one of NUMERICAL_MESSAGES: every array of
+        # the case and every other error stays compared.
+        for key in [k for k in self.pending if k.startswith("errors:")]:
+            step = key[len("errors:") :]
+            ref = self.ref["errors"].get(step)
+            fork = self.fork["errors"].get(step)
+            if (
+                ref is not None
+                and fork is not None
+                and ref[0] == "ValueError"
+                and fork[0] == NUMERICAL_ERROR
+                and ref[1] == fork[1]
+                and any(m.fullmatch(fork[1]) for m in NUMERICAL_MESSAGES)
+            ):
+                self.excuse("E18", key)
 
     # E17 ----------------------------------------------------------------
 
@@ -2703,10 +2766,10 @@ class _Case:
         ``(kind, signed)``: how *name* differs in rows the reference holds
         all zeros, and the count of rows that differ only in the sign of
         NaN entries, allowed after a fit that raised the same error on both
-        sides (or one E15 excused). *kind* is ``"start"`` when the fork holds
-        the start's row in each kept row, byte for byte, ``"nan"`` when it
-        holds all NaN in one or more of them after such a fit, ``None`` when
-        no row is kept or another row differs.
+        sides (or one E15 or E18 excused). *kind* is ``"start"`` when the
+        fork holds the start's row in each kept row, byte for byte,
+        ``"nan"`` when it holds all NaN in one or more of them after such a
+        fit, ``None`` when no row is kept or another row differs.
         """
         ref = self.ref["arrays"].get(name)
         fork = self.fork["arrays"].get(name)

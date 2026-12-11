@@ -7,6 +7,7 @@ from . import (
     _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
     _utils,
 )
+from .exceptions import NumericalError
 
 _FLOAT64 = np.dtype(np.float64)
 
@@ -42,6 +43,12 @@ def log_multivariate_normal_density(X, means, covars, covariance_type="diag"):
     lpr : array_like, shape (n_samples, n_components)
         Array containing the log probabilities of each data point in
         X under each of the n_components multivariate Gaussian distributions.
+
+    Raises
+    ------
+    hmmcraft.exceptions.NumericalError
+        If a "full" or "tied" covariance cannot be factored (Cholesky), even
+        after ``1e-7`` is added to its diagonal.
     """
     log_multivariate_normal_density_dict = {
         "spherical": _log_multivariate_normal_density_spherical,
@@ -142,7 +149,7 @@ def _cholesky_log_det(cv, nf, min_covar):
                 _utils.as_lapack_dtype(cv + min_covar * np.eye(nf)), lower=True
             )
         except linalg.LinAlgError as err:
-            raise ValueError(
+            raise NumericalError(
                 "'covars' must be symmetric, positive-definite"
             ) from err
 
