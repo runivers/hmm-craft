@@ -1252,6 +1252,43 @@ def test_held_factors_give_the_loop_outcome(
         assert n_factored == per_e_step[covariance_type]
 
 
+# family: the covariance matrices _set_covariance(0.0) makes zeros
+REGULARIZED_PER_E_STEP = {
+    "GaussianHMM": {"full": 1, "tied": 1},
+    "GMMHMM": {"full": 2, "tied": 1},
+}
+
+
+@pytest.mark.parametrize("n_threads", [1, 2])
+@pytest.mark.parametrize("implementation", ["log", "scaling"])
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+@pytest.mark.parametrize("family", list(HELD_FAMILIES))
+def test_a_regularized_covariance_is_counted_alike_by_blocks_and_loop(
+    rows_16, family, covariance_type, implementation, n_threads
+):
+    """A fit whose covariances of zeros are factored with ``1e-7`` added
+    counts each once per E-step, by blocks and sequence by sequence, at
+    one thread and at two: the same ``n_covars_regularized_``, the same
+    log records and the same fitted bytes."""
+    build, _ = HELD_FAMILIES[family]
+    change = _set_covariance(0.0)
+
+    def zeros_fit(model):
+        model.set_params(n_iter=3, tol=-np.inf, params="st")
+        model.n_threads = n_threads
+        change(model, _data()[0])
+        return model
+
+    X = _data()[0]
+    model = zeros_fit(build(covariance_type, implementation))
+    plain = _fitted(model, X)
+    assert isinstance(plain[0], dict)
+    expected = REGULARIZED_PER_E_STEP[family][covariance_type] * 3
+    assert model.n_covars_regularized_ == expected
+    loop = zeros_fit(per_sequence(build(covariance_type, implementation)))
+    assert _fitted(loop, X) == plain
+
+
 def _factors_read_by_the_kernel(monkeypatch, model):
     """Record ``model._estep_factors`` at each call of the kernel's block
     functions."""
@@ -1465,7 +1502,7 @@ def test_an_impossible_sequence_raises_the_probability_zero_error(
     result, *_ = _fitted(model, X, [2, 5, 3])
     assert result == (
         "error",
-        "ValueError",
+        "NumericalError",
         ZERO_PROBABILITY_TEXT.format(1),
         False,
     )
@@ -1485,7 +1522,7 @@ def test_fit_names_the_sequence_of_probability_zero_on_both_paths(
     context; the model keeps no E-step attribute."""
     model = path(_three_state_cycle())
     result, *_ = _fitted(model, CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
-    assert result == ("error", "ValueError", CYCLE_FIT_ZERO_TEXT, True)
+    assert result == ("error", "NumericalError", CYCLE_FIT_ZERO_TEXT, True)
     assert (_count(kernel_calls, "estep_log") > 0) == (
         path is not per_sequence
     )

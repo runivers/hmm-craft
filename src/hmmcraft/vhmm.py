@@ -21,7 +21,7 @@ from .base import (
     _over_row_totals,
 )
 from .hmm import COVARIANCE_TYPES
-from .stats import _log_multivariate_normal_density_full
+from .stats import _log_multivariate_normal_density_full, _uncounted
 from .utils import fill_covars
 
 _log = logging.getLogger(__name__)
@@ -131,10 +131,13 @@ def _unusable_full_scales(scale_posterior, dof_posterior):
             continue
         with np.errstate(all="ignore"):
             try:
-                # The density's own factorization, retry included.
-                _log_multivariate_normal_density_full(
-                    origin, origin, covar[None]
-                )
+                # The density's own factorization, retry included; a
+                # verdict, not a covariance of the model's E-step, so not
+                # counted in n_covars_regularized_.
+                with _uncounted():
+                    _log_multivariate_normal_density_full(
+                        origin, origin, covar[None]
+                    )
             except ValueError:
                 pass
             else:
@@ -259,6 +262,11 @@ class VariationalCategoricalHMM(BaseCategoricalHMM, VariationalBaseHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     emissionprob_prior_ : array, shape (n_components, n_features)
         Prior estimatate of emitting a given symbol when in each state.
@@ -593,6 +601,11 @@ class VariationalGaussianHMM(BaseGaussianHMM, VariationalBaseHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     means_prior_: array, shape (n_components, n_features)
         Prior estimates for the mean of each state.

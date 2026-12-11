@@ -59,6 +59,11 @@ What differs from hmmlearn 0.3.3
   probability of each chosen state, not the sum of the probabilities.
 * ``state_occupancy_``: after ``fit``, the expected number of samples in each
   state, for every model.
+* ``stop_reason_``: after ``fit``, why its iterations ended (tolerance,
+  iteration cap, a decrease, or the monitor's own rule).
+* ``n_covars_regularized_``: after ``fit`` of a ``GaussianHMM`` or ``GMMHMM``,
+  how many times a covariance matrix could be factored only with ``1e-7``
+  added to its diagonal; the predictions log it.
 * ``GaussianHMM(covars_floor=...)``: a floor on the covariances after every
   M-step. The default, ``None``, applies none and gives hmmlearn 0.3.3's fit.
 * ``n_threads``: every model's ``fit`` can compute the sequences of each
@@ -133,11 +138,12 @@ What differs from hmmlearn 0.3.3
   covariances that every prediction refuses, and a ``diag`` or ``spherical``
   fit variances that are not positive; a fit that went on could return NaN
   parameters. ``DIFFERENCES.md`` gives the condition.
-* ``fit`` raises ``ValueError`` when a parameter that its last M-step
-  updated holds NaN or an infinity, naming the parameter and the iteration;
-  hmmlearn 0.3.3 returned the model with it. No fitted value changes: a fit
-  whose parameters are finite after its last M-step returns as before,
-  whatever its earlier iterations. ``DIFFERENCES.md`` gives the cases.
+* ``fit`` raises ``NumericalError``, a ``ValueError``, when a parameter that
+  its last M-step updated holds NaN or an infinity, naming the parameter and
+  the iteration; hmmlearn 0.3.3 returned the model with it. No fitted value
+  changes: a fit whose parameters are finite after its last M-step returns
+  as before, whatever its earlier iterations. ``DIFFERENCES.md`` gives the
+  cases.
 * ``normalize(a, axis=0)`` gives zeros, not NaN, for a slice that sums to
   zero.
 * ``lengths`` must be a one-dimensional array of positive integers; anything

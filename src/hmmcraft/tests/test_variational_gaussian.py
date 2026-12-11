@@ -1349,6 +1349,25 @@ def test_unusable_full_scales_reports_nothing(name, state):
             )
 
 
+def test_unusable_full_scales_records_no_covariance():
+    """
+    The verdict factors with the density, whose retry factors a scale of
+    zeros with ``1e-7`` added, and records nothing under an active
+    collector: the verdict is not counted. The same call outside it
+    records the matrix.
+    """
+    scale = np.zeros((1, 2, 2))
+    with hmm_stats._counting() as collector:
+        unusable = vhmm._unusable_full_scales(scale, np.array([5.0]))
+    assert unusable.tolist() == [False]
+    assert collector.seen == set()
+    with hmm_stats._counting() as collector:
+        hmm_stats._log_multivariate_normal_density_full(
+            np.zeros((1, 2)), np.zeros((1, 2)), scale / 5.0
+        )
+    assert collector.seen == {(0,)}
+
+
 def test_determinant_sign_of_every_matrix_of_minus_one_zero_and_one():
     """
     Every 3 x 3 matrix of -1, 0 and 1 has the sign of its determinant as

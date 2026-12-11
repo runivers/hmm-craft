@@ -1,3 +1,4 @@
+import contextlib
 import sys
 import warnings
 from typing import Any
@@ -12,6 +13,7 @@ from hmmcraft import (
     _emissionsc,  # pyright: ignore[reportAttributeAccessIssue] C++
     stats,
 )
+from hmmcraft.exceptions import NumericalError
 from hmmcraft.hmm import GMMHMM, GaussianHMM
 
 from . import scipy_linalg_converting_by_hand, value_bytes
@@ -118,8 +120,10 @@ def _full_as_written(X, means, covars, min_covar=1.0e-7):
     """The full log-density as the package wrote it before it could hold
     factors; with ``_tied_as_written``, the reference the held factors must
     reproduce as bytes, with their warnings and errors. It is not edited
-    with the package; it calls ``linalg`` through the module, so a test that
-    replaces ``linalg.cholesky`` replaces it here too."""
+    with the package, apart from the class of the error it raises when a
+    covariance does not factor (``NumericalError`` since that class was
+    added); it calls ``linalg`` through the module, so a test that replaces
+    ``linalg.cholesky`` replaces it here too."""
     _, nf = means.shape
     log_prob = []
     for _c, (mu, cv) in enumerate(zip(means, covars, strict=False)):
@@ -133,7 +137,7 @@ def _full_as_written(X, means, covars, min_covar=1.0e-7):
                     cv + min_covar * np.eye(nf), lower=True
                 )
             except linalg.LinAlgError as err:
-                raise ValueError(
+                raise NumericalError(
                     "'covars' must be symmetric, positive-definite"
                 ) from err
 
@@ -376,26 +380,32 @@ def _outcome_in_state(state, function, *args):
     return outcome, handled
 
 
+@pytest.mark.parametrize(
+    "collector", [False, True], ids=["no collector", "collector active"]
+)
 @pytest.mark.parametrize("state", FACTOR_STATES, ids=FACTOR_STATE_IDS)
 @pytest.mark.parametrize("layout", FACTOR_LAYOUTS)
 @pytest.mark.parametrize(
     "name, covariance_type", FACTOR_CASE_ROWS, ids=FACTOR_CASE_IDS
 )
 def test_densities_with_held_factors_equal_the_lines_as_written(
-    monkeypatch, name, covariance_type, layout, state
+    monkeypatch, name, covariance_type, layout, state, collector
 ):
     """The full and tied log-densities, given the factors ``_covar_factors``
     holds, give the values, the error and its text, the warnings and the
     error handler's calls of the lines they replace, in every error state
-    and whatever the memory order of the factor scipy returns. scipy is
-    given each float16 or long double array converted by hand as scipy
-    converts it, which the package does and the lines as written do not."""
+    and whatever the memory order of the factor scipy returns, whether or
+    not a collector records the covariances factored with ``min_covar``.
+    scipy is given each float16 or long double array converted by hand as
+    scipy converts it, which the package does and the lines as written do
+    not."""
     _factor_layout(monkeypatch, layout)
     scipy_linalg_converting_by_hand(monkeypatch)
     X, means, covars, _ = _factor_inputs(name, covariance_type)
-    got = _outcome_in_state(
-        state, _with_held_factors(covariance_type), X, means, covars
-    )
+    with stats._counting() if collector else contextlib.nullcontext():
+        got = _outcome_in_state(
+            state, _with_held_factors(covariance_type), X, means, covars
+        )
     want = _outcome_in_state(
         state, _AS_WRITTEN[covariance_type], X, means, covars
     )
@@ -483,7 +493,7 @@ def test_a_covariance_that_does_not_factor_raises_from_the_cholesky_error(
     covariance_type,
 ):
     """The full and tied densities refuse a covariance that does not factor
-    even with ``min_covar`` added, with a ValueError caused by scipy's
+    even with ``min_covar`` added, with a NumericalError caused by scipy's
     LinAlgError."""
     X, means, covars = _covar([[1.0, 2.0], [2.0, 1.0]])(covariance_type)
     with pytest.raises(
@@ -492,8 +502,142 @@ def test_a_covariance_that_does_not_factor_raises_from_the_cholesky_error(
         stats.log_multivariate_normal_density(
             X, means, covars, covariance_type
         )
+    assert type(raised.value) is NumericalError
     assert isinstance(raised.value.__cause__, linalg.LinAlgError)
     assert raised.value.__context__ is raised.value.__cause__
+
+
+# The covariances factored with min_covar added, recorded for fit's count.
+
+
+def _zeros_at_state_1(covariance_type):
+    """Inputs whose state 1 covariance (tied: the covariance) is zeros,
+    which factors only with ``min_covar`` added."""
+    return _covar(0.0)(covariance_type)
+
+
+def _density(covariance_type):
+    return lambda X, means, covars: stats.log_multivariate_normal_density(
+        X, means, covars, covariance_type
+    )
+
+
+def _factors(covariance_type):
+    return lambda X, means, covars: stats._covar_factors(
+        means, covars, covariance_type
+    )
+
+
+def _in_state_2(function):
+    def call(X, means, covars):
+        with stats._matrices_of(2):
+            return function(X, means, covars)
+
+    return call
+
+
+# name: (covariance type, the call, the keys it records)
+RECORDED = {
+    "full": ("full", _density("full"), {(1,)}),
+    "tied": ("tied", _density("tied"), {(0,)}),
+    "full, held factors": ("full", _factors("full"), {(1,)}),
+    "tied, held factors": ("tied", _factors("tied"), {(0,)}),
+    "full, the density with held factors": (
+        "full",
+        _with_held_factors("full"),
+        {(1,)},
+    ),
+    "tied, the density with held factors": (
+        "tied",
+        _with_held_factors("tied"),
+        {(0,)},
+    ),
+    "full, state 2 of a mixture": (
+        "full",
+        _in_state_2(_density("full")),
+        {(2, 1)},
+    ),
+    "tied, state 2 of a mixture": (
+        "tied",
+        _in_state_2(_factors("tied")),
+        {(2, 0)},
+    ),
+}
+
+
+@pytest.mark.parametrize("state", FACTOR_STATES, ids=FACTOR_STATE_IDS)
+@pytest.mark.parametrize("name", list(RECORDED))
+def test_a_covariance_factored_with_min_covar_is_recorded_by_its_index(
+    name, state
+):
+    """Under a collector, each covariance the density or ``_covar_factors``
+    factors only with ``min_covar`` added is recorded once by its index:
+    the state's for ``full``, 0 for the one ``tied`` matrix every state
+    reads, after the state of a mixture when one is set. The prefix is put
+    back after the mixture's state."""
+    covariance_type, call, keys = RECORDED[name]
+    X, means, covars = _zeros_at_state_1(covariance_type)
+    with stats._counting() as collector, np.errstate(**state):
+        call(X, means, covars)
+        assert collector.prefix == ()
+    assert collector.seen == keys
+
+
+@pytest.mark.parametrize(
+    "value, error",
+    [
+        ([[1.0, 2.0], [2.0, 1.0]], NumericalError),
+        (np.nan, ValueError),
+    ],
+    ids=["not positive definite", "NaN"],
+)
+@pytest.mark.parametrize("covariance_type", ["full", "tied"])
+def test_a_covariance_that_is_not_factored_is_not_recorded(
+    covariance_type, value, error
+):
+    """A covariance the retry does not factor raises and is not recorded,
+    nor is a NaN covariance, which scipy refuses before any retry."""
+    X, means, covars = _covar(value)(covariance_type)
+    with stats._counting() as collector, pytest.raises(error):
+        stats.log_multivariate_normal_density(
+            X, means, covars, covariance_type
+        )
+    assert collector.seen == set()
+
+
+def test_without_a_collector_nothing_is_recorded():
+    """Without a collector the density, the factors, a mixture's state and
+    the uncounted block run as before and record nothing."""
+    assert stats._REGULARIZED.get() is None
+    for covariance_type in ("full", "tied"):
+        X, means, covars = _zeros_at_state_1(covariance_type)
+        with stats._matrices_of(1), stats._uncounted():
+            got = _density(covariance_type)(X, means, covars)
+            assert stats._covar_factors(means, covars, covariance_type)
+        assert np.isfinite(got).all()
+    assert stats._REGULARIZED.get() is None
+
+
+def test_uncounted_and_nested_collectors_restore_the_one_before():
+    """``_uncounted`` hides the active collector and puts it back; a nested
+    collector records alone and puts back the outer one; a mixture's
+    state put back the prefix before it."""
+    X, means, covars = _zeros_at_state_1("full")
+    with stats._counting() as outer:
+        with stats._uncounted():
+            assert stats._REGULARIZED.get() is None
+            _density("full")(X, means, covars)
+        assert stats._REGULARIZED.get() is outer
+        with stats._counting(prediction=True) as inner:
+            with stats._matrices_of(3), stats._matrices_of(4):
+                _density("full")(X, means, covars)
+            assert inner.prefix == ()
+        assert stats._REGULARIZED.get() is outer
+    assert stats._REGULARIZED.get() is None
+    assert outer.seen == set()
+    assert not outer.prediction
+    assert inner.prediction
+    assert inner.seen == {(4, 1)}
 
 
 # The diag and spherical log-densities: a C++ loop for the arrays it is proven

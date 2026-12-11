@@ -13,7 +13,9 @@ from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
+    Concatenate,
     Generic,
+    ParamSpec,
     Self,
     TypeVar,
     cast,
@@ -34,6 +36,8 @@ from . import (
     _utils,
 )
 from . import _kl_divergence as _kl
+from .exceptions import NumericalError
+from .stats import _REGULARIZED, _RETRY_MIN_COVAR, _counting, _Regularized
 from .utils import log_normalize, normalize
 
 _log = logging.getLogger(__name__)
@@ -70,14 +74,14 @@ def _raise_unless_finite(log_prob, underflow):
     Raise when *log_prob* is not finite after an underflow.
 
     *log_prob* is the log-probability the log functions give a sequence whose
-    scaled forward pass raised *underflow*. For -inf, raise a ValueError saying
-    the sequence has probability zero, caused by *underflow*; otherwise raise
-    *underflow* again. Do nothing when *underflow* is None.
+    scaled forward pass raised *underflow*. For -inf, raise a NumericalError
+    saying the sequence has probability zero, caused by *underflow*;
+    otherwise raise *underflow* again. Do nothing when *underflow* is None.
     """
     if underflow is None or np.isfinite(log_prob):
         return
     if log_prob == -np.inf:
-        raise ValueError(_ZERO_PROBABILITY) from underflow
+        raise NumericalError(_ZERO_PROBABILITY) from underflow
     raise underflow
 
 
@@ -97,11 +101,11 @@ def _raise_naming_the_sequence(error, underflow, index):
     *underflow*; otherwise return.
     """
     if (
-        type(error) is ValueError
+        type(error) is NumericalError
         and error.__cause__ is underflow
         and str(error) == _ZERO_PROBABILITY
     ):
-        raise ValueError(_zero_probability_message(index)) from underflow
+        raise NumericalError(_zero_probability_message(index)) from underflow
 
 
 def _sums_to_1(s):
@@ -150,6 +154,52 @@ def _warn_kept_rows(name, states, iteration):
         name,
         states,
     )
+
+
+def _warn_regularized_fit(n):
+    """Log that a fit factored *n* covariances with a retry's ``min_covar``."""
+    _log.warning(
+        "fit: %d times a covariance matrix could not be factored and was "
+        "used with %g added to its diagonal (once per matrix and E-step); "
+        "see n_covars_regularized_.",
+        n,
+        _RETRY_MIN_COVAR,
+    )
+
+
+_S = TypeVar("_S")
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _logs_regularized(
+    method: Callable[Concatenate[_S, _P], _R],
+) -> Callable[Concatenate[_S, _P], _R]:
+    """
+    Make a prediction log the covariances it factored with ``min_covar``.
+
+    The density's retry adds ``min_covar``; each matrix counts once. One
+    record when the outermost prediction returns, none when it raises; a
+    prediction it calls joins its count. Nothing is written on the model.
+    """
+
+    @functools.wraps(method)
+    def logged(self: _S, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        active = _REGULARIZED.get()
+        if active is not None and active.prediction:
+            return method(self, *args, **kwargs)
+        with _counting(prediction=True) as collector:
+            result = method(self, *args, **kwargs)
+        if collector.seen:
+            _log.warning(
+                "%d of the model's covariance matrices could not be factored "
+                "and were used with %g added to their diagonal.",
+                len(collector.seen),
+                _RETRY_MIN_COVAR,
+            )
+        return result
+
+    return logged
 
 
 def _filtered_log(fwdlattice):
@@ -400,7 +450,9 @@ class ConvergenceMonitor:
     ``verbose``, so values set with ``set_params`` are used; a monitor
     assigned to ``monitor_`` is used as it is. A value set directly on the
     monitor the constructor built is replaced by the model's at the next
-    fit; to keep values of its own, assign a new monitor.
+    fit; to keep values of its own, assign a new monitor. When a monitor
+    whose class redefines ``converged`` stops the loop, the model's
+    ``stop_reason_`` is ``"monitor"``.
 
     >>> from hmmcraft.base import ConvergenceMonitor
     >>> from hmmcraft import hmm
@@ -478,8 +530,7 @@ class ConvergenceMonitor:
             print(message, file=sys.stderr)
 
         # Allow for some wiggleroom based on precision.
-        precision = np.finfo(float).eps ** (1 / 2)
-        if self.history and (log_prob - self.history[-1]) < -precision:
+        if self.history and (log_prob - self.history[-1]) < -_DECREASE_MARGIN:
             delta = log_prob - self.history[-1]
             _log.warning(
                 f"Model is not converging.  Current: {log_prob}"
@@ -504,6 +555,40 @@ class ConvergenceMonitor:
             len(self.history) >= 2
             and self.history[-1] - self.history[-2] < self.tol
         )
+
+
+# A fall larger than this is a decrease: ConvergenceMonitor.report warns of
+# it, and fit's stop_reason_ names it.
+_DECREASE_MARGIN = np.finfo(float).eps ** (1 / 2)
+
+
+def _stop_reason(monitor, converged):
+    """
+    Why fit's iterations ended: the value of ``stop_reason_``.
+
+    ``converged`` is whether the loop broke on ``monitor.converged``.
+    Without a break the iterations ran out: ``"n_iter"``. A monitor whose
+    class redefines ``converged``, or has none, gives ``"monitor"``. With
+    the package's rule, a last gain under ``tol`` gives ``"decrease"`` for
+    a fall of more than ``_DECREASE_MARGIN``, else ``"tol"``; otherwise the
+    loop stopped at ``n_iter``.
+    """
+    if not converged:
+        return "n_iter"
+    if getattr(type(monitor), "converged", None) is not (
+        ConvergenceMonitor.converged
+    ):
+        return "monitor"
+    history = monitor.history
+    if len(history) >= 2:
+        # converged stops at the iteration count before it subtracts, so
+        # this difference can raise a flag the loop never raised (-inf
+        # minus -inf): computed and compared quietly.
+        with np.errstate(all="ignore"):
+            delta = history[-1] - history[-2]
+            if delta < monitor.tol:
+                return "decrease" if delta < -_DECREASE_MARGIN else "tol"
+    return "n_iter"
 
 
 _T = TypeVar("_T")
@@ -574,6 +659,11 @@ class _AbstractHMM(BaseEstimator):
     startprob_: ClassVar[_ConvertedAttribute[np.ndarray]]
     transmat_: ClassVar[_ConvertedAttribute[np.ndarray]]
     monitor_: ConvergenceMonitor
+    stop_reason_: str
+    n_covars_regularized_: int
+    # Whether fit sets n_covars_regularized_: the classes whose E-step reads
+    # full and tied covariances through the density (stats._counting).
+    _counts_regularized: ClassVar[bool] = False
 
     if TYPE_CHECKING:
         # Defined by the subclasses (BaseHMM, VariationalBaseHMM).
@@ -694,6 +784,7 @@ class _AbstractHMM(BaseEstimator):
             ):
                 setattr(self, name, value)
 
+    @_logs_regularized
     def score_samples(self, X, lengths=None):
         """
         Compute the log probability under the model and compute posteriors.
@@ -703,8 +794,9 @@ class _AbstractHMM(BaseEstimator):
         sample of its sequence, the samples after it included. A sequence
         the model gives probability zero (log-probability ``-inf``) logs one
         warning per call on the ``hmmcraft.base`` logger, and its posteriors
-        are NaN; with ``implementation="scaling"`` it raises ValueError
-        instead, naming the first such sequence by its index.
+        are NaN; with ``implementation="scaling"`` it raises
+        :class:`~hmmcraft.exceptions.NumericalError` instead, naming the
+        first such sequence by its index.
 
         Parameters
         ----------
@@ -739,6 +831,7 @@ class _AbstractHMM(BaseEstimator):
         """
         return self._score(X, lengths, compute_posteriors=True)
 
+    @_logs_regularized
     def score(self, X, lengths=None):
         """
         Compute the log probability under the model.
@@ -920,6 +1013,7 @@ class _AbstractHMM(BaseEstimator):
             sub_state_sequences.append(np.argmax(sub_posteriors, axis=1))
         return log_prob, np.concatenate(sub_state_sequences)
 
+    @_logs_regularized
     def decode(self, X, lengths=None, algorithm=None):
         """
         Find the state of each sample in ``X`` with the chosen decoder.
@@ -934,7 +1028,8 @@ class _AbstractHMM(BaseEstimator):
         is decoded on its own. A sequence the model gives probability zero
         (log-probability ``-inf``) logs one warning per call on the
         ``hmmcraft.base`` logger, and its states are undefined; with "map"
-        and ``implementation="scaling"`` it raises ValueError instead.
+        and ``implementation="scaling"`` it raises
+        :class:`~hmmcraft.exceptions.NumericalError` instead.
 
         Parameters
         ----------
@@ -1005,6 +1100,7 @@ class _AbstractHMM(BaseEstimator):
             _warn_zero_probability(zero, len(sub_Xs))
         return log_prob, np.concatenate(sub_state_sequences)
 
+    @_logs_regularized
     def predict(self, X, lengths=None):
         """
         Find the state of each sample in ``X`` with the model's decoder.
@@ -1036,6 +1132,7 @@ class _AbstractHMM(BaseEstimator):
         _, state_sequence = self.decode(X, lengths)
         return state_sequence
 
+    @_logs_regularized
     def predict_proba(self, X, lengths=None, *, filtered=False):
         """
         Compute the posterior probability for each state in the model.
@@ -1171,6 +1268,38 @@ class _AbstractHMM(BaseEstimator):
         model as it is at that ``fit``, are kept apart from the
         parameters.
 
+        When ``fit`` returns, ``stop_reason_`` says why its iterations
+        ended, read from ``monitor_``: ``"tol"`` when the last value of
+        ``monitor_.history`` minus the one before it is less than the
+        monitor's own ``tol``, ``"decrease"`` when that difference is also
+        a fall of more than the square root of float64's machine epsilon
+        (2**-26, the margin below which
+        :meth:`ConvergenceMonitor.report` logs no warning), ``"n_iter"``
+        when the iterations ran out without either, and ``"monitor"`` when
+        a monitor whose class redefines ``converged`` stopped the loop. At
+        the last iteration the tolerance wins: a gain under ``tol`` there
+        gives ``"tol"`` or ``"decrease"``. For a variational model the
+        values are the lower bound. ``monitor_.iter`` holds the number of
+        iterations run. ``fit`` removes ``stop_reason_`` once it has
+        accepted ``n_components``, ``X`` and ``lengths``, and sets it only
+        when it returns.
+
+        A ``"full"`` or ``"tied"`` covariance that cannot be factored
+        (Cholesky) is used with ``1e-7`` added to its diagonal. When ``fit``
+        returns, a :class:`~hmmcraft.hmm.GaussianHMM` or
+        :class:`~hmmcraft.hmm.GMMHMM` holds in ``n_covars_regularized_``
+        how many times that happened, each covariance matrix counted once
+        per E-step however many sequences read it (0 for ``"spherical"``
+        and ``"diag"``), and ``fit`` logs one warning on the
+        ``hmmcraft.base`` logger when it is not 0. ``fit`` removes and sets
+        it as it does ``stop_reason_``. Whether a matrix singular up to
+        rounding can be factored depends on the LAPACK library, so the
+        count can differ between platforms for such a matrix. The
+        predictions (:meth:`score`, :meth:`score_samples`, :meth:`decode`,
+        :meth:`predict`, :meth:`predict_proba` and the information criteria)
+        set no attribute: each call that used such a covariance logs one
+        warning naming how many of the model's matrices it was.
+
         Parameters
         ----------
         X : array-like, shape (n_samples, n_features)
@@ -1193,21 +1322,27 @@ class _AbstractHMM(BaseEstimator):
             than the model's number of features, and for the multinomial
             and Poisson models a count that is not a non-negative whole
             number.
-
+        hmmcraft.exceptions.NumericalError
             If a parameter that the last M-step updated holds NaN or an
             infinity. The message names the parameter that was first not
             finite since the M-steps last left every one finite, and the
             iteration; the model holds the parameters and ``monitor_`` as
-            the loop left them. When the E-step before the M-step that
-            first left such a value gave a sequence probability zero
-            (log-probability ``-inf``), the message names that iteration and
-            the first such sequence by its index. A fit whose parameters are
-            finite after its last M-step returns, whatever its earlier
-            iterations. When an E-step raises ``ValueError`` after the
-            M-step before it left such a value, ``fit`` raises this error
-            from it, naming the iteration of that E-step; any other error
-            raised before the loop ends, such as the ``FloatingPointError``
-            of ``np.errstate(all="raise")``, is raised there.
+            the loop left them. When the E-step that ran before the M-step
+            it names, in the same iteration, gave a sequence probability
+            zero (log-probability ``-inf``), the message names that
+            iteration and the first such sequence by its index. A fit whose
+            parameters are finite after its last M-step returns, whatever
+            its earlier iterations. When an E-step raises ``ValueError``
+            after the M-step before it left such a value, ``fit`` raises
+            this error from it, naming the iteration of that E-step; any
+            other error raised before the loop ends, such as the
+            ``FloatingPointError`` of ``np.errstate(all="raise")``, is
+            raised there.
+
+            Also if a covariance cannot be factored and, with
+            ``implementation="scaling"``, if a sequence has probability zero
+            under the model, as :class:`~hmmcraft.exceptions.NumericalError`
+            lists.
         """
         # Refuse an invalid number of states before anything is computed
         # or written.
@@ -1223,8 +1358,12 @@ class _AbstractHMM(BaseEstimator):
         if lengths is None:
             lengths = np.asarray([X.shape[0]])
 
-        # A fit that runs no EM iteration must not keep an earlier fit's value.
+        # No value of an earlier fit is kept: a fit that runs no EM iteration
+        # sets no state_occupancy_, and a fit that raises no stop_reason_ and
+        # no n_covars_regularized_.
         vars(self).pop("state_occupancy_", None)
+        vars(self).pop("stop_reason_", None)
+        vars(self).pop("n_covars_regularized_", None)
         saved = {
             name: vars(self).get(name, _ABSENT)
             for name in self._derived_from_X
@@ -1241,6 +1380,11 @@ class _AbstractHMM(BaseEstimator):
         # Until the first M-step a raise is a refused fit: what the start
         # derived from X is put back.
         mstep_ran = False
+        # Whether the loop broke on the monitor's converged.
+        converged = False
+        # The covariances each E-step factored with a retry's min_covar,
+        # each matrix once per E-step, summed.
+        regularized = 0
         try:
             self._init(X, lengths)
             self._check()
@@ -1268,6 +1412,10 @@ class _AbstractHMM(BaseEstimator):
                 # the index of each sequence it gives a log-probability of
                 # -inf.
                 vars(self)["_estep_zero"] = zeros = []
+                # A collector of this E-step alone: every block, sequence and
+                # recomputation records into one set.
+                counted = _Regularized()
+                token = _REGULARIZED.set(counted)
                 try:
                     stats, curr_logprob = self._do_estep(X, lengths)
                 except ValueError as exc:
@@ -1277,7 +1425,7 @@ class _AbstractHMM(BaseEstimator):
                     # values, is raised as it is.
                     if first is None or last is None:
                         raise
-                    raise ValueError(
+                    raise NumericalError(
                         _non_finite_fit_message(
                             first,
                             last,
@@ -1287,7 +1435,9 @@ class _AbstractHMM(BaseEstimator):
                         )
                     ) from exc
                 finally:
+                    _REGULARIZED.reset(token)
                     vars(self).pop("_estep_zero", None)
+                regularized += len(counted.seen)
 
                 # Compute lower bound before updating model parameters
                 lower_bound = self._compute_lower_bound(curr_logprob)
@@ -1314,17 +1464,23 @@ class _AbstractHMM(BaseEstimator):
                         zero = zeros[0] if zeros else None
                 self.monitor_.report(lower_bound)
                 if self.monitor_.converged:
+                    converged = True
                     break
         except BaseException:
             if not mstep_ran:
                 self._restore_derived_from_X(saved)
             raise
         if first is not None and last is not None:
-            raise ValueError(
+            raise NumericalError(
                 _non_finite_fit_message(
                     first, last, self._non_finite_hint(first[0]), zero=zero
                 )
             )
+        self.stop_reason_ = _stop_reason(self.monitor_, converged)
+        if self._counts_regularized:
+            self.n_covars_regularized_ = regularized
+            if regularized:
+                _warn_regularized_fit(regularized)
         return self
 
     def _fit_scaling(self, X):
@@ -2223,6 +2379,10 @@ class BaseHMM(_AbstractHMM):
     state_occupancy_ : array, shape (n_components, )
         Expected number of samples in each state: the posteriors of the last
         E-step of :meth:`fit`, summed over all samples.
+    stop_reason_ : str
+        Why the iterations of the last :meth:`fit` ended: ``"tol"``,
+        ``"decrease"``, ``"n_iter"`` or ``"monitor"``, as :meth:`fit`
+        describes; ``monitor_.iter`` is the number run.
 
     Notes
     -----
@@ -2507,6 +2667,7 @@ class BaseHMM(_AbstractHMM):
             )
         self._check_sum_1("transmat_")
 
+    @_logs_regularized
     def aic(self, X, lengths=None):
         """
         Akaike information criterion for the current model on the input X.
@@ -2531,6 +2692,7 @@ class BaseHMM(_AbstractHMM):
         n_params = sum(self._get_n_fit_scalars_per_param().values())
         return -2 * self.score(X, lengths=lengths) + 2 * n_params
 
+    @_logs_regularized
     def bic(self, X, lengths=None):
         """
         Bayesian information criterion for the current model on the input X.

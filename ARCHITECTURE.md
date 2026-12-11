@@ -15,6 +15,7 @@ disagree.
 | `src/hmmcraft/vhmm.py` | the two variational models: `VariationalCategoricalHMM`, `VariationalGaussianHMM` |
 | `src/hmmcraft/utils.py` | public helpers: `normalize`, `log_normalize`, `fill_covars` |
 | `src/hmmcraft/stats.py` | `log_multivariate_normal_density` for the four covariance types |
+| `src/hmmcraft/exceptions.py` | `NumericalError`, the `ValueError` of a numerical failure |
 | `src/hmmcraft/_utils.py`, `_kl_divergence.py` | private helpers; the KL divergences of the variational lower bound |
 | `ext/_hmmc.cpp` | the C++ kernel, built by `setup.py` with pybind11 as `hmmcraft._hmmc` |
 | `ext/_emissionsc.cpp` | emission loops in C++, built by `setup.py` with pybind11 as `hmmcraft._emissionsc` |
@@ -62,8 +63,12 @@ sequence, one after another; `lengths` gives the length of each, a positive
 integer. `fit` first refuses an `n_components` less than 1, then passes `X`
 and `lengths` to `_utils.split_X_lengths`, which raises `ValueError` for any
 other entry and for a total that is not the number of samples, so no start is
-computed from invalid `lengths`. After `_init`, `_check` and `_store_checked`,
-and before the first E-step, `_check_X` checks `X` against the model. If one
+computed from invalid `lengths`. It then removes the `state_occupancy_`,
+`stop_reason_` and `n_covars_regularized_` an earlier fit left: a fit that
+runs no iteration sets no `state_occupancy_`, and a fit that raises sets no
+`stop_reason_` and no `n_covars_regularized_`. After
+`_init`, `_check` and `_store_checked`, and before the first E-step, `_check_X`
+checks `X` against the model. If one
 of these four raises, or anything after them before the first M-step (the
 monitor, `_set_missing_estimates`, the first E-step), `fit` puts back what its
 start derived from `X`, as the class lists it in `_derived_from_X`:
@@ -100,8 +105,8 @@ flowchart TD
     R --> G{"ConvergenceMonitor:<br/>n_iter reached, or gain below tol?"}
     G -- no --> D
     G -- yes --> N{"a value of the last<br/>M-step not finite?"}
-    N -- no --> H["return self"]
-    N -- yes --> V["raise ValueError"]
+    N -- no --> H["stop_reason_, n_covars_regularized_,<br/>return self"]
+    N -- yes --> V["raise NumericalError"]
     D -- "ValueError after a value not finite" --> V
 ```
 
@@ -113,8 +118,8 @@ assigned is skipped. The test is the comparison `_check_finite` makes, so it
 sets no floating-point flag. Nothing is raised inside the loop for the values
 themselves: a value can be infinite after one M-step and finite after the
 next, and such a fit returns. When the last M-step left a value that is not
-finite, `fit` raises `ValueError` after the loop, naming the value that was
-first not finite since the M-steps last left every one finite, with its
+finite, `fit` raises `NumericalError` after the loop, naming the value that
+was first not finite since the M-steps last left every one finite, with its
 iteration, and the first such value after the last M-step; `_non_finite_hint`
 may add a sentence. An E-step that raises `ValueError` after the last M-step
 left a value that is not finite ends the fit with that error, raised from the
@@ -126,6 +131,18 @@ sequence by its index, before the hint: `fit` gives each E-step an empty
 list, `_estep_zero`, to which `_estep_sequence` appends the index of each
 sequence of log-probability -inf, and keeps the first index of that
 iteration's list.
+
+A loop that breaks on the monitor's `converged` records it in a flag. Just
+before `return self`, after the check of the last M-step's values, `fit` sets
+`stop_reason_` from that flag and `monitor_` (`_stop_reason`): `"n_iter"`
+without a break; `"monitor"` when the monitor's class redefines `converged`;
+otherwise, when the last gain of `monitor_.history` is below the monitor's
+`tol`, `"decrease"` for a fall of more than `_DECREASE_MARGIN` (2**-26, the
+margin of `ConvergenceMonitor.report`'s warning) and `"tol"` for any other,
+and `"n_iter"` when it is not. The difference is taken in the error state
+`all="ignore"`: at the iteration count `converged` returns before it
+subtracts, so two values of -inf there must raise no flag. The helper only
+reads the monitor; no fitted value depends on it.
 
 An M-step that normalizes rows (`transmat_` in `BaseHMM._do_mstep`,
 `emissionprob_` in `CategoricalHMM`'s) calls `_normalize_rows`. It gives a
@@ -217,13 +234,13 @@ instead (`_fit_log`): its statistics are accumulated with the log accumulator,
 selected by the private class attribute `_accumulate_as_log`, which
 `_do_estep` sets on the instance for that one call and deletes after it. When
 the log forward pass gives the sequence a log-likelihood of minus infinity, a
-`ValueError` whose message starts with the same words and says the sequence
-has probability zero is raised before the backward pass, with the original
-error as its cause (`_raise_unless_finite`); a NaN raises the original error
-again. The hooks are given one sequence, so the caller, which knows its index
-in `lengths`, raises that error again naming the index, with the same cause
-(`_raise_naming_the_sequence`, called by `_estep_sequence` and by
-`_score_scaling` for the predictions). One warning is logged per E-step in
+`NumericalError` whose message starts with the same words and says the
+sequence has probability zero is raised before the backward pass, with the
+original error as its cause (`_raise_unless_finite`); a NaN raises the
+original error again. The hooks are given one sequence, so the caller, which
+knows its index in `lengths`, raises that error again naming the index, with
+the same cause (`_raise_naming_the_sequence`, called by `_estep_sequence` and
+by `_score_scaling` for the predictions). One warning is logged per E-step in
 which a sequence fell back. The other sequences are computed as before, in
 `lengths` order. In a block, `estep_scaling` flags such a sequence instead
 of raising; `_do_estep` then calls `forward_scaling` on that sequence's
@@ -268,6 +285,29 @@ sequence-by-sequence E-step and the predictions factor at each call.
 `tests/test_stats.py` compares the density with and without kept factors as
 bytes, with its warnings and errors; `tests/test_emissions.py` compares a
 `GMMHMM` state's weighted densities with and without them in the same way.
+
+A covariance that `scipy.linalg.cholesky` refuses is factored again with
+`1e-7` (`stats._RETRY_MIN_COVAR`) added to its diagonal
+(`_cholesky_log_det`). When that retry returns, the covariance's key goes
+into the collector held by the context variable `stats._REGULARIZED`, if one
+is active: a set insert after the factorization, so the factor, the
+log-determinant and every floating-point report are those of a call without
+a collector. The key is the matrix's index in the call, 0 for the one `tied`
+matrix that every state reads, after a `GMMHMM` state set by
+`stats._matrices_of` in the loops over states (`_mixture_log_likelihoods`,
+`_accumulate_sufficient_statistics`, `GMMHMM._compute_estep_factors`). `fit`
+puts a new collector around each `_do_estep` call and adds the size of its
+set, so each matrix counts once per E-step whether it was factored by
+`_covar_factors`, by the density for each block or sequence, or again after
+a block that reported; the block and the sequence-by-sequence E-steps give
+the same count. A `GaussianHMM` or `GMMHMM` (`_counts_regularized`) stores
+the sum in `n_covars_regularized_` and logs one warning when it is not 0.
+The predictions (`score`, `score_samples`, `decode`, `predict`,
+`predict_proba`, `aic`, `bic`) are wrapped by `base._logs_regularized`: the
+outermost call holds a collector, the calls it makes add to it, and one
+warning is logged when it returns with any key; nothing is written on the
+model. `vhmm._unusable_full_scales` calls the density for a verdict inside
+`stats._uncounted`, so the verdict is never counted.
 
 The five attributes the E-step sets on the instance while it runs
 (`_ESTEP_ATTRIBUTES`: `_estep_values`, `_estep_factors`, `_accumulate_as_log`,

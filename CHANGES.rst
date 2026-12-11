@@ -15,12 +15,16 @@ Unreleased
   ``covars_`` of a ``GaussianHMM`` or ``VariationalGaussianHMM`` set to one; both returned ``None``.
 - Changed: ``fit`` names a parameter not finite if the next E-step raises; errors name a sequence of
   probability zero; ``fit`` raising before any M-step drops ``X``'s row totals; see DIFFERENCES.md.
+- Added: ``exceptions.NumericalError``, a ``ValueError`` raised on a numerical failure; ``fit`` sets
+  ``stop_reason_`` (why EM stopped) and ``n_covars_regularized_``; predictions log such covariances.
 - Documented: CITATION.cff gives the version and its release date; LICENSE.txt's third clause
   names hmmlearn and the runivers organization.
 - Documented: CITATION.cff gives the Zenodo DOI and the maintainer's name; README.rst says how to
   cite.
 - Documented: the hook that accumulates statistics under ``implementation="scaling"`` no longer
   says it is for ``"log"``; the summary of each docstring in the package is one line.
+- Documented: which E-step the error of ``fit`` for a parameter not finite refers to; DIFFERENCES.md
+  lists every private attribute held during ``fit``.
 
 Version 0.6.0
 ~~~~~~~~~~~~~

@@ -4,6 +4,7 @@ import functools
 import itertools
 import pickle
 import re
+import types
 import warnings
 from typing import Any, cast
 
@@ -20,6 +21,7 @@ from hmmcraft import (
     vhmm,
 )
 from hmmcraft.base import BaseHMM, ConvergenceMonitor
+from hmmcraft.exceptions import NumericalError
 from hmmcraft.utils import normalize
 
 from .test_sequence_lengths import new_hmm
@@ -286,6 +288,216 @@ def test_a_refused_fit_leaves_the_monitor_as_it_was(name):
     assert model.monitor_.n_iter == 3
     assert model.monitor_.iter == 3
     assert list(model.monitor_.history) == history
+
+
+class _IterationTwoMonitor(ConvergenceMonitor):
+    """A monitor whose own ``converged`` stops the loop at iteration 2."""
+
+    @property
+    def converged(self):
+        return self.iter == 2
+
+
+def _monitor_with(history, tol=1e-2, cls=ConvergenceMonitor):
+    """A monitor of ``n_iter`` 10 whose ``history`` is set by hand."""
+    monitor = cls(tol, 10, False)
+    monitor.history.extend(history)
+    monitor.iter = len(history)
+    return monitor
+
+
+_BELOW_MARGIN = np.nextafter(-(2.0**-26), -np.inf)
+
+
+@pytest.mark.parametrize(
+    "monitor, converged, expected",
+    [
+        pytest.param(
+            _monitor_with([0.0, -1.0]), False, "n_iter", id="not-converged"
+        ),
+        pytest.param(_monitor_with([0.0, -1.0]), True, "decrease", id="fall"),
+        pytest.param(
+            _monitor_with([0.0, -(2.0**-26)]), True, "tol", id="at-margin"
+        ),
+        pytest.param(
+            _monitor_with([0.0, _BELOW_MARGIN]),
+            True,
+            "decrease",
+            id="past-margin",
+        ),
+        pytest.param(_monitor_with([0.0, 0.005]), True, "tol", id="gain"),
+        pytest.param(_monitor_with([0.0, 0.5]), True, "n_iter", id="cap"),
+        pytest.param(_monitor_with([0.0]), True, "n_iter", id="one-value"),
+        pytest.param(_monitor_with([]), True, "n_iter", id="no-value"),
+        pytest.param(
+            _monitor_with([0.0, -1.0], tol=-np.inf),
+            True,
+            "n_iter",
+            id="tol-minus-inf",
+        ),
+        pytest.param(
+            _monitor_with([0.0, -1.0], tol=-0.5),
+            True,
+            "decrease",
+            id="negative-tol",
+        ),
+        pytest.param(_monitor_with([np.nan, 1.0]), True, "n_iter", id="nan"),
+        pytest.param(
+            _monitor_with([0.0, -1.0], cls=_IterationTwoMonitor),
+            True,
+            "monitor",
+            id="own-converged",
+        ),
+        pytest.param(
+            _monitor_with([0.0, -1.0], cls=_SubclassedMonitor),
+            True,
+            "decrease",
+            id="inherited-converged",
+        ),
+        pytest.param(
+            types.SimpleNamespace(
+                converged=True, history=[0.0, -1.0], tol=1e-2
+            ),
+            True,
+            "monitor",
+            id="duck-typed",
+        ),
+    ],
+)
+def test_stop_reason_reads_why_the_loop_ended(monitor, converged, expected):
+    """
+    The reason ``fit`` records: ``"n_iter"`` when the loop ran out or
+    stopped without the tolerance met; with the package's ``converged``
+    and a last gain under ``tol``, ``"decrease"`` for a fall of more than
+    2**-26 (the margin of ``report``), else ``"tol"``; ``"monitor"`` when
+    the monitor's class redefines ``converged`` or has none.
+    """
+    assert base._stop_reason(monitor, converged) == expected
+
+
+@pytest.mark.parametrize("state", ["raise", "warn"])
+def test_stop_reason_at_the_cap_raises_no_flag(state):
+    """
+    Two values of ``-inf`` at the cap: ``converged`` stops before it
+    subtracts, so the reason is ``"n_iter"`` with no floating-point
+    report, under ``all="raise"`` and ``all="warn"``.
+    """
+    monitor = _monitor_with([-np.inf, -np.inf])
+    with np.errstate(all=state), warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        assert base._stop_reason(monitor, True) == "n_iter"
+    assert not w
+
+
+def test_decrease_margin_is_reports_margin():
+    """The margin is the square root of float64's epsilon, 2**-26."""
+    assert base._DECREASE_MARGIN == 2.0**-26
+
+
+def _reason_from_monitor(monitor):
+    """The reason ``fit`` gives, worked out from the package's monitor."""
+    history = list(monitor.history)
+    if len(history) >= 2 and history[-1] - history[-2] < monitor.tol:
+        return "decrease" if history[-1] - history[-2] < -(2.0**-26) else "tol"
+    return "n_iter"
+
+
+@pytest.mark.parametrize(
+    "built, monitor, expected, iterations",
+    [
+        pytest.param({"n_iter": 0}, None, "n_iter", 0, id="n_iter-0"),
+        pytest.param({"n_iter": 1}, None, "n_iter", 1, id="n_iter-1"),
+        pytest.param(
+            {"n_iter": 5, "tol": -np.inf}, None, "n_iter", 5, id="cap"
+        ),
+        pytest.param({"n_iter": 50, "tol": np.inf}, None, "tol", 2, id="tol"),
+        pytest.param(
+            {"n_iter": 2, "tol": np.inf},
+            None,
+            "tol",
+            2,
+            id="cap-and-tol",
+        ),
+        pytest.param(
+            {"n_iter": 7, "tol": -np.inf},
+            ConvergenceMonitor(np.inf, 3, False),
+            "tol",
+            2,
+            id="assigned-monitor-tol",
+        ),
+        pytest.param(
+            {"n_iter": 7, "tol": -np.inf},
+            _IterationTwoMonitor(-np.inf, 7, False),
+            "monitor",
+            2,
+            id="own-converged",
+        ),
+    ],
+)
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_fit_sets_stop_reason(name, built, monitor, expected, iterations):
+    """
+    After ``fit``, ``stop_reason_`` says why the iterations ended, as
+    ``monitor_.history`` and the monitor's own ``tol`` give it; the
+    tolerance wins at the cap; ``monitor_.iter`` is the number run.
+    """
+    model = _monitor_model(name, **built)
+    if monitor is not None:
+        model.monitor_ = copy.deepcopy(monitor)
+    model.fit(_MONITOR_X)
+    assert model.stop_reason_ == expected
+    assert model.monitor_.iter == iterations
+    if expected != "monitor":
+        assert model.stop_reason_ == _reason_from_monitor(model.monitor_)
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_refit_replaces_the_stop_reason(name):
+    """A second ``fit`` replaces the reason of the first."""
+    model = _monitor_model(name, n_iter=50, tol=np.inf).fit(_MONITOR_X)
+    assert model.stop_reason_ == "tol"
+    model.set_params(n_iter=0).fit(_MONITOR_X)
+    assert model.stop_reason_ == "n_iter"
+    assert model.monitor_.iter == 0
+
+
+class _ScriptedBoundHMM(hmm.CategoricalHMM):
+    """A ``CategoricalHMM`` whose value at each iteration is scripted."""
+
+    script: tuple[float, ...] = ()
+
+    def _compute_lower_bound(self, curr_logprob):
+        return self.script[self.monitor_.iter]
+
+
+@pytest.mark.parametrize(
+    "script, expected",
+    [((0.0, -1.0), "decrease"), ((0.0, -1e-9), "tol")],
+    ids=["decrease", "within-margin"],
+)
+def test_fit_reports_a_decrease(script, expected):
+    """
+    A fit whose value falls by more than 2**-26 at its second iteration
+    stops there with ``"decrease"``; a smaller fall gives ``"tol"``. The
+    E- and M-steps run as usual; only the values are scripted.
+    """
+    model = _categorical_start(_ScriptedBoundHMM(2, init_params=""))
+    model.script = script
+    model.fit(_MONITOR_X)
+    assert model.stop_reason_ == expected
+    assert model.monitor_.iter == 2
+    assert model.stop_reason_ == _reason_from_monitor(model.monitor_)
+
+
+@pytest.mark.parametrize("name", _MONITOR_MODELS)
+def test_a_refused_fit_leaves_no_stop_reason(name):
+    """A fit refused after it accepted ``X``'s shape removes the reason
+    of the last fit and sets none."""
+    model = _monitor_model(name, n_iter=3).fit(_MONITOR_X)
+    assert hasattr(model, "stop_reason_")
+    with pytest.raises(ValueError, match="Largest symbol is"):
+        model.fit(np.array([[0], [3], [1]]))
+    assert not hasattr(model, "stop_reason_")
 
 
 @pytest.mark.parametrize("copier", ["pickle", "deepcopy"])
@@ -983,10 +1195,20 @@ def _recording(model, statistic):
 
 
 def _fitted_arrays(model):
+    """The fitted parameters, as arrays: what fit sets beside them (the
+    monitor, the occupancy, the stop reason, the count of covariances
+    factored with min_covar added) is left out."""
     return {
         k: np.asarray(v)
         for k, v in vars(model).items()
-        if k.endswith("_") and k not in ("monitor_", "state_occupancy_")
+        if k.endswith("_")
+        and k
+        not in (
+            "monitor_",
+            "state_occupancy_",
+            "stop_reason_",
+            "n_covars_regularized_",
+        )
     }
 
 
@@ -3009,8 +3231,8 @@ SCALING_ZERO_CALLS = {
 
 def _assert_scaling_zero_error(call, X, lengths, index, caplog):
     """
-    ``call`` of ``_impossible()`` on ``X`` raises the ValueError naming the
-    sequence at ``index``, the kernel's error its cause, and logs no record
+    ``call`` of ``_impossible()`` on ``X`` raises the NumericalError naming
+    the sequence at ``index``, the kernel's error its cause, and logs no record
     of probability zero first.
     """
     h = _impossible()
@@ -3020,7 +3242,7 @@ def _assert_scaling_zero_error(call, X, lengths, index, caplog):
         pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as info,
     ):
         call(h, X, lengths)
-    assert type(info.value) is ValueError
+    assert type(info.value) is NumericalError
     assert str(info.value) == text
     assert base._is_scaling_underflow(info.value)
     cause = info.value.__cause__
@@ -3039,7 +3261,7 @@ def test_scaling_underflow_of_an_impossible_sequence_says_probability_zero(
 ):
     """
     A sequence the log functions give a log-probability of -inf raises a
-    ValueError that starts with the kernel's underflow text, says the
+    NumericalError that starts with the kernel's underflow text, says the
     sequence has probability zero and gives its index among the sequences
     of ``X`` (0 alone, 1 after a possible one), with the kernel's error as
     its cause and no warning or log record of probability zero first.
@@ -3067,7 +3289,7 @@ def test_scaling_probability_zero_names_the_first_such_sequence(call, caplog):
     _assert_scaling_zero_error(call, X, [2, 2, 5, 5], 2, caplog)
 
 
-class _OtherValueError(ValueError):
+class _OtherNumericalError(NumericalError):
     pass
 
 
@@ -3079,13 +3301,14 @@ def _caused(error, cause):
 @pytest.mark.parametrize(
     "build",
     [
-        lambda u: _caused(ValueError(base._ZERO_PROBABILITY), None),
+        lambda u: _caused(NumericalError(base._ZERO_PROBABILITY), None),
         lambda u: _caused(
-            ValueError(base._ZERO_PROBABILITY), ValueError(UNDERFLOW_TEXT)
+            NumericalError(base._ZERO_PROBABILITY), ValueError(UNDERFLOW_TEXT)
         ),
-        lambda u: _caused(ValueError(UNDERFLOW_TEXT), u),
-        lambda u: _caused(ValueError(base._ZERO_PROBABILITY + "."), u),
-        lambda u: _caused(_OtherValueError(base._ZERO_PROBABILITY), u),
+        lambda u: _caused(NumericalError(UNDERFLOW_TEXT), u),
+        lambda u: _caused(NumericalError(base._ZERO_PROBABILITY + "."), u),
+        lambda u: _caused(_OtherNumericalError(base._ZERO_PROBABILITY), u),
+        lambda u: _caused(ValueError(base._ZERO_PROBABILITY), u),
     ],
     ids=[
         "no-cause",
@@ -3093,14 +3316,16 @@ def _caused(error, cause):
         "other-text",
         "longer-text",
         "subclass",
+        "plain-value-error",
     ],
 )
 def test_only_the_probability_zero_error_of_that_underflow_is_renamed(build):
     """
     ``_raise_naming_the_sequence`` returns, leaving the caller to raise the
-    error as it is, unless the error is a ``ValueError`` (not a subclass)
-    whose whole message is the unindexed probability-zero text and whose
-    cause is the very underflow error given.
+    error as it is, unless the error is a ``NumericalError`` (not a
+    subclass, not a plain ``ValueError``) whose whole message is the
+    unindexed probability-zero text and whose cause is the very underflow
+    error given.
     """
     underflow = ValueError(UNDERFLOW_TEXT)
     assert (
@@ -3111,14 +3336,15 @@ def test_only_the_probability_zero_error_of_that_underflow_is_renamed(build):
 def test_the_probability_zero_error_of_that_underflow_is_renamed():
     """
     The probability-zero error caused by the underflow given is raised again
-    as a ``ValueError`` naming the index, with that underflow as its cause.
+    as a ``NumericalError`` naming the index, with that underflow as its
+    cause.
     """
     underflow = ValueError(UNDERFLOW_TEXT)
-    error = _caused(ValueError(base._ZERO_PROBABILITY), underflow)
+    error = _caused(NumericalError(base._ZERO_PROBABILITY), underflow)
     text = ZERO_PROBABILITY_TEXT.format(3)
     with pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as raised:
         base._raise_naming_the_sequence(error, underflow, 3)
-    assert type(raised.value) is ValueError
+    assert type(raised.value) is NumericalError
     assert str(raised.value) == text
     assert raised.value.__cause__ is underflow
 
@@ -3508,10 +3734,10 @@ def test_fit_and_scaling_name_the_sequence_of_probability_zero(
 ):
     """
     The cycle on two sequences, the second of probability zero. Under
-    ``"log"``, ``fit`` raises the ``ValueError`` naming ``startprob_``, then
-    the iteration whose E-step gave that sequence a log-probability of -inf
-    and its index, before the sentence on a start prior below 1. Under
-    ``"scaling"``, ``score_samples`` and ``fit`` raise the ``ValueError``
+    ``"log"``, ``fit`` raises the ``NumericalError`` naming ``startprob_``,
+    then the iteration whose E-step gave that sequence a log-probability of
+    -inf and its index, before the sentence on a start prior below 1. Under
+    ``"scaling"``, ``score_samples`` and ``fit`` raise the ``NumericalError``
     naming the sequence by its index, the kernel's underflow error its
     cause. The model keeps no E-step attribute. Error state
     ``all="ignore"``: the M-step divides 0 by 0.
@@ -3522,7 +3748,7 @@ def test_fit_and_scaling_name_the_sequence_of_probability_zero(
         pytest.raises(ValueError, match=rf"^{re.escape(message)}$") as raised,
     ):
         getattr(model, call)(CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
-    assert type(raised.value) is ValueError
+    assert type(raised.value) is NumericalError
     assert str(raised.value) == message
     found = raised.value.__cause__
     assert (None if found is None else str(found)) == cause
@@ -4008,11 +4234,13 @@ def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
     ``ValueError`` naming the value that was first not finite, in the order
     the M-step computes them, and the iteration, also after NaN has spread
     to the other values; it says that every M-step since left a value not
-    finite only when there was one since. Error state ``all="ignore"``: the
-    suite turns the warnings of these divisions into errors.
+    finite only when there was one since; it removes an earlier
+    ``stop_reason_`` and sets none. Error state ``all="ignore"``: the suite
+    turns the warnings of these divisions into errors.
     """
     build, first = NON_FINITE_FITS[name]
     model, X, lengths = build(n_iter)
+    model.stop_reason_ = "tol"
     with (
         np.errstate(all="ignore"),
         pytest.raises(
@@ -4032,6 +4260,8 @@ def test_fit_raises_naming_the_value_first_not_finite(name, n_iter):
         assert "startprob_prior" not in message
     assert model.monitor_.iter == n_iter
     assert not _finite_values(getattr(model, first))
+    # A fit that raises sets no reason and leaves none of an earlier fit.
+    assert not hasattr(model, "stop_reason_")
 
 
 def _far_mean_full(n_iter, cls=hmm.GaussianHMM):
@@ -4069,7 +4299,7 @@ def test_an_e_step_error_after_a_non_finite_m_step_is_named(build):
     """
     A ``full`` or ``tied`` fit whose covariance is not finite after the
     first M-step stops in the second E-step on SciPy's error: ``fit``
-    raises the ``ValueError`` naming ``covars_`` and that E-step, with
+    raises the ``NumericalError`` naming ``covars_`` and that E-step, with
     SciPy's error as its cause. Error state ``all="ignore"``.
     """
     model, X = build()
@@ -4081,6 +4311,7 @@ def test_an_e_step_error_after_a_non_finite_m_step_is_named(build):
         ) as raised,
     ):
         model.fit(X)
+    assert type(raised.value) is NumericalError
     cause = raised.value.__cause__
     assert type(cause) is ValueError
     assert "must not contain infs or NaNs" in str(cause)
@@ -4107,8 +4338,8 @@ def test_full_e_step_error_after_a_non_finite_m_step_is_named(n_iter):
     Three ``full`` states, two of which never receive mass: their
     covariance is not finite after the first M-step. One iteration raises
     at the end of the loop, naming the iteration once; two raise in the
-    second E-step, naming it, with SciPy's error as the cause. Error state
-    ``all="ignore"``.
+    second E-step, naming it, with SciPy's error as the cause; both raise
+    ``NumericalError``. Error state ``all="ignore"``.
     """
     model, X = _full_states_without_mass(n_iter)
     with (
@@ -4116,6 +4347,7 @@ def test_full_e_step_error_after_a_non_finite_m_step_is_named(n_iter):
         pytest.raises(ValueError, match=r"^covars_ was not finite") as raised,
     ):
         model.fit(X)
+    assert type(raised.value) is NumericalError
     message = str(raised.value)
     start = (
         "covars_ was not finite (NaN or infinite) after the M-step of "
@@ -4137,7 +4369,7 @@ def test_an_e_step_error_with_finite_parameters_is_raised_as_before():
     """
     An E-step error after M-steps that left every value finite, here a
     sequence of probability zero under ``"scaling"`` in the first E-step,
-    is raised as it is, with its own cause.
+    is raised as it is, a ``NumericalError`` with its own cause.
     """
     model = _with_start(
         hmm.CategoricalHMM(
@@ -4151,6 +4383,7 @@ def test_an_e_step_error_with_finite_parameters_is_raised_as_before():
     )
     with pytest.raises(ValueError, match=rf"^{re.escape(text)}$") as raised:
         model.fit(np.array([[0], [1], [0]]))
+    assert type(raised.value) is NumericalError
     assert str(raised.value.__cause__).startswith(
         "forward pass failed with underflow"
     )
@@ -4186,8 +4419,8 @@ def test_an_e_step_error_after_probability_zero_names_the_sequence():
     """
     The cycle on two sequences, the second of probability zero, under
     ``"log"``: the first M-step leaves ``startprob_`` NaN and the second
-    E-step raises. ``fit`` raises the ``ValueError`` naming ``startprob_``
-    and that E-step, then the sequence the first E-step gave a
+    E-step raises. ``fit`` raises the ``NumericalError`` naming
+    ``startprob_`` and that E-step, then the sequence the first E-step gave a
     log-probability of -inf, with the E-step's error as its cause; the model
     keeps no E-step attribute. Error state ``all="ignore"``.
     """
@@ -4202,6 +4435,7 @@ def test_an_e_step_error_after_probability_zero_names_the_sequence():
         pytest.raises(ValueError, match=r"^startprob_ was not") as raised,
     ):
         model.fit(CYCLE_FIT_X, CYCLE_FIT_LENGTHS)
+    assert type(raised.value) is NumericalError
     assert str(raised.value) == (
         "startprob_ was not finite (NaN or infinite) after the M-step of "
         "iteration 1; fit ended in the E-step of iteration 2. In the E-step "
@@ -4328,8 +4562,8 @@ def test_a_fit_infinite_at_its_end_raises_naming_its_last_iteration(
 ):
     """
     The same fit ending after an M-step that left the variance infinite
-    raises ``ValueError`` naming ``covars_`` and that iteration; the model
-    holds what a loop that reads nothing leaves. Error state
+    raises ``NumericalError`` naming ``covars_`` and that iteration; the
+    model holds what a loop that reads nothing leaves. Error state
     ``all="ignore"``.
     """
     state = {"all": "ignore"}
@@ -4339,7 +4573,7 @@ def test_a_fit_infinite_at_its_end_raises_naming_its_last_iteration(
         _without_reads(_overflow_gaussian(n_iter)[0]), X, None, state, caplog
     )
     assert got[0] is not None
-    assert got[0][0] is ValueError
+    assert got[0][0] is NumericalError
     assert re.match(rf"^covars_\b.*\biteration {n_iter}\b", got[0][1])
     # The streak is the last M-step alone.
     assert "every M-step since" not in got[0][1]
@@ -4935,10 +5169,17 @@ _STATE = {
     "monitor_",
     "startprob_",
     "state_occupancy_",
+    "stop_reason_",
     "transmat_",
 }
-_GAUSSIAN = _STATE | {"_covars_", "means_", "n_features"}
+_GAUSSIAN = _STATE | {
+    "_covars_",
+    "means_",
+    "n_features",
+    "n_covars_regularized_",
+}
 _GMM = _STATE | {
+    "n_covars_regularized_",
     "_broadcast_priors",
     "covars_",
     "means_",

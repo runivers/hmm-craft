@@ -88,3 +88,14 @@ VariationalGaussianHMM
 
 .. autoclass:: hmmcraft.vhmm.VariationalGaussianHMM
    :exclude-members: set_params, get_params
+
+
+hmmcraft.exceptions
+-------------------
+
+NumericalError
+~~~~~~~~~~~~~~
+
+.. autoclass:: hmmcraft.exceptions.NumericalError
+   :show-inheritance:
+   :no-inherited-members:
