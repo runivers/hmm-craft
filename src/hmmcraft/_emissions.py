@@ -15,7 +15,6 @@ from . import (
     _utils,
 )
 from .base import (
-    _ABSENT,
     BaseHMM,
     _AbstractHMM,
     _ConvertedAttribute,
@@ -843,15 +842,6 @@ class BaseMultinomialHMM(BaseHMM):
     # With n_trials=None, fit keeps the row totals of its X here; n_trials
     # itself stays as passed.
     _derived_from_X = ("n_features", "_n_trials_from_X")
-
-    def _value_after_refused_fit(self, name, before, current):
-        # A refused fit puts back the totals the model held. One that held
-        # none keeps those the call read from X, as n_trials kept them in
-        # earlier versions: score and sample of a model completed by hand
-        # read them.
-        if name == "_n_trials_from_X" and before is _ABSENT:
-            return current
-        return super()._value_after_refused_fit(name, before, current)
 
     def _get_n_trials(self):
         """

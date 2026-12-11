@@ -141,6 +141,12 @@ with various initializations and select the highest scored model.
 
 The score of the model can be calculated by the :meth:`~.BaseHMM.score` method.
 
+``fit`` leaves the constructor parameters as they were passed, but for the
+``n_features`` of :class:`~.CategoricalHMM` and
+:class:`~.VariationalCategoricalHMM` built without it, which it sets to the
+number of symbols it uses. ``get_params()`` then returns that number, and a
+``clone`` of the fitted model takes it.
+
 The inferred optimal hidden states can be obtained by calling
 :meth:`~.BaseHMM.predict` method. It uses the decoder algorithm given to the
 model as ``algorithm``: the Viterbi algorithm (``"viterbi"``, the default) or

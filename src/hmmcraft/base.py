@@ -561,7 +561,7 @@ class _AbstractHMM(BaseEstimator):
     """
 
     # What the start of fit derives from X; a fit refused before its first
-    # iteration puts it back (_restore_derived_from_X).
+    # M-step puts it back (_restore_derived_from_X).
     _derived_from_X = ("n_features",)
     # What the M-step writes, in the order it computes it: the letter of
     # ``params`` that selects the update, and the attribute it assigns
@@ -1144,7 +1144,7 @@ class _AbstractHMM(BaseEstimator):
 
         return np.atleast_2d(X), np.array(state_sequence, dtype=int)
 
-    def fit(self, X, lengths=None):
+    def fit(self, X, lengths=None) -> Self:
         """
         Estimate model parameters.
 
@@ -1153,12 +1153,14 @@ class _AbstractHMM(BaseEstimator):
         the parameters, pass proper ``init_params`` keyword argument
         to estimator's constructor.
 
-        If ``fit`` raises before its first iteration, ``n_features`` is put
+        If ``fit`` raises before its first M-step, ``n_features`` is put
         back as it was before the call, unless the emission parameter gives
         the number the call set. The parameters its start drew stay. A
         ``MultinomialHMM`` built with ``n_trials=None`` gets back the row
-        totals its last ``fit`` took from ``X``; one that held none keeps
-        those of the refused ``X``.
+        totals it held before the call, or holds none, as a new model does:
+        its predictions (``score``, ``score_samples``, ``decode``,
+        ``predict``, ``predict_proba``, ``aic``, ``bic``) and ``sample``
+        then raise until a ``fit`` returns or ``n_trials`` is set.
 
         ``fit`` writes no constructor parameter but ``n_features``. The
         start builds its generators from ``random_state`` at each ``fit``,
@@ -1227,25 +1229,6 @@ class _AbstractHMM(BaseEstimator):
             name: vars(self).get(name, _ABSENT)
             for name in self._derived_from_X
         }
-        try:
-            self._init(X, lengths)
-            self._check()
-            self._store_checked()
-            # X against the parameters _check has validated, before the
-            # first E-step reads it.
-            self._check_X(X)
-        except BaseException:
-            self._restore_derived_from_X(saved)
-            raise
-        monitor = self.monitor_
-        # The monitor the constructor built takes the values the model
-        # holds now; one assigned to monitor_ is used as it is.
-        if monitor is vars(self).get("_own_monitor", _ABSENT):
-            monitor.tol = self.tol
-            monitor.n_iter = self.n_iter
-            monitor.verbose = self.verbose
-        monitor._reset()
-
         # Since the values the M-step writes were last all finite: the
         # first that was not, with its iteration. A value can be infinite
         # after one M-step and finite after the next, and such a fit
@@ -1255,62 +1238,87 @@ class _AbstractHMM(BaseEstimator):
         # The first sequence of probability zero in the E-step before the
         # M-step that began the streak, or None.
         zero = None
-        iterations = range(1, self.n_iter + 1)
-        # The estimates a prediction reads that no M-step below will set.
-        # Nothing is reported: a posterior whose total is zero gives NaN,
-        # which a prediction refuses by name.
-        with np.errstate(all="ignore"):
-            self._set_missing_estimates(mstep_runs=bool(iterations))
-        for iteration in iterations:
-            # Written through vars, as _estep_values: the E-step appends the
-            # index of each sequence it gives a log-probability of -inf.
-            vars(self)["_estep_zero"] = zeros = []
-            try:
-                stats, curr_logprob = self._do_estep(X, lengths)
-            except ValueError as exc:
-                # An E-step that cannot use a value the last M-step left
-                # not finite raises; name that value, from the E-step's
-                # error. Any other error, and any error after finite
-                # values, is raised as it is.
-                if first is None or last is None:
-                    raise
-                raise ValueError(
-                    _non_finite_fit_message(
-                        first,
-                        last,
-                        self._non_finite_hint(first[0]),
-                        estep=iteration,
-                        zero=zero,
-                    )
-                ) from exc
-            finally:
-                vars(self).pop("_estep_zero", None)
+        # Until the first M-step a raise is a refused fit: what the start
+        # derived from X is put back.
+        mstep_ran = False
+        try:
+            self._init(X, lengths)
+            self._check()
+            self._store_checked()
+            # X against the parameters _check has validated, before the
+            # first E-step reads it.
+            self._check_X(X)
+            monitor = self.monitor_
+            # The monitor the constructor built takes the values the model
+            # holds now; one assigned to monitor_ is used as it is.
+            if monitor is vars(self).get("_own_monitor", _ABSENT):
+                monitor.tol = self.tol
+                monitor.n_iter = self.n_iter
+                monitor.verbose = self.verbose
+            monitor._reset()
 
-            # Compute lower bound before updating model parameters
-            lower_bound = self._compute_lower_bound(curr_logprob)
+            iterations = range(1, self.n_iter + 1)
+            # The estimates a prediction reads that no M-step below will set.
+            # Nothing is reported: a posterior whose total is zero gives NaN,
+            # which a prediction refuses by name.
+            with np.errstate(all="ignore"):
+                self._set_missing_estimates(mstep_runs=bool(iterations))
+            for iteration in iterations:
+                # Written through vars, as _estep_values: the E-step appends
+                # the index of each sequence it gives a log-probability of
+                # -inf.
+                vars(self)["_estep_zero"] = zeros = []
+                try:
+                    stats, curr_logprob = self._do_estep(X, lengths)
+                except ValueError as exc:
+                    # An E-step that cannot use a value the last M-step left
+                    # not finite raises; name that value, from the E-step's
+                    # error. Any other error, and any error after finite
+                    # values, is raised as it is.
+                    if first is None or last is None:
+                        raise
+                    raise ValueError(
+                        _non_finite_fit_message(
+                            first,
+                            last,
+                            self._non_finite_hint(first[0]),
+                            estep=iteration,
+                            zero=zero,
+                        )
+                    ) from exc
+                finally:
+                    vars(self).pop("_estep_zero", None)
 
-            # XXX must be before convergence check, because otherwise
-            #     there won't be any updates for the case ``n_iter=1``.
-            # Written through vars, as _estep_zero: the M-step records the
-            # rows it kept (_normalize_rows), for the warning below.
-            vars(self)["_mstep_kept"] = kept = {}
-            try:
-                self._do_mstep(stats)
-            finally:
-                vars(self).pop("_mstep_kept", None)
-            for parameter, states in kept.items():
-                _warn_kept_rows(parameter, states, iteration)
-            name = self._non_finite_mstep_value()
-            if name is None:
-                first = last = None
-            else:
-                last = (name, iteration)
-                if first is None:
-                    first = last
-                    zero = zeros[0] if zeros else None
-            self.monitor_.report(lower_bound)
-            if self.monitor_.converged:
-                break
+                # Compute lower bound before updating model parameters
+                lower_bound = self._compute_lower_bound(curr_logprob)
+                mstep_ran = True
+
+                # XXX must be before convergence check, because otherwise
+                #     there won't be any updates for the case ``n_iter=1``.
+                # Written through vars, as _estep_zero: the M-step records the
+                # rows it kept (_normalize_rows), for the warning below.
+                vars(self)["_mstep_kept"] = kept = {}
+                try:
+                    self._do_mstep(stats)
+                finally:
+                    vars(self).pop("_mstep_kept", None)
+                for parameter, states in kept.items():
+                    _warn_kept_rows(parameter, states, iteration)
+                name = self._non_finite_mstep_value()
+                if name is None:
+                    first = last = None
+                else:
+                    last = (name, iteration)
+                    if first is None:
+                        first = last
+                        zero = zeros[0] if zeros else None
+                self.monitor_.report(lower_bound)
+                if self.monitor_.converged:
+                    break
+        except BaseException:
+            if not mstep_ran:
+                self._restore_derived_from_X(saved)
+            raise
         if first is not None and last is not None:
             raise ValueError(
                 _non_finite_fit_message(
@@ -1410,10 +1418,9 @@ class _AbstractHMM(BaseEstimator):
         Put back what the start of a refused :meth:`fit` derived from ``X``.
 
         *saved* maps each name in ``_derived_from_X`` to its value before
-        the call, or ``_ABSENT``. Each attribute the call changed gets the
-        value :meth:`_value_after_refused_fit` gives, an absent one is
-        removed again; ``n_features`` stays when the emission parameter
-        gives the number the call set.
+        the call, or ``_ABSENT``. Each attribute the call changed gets its
+        value back, an absent one is removed again; ``n_features`` stays
+        when the emission parameter gives the number the call set.
         """
         for name, before in saved.items():
             current = vars(self).get(name, _ABSENT)
@@ -1423,11 +1430,10 @@ class _AbstractHMM(BaseEstimator):
                 current
             ):
                 continue
-            value = self._value_after_refused_fit(name, before, current)
-            if value is _ABSENT:
+            if before is _ABSENT:
                 vars(self).pop(name, None)
             else:
-                setattr(self, name, value)
+                setattr(self, name, before)
 
     def _emissions_give_n_features(self, n_features):
         """
@@ -1441,15 +1447,6 @@ class _AbstractHMM(BaseEstimator):
             return self._n_features_from_emissions() == n_features
         except ValueError:
             return False
-
-    def _value_after_refused_fit(self, name, before, current):
-        """
-        Return the value a refused :meth:`fit` leaves for *name*.
-
-        By default it is *before*, its value before the call (``_ABSENT``:
-        none).
-        """
-        return before
 
     def _check_and_set_n_features(self, X):
         _, n_features = X.shape

@@ -64,13 +64,14 @@ and `lengths` to `_utils.split_X_lengths`, which raises `ValueError` for any
 other entry and for a total that is not the number of samples, so no start is
 computed from invalid `lengths`. After `_init`, `_check` and `_store_checked`,
 and before the first E-step, `_check_X` checks `X` against the model. If one
-of these four raises, `fit` puts back what its start derived from `X`, as the
-class lists it in `_derived_from_X`: `n_features`, unless
-`_n_features_from_emissions` gives the number it set; for `GMMHMM` also the
-priors broadcast for the fit (`_broadcast_priors`); for `MultinomialHMM` the
-row totals of `X` it holds when built with `n_trials=None` (a model that held
-none keeps those of the refused `X`). The
-categorical models list nothing. Then the error propagates.
+of these four raises, or anything after them before the first M-step (the
+monitor, `_set_missing_estimates`, the first E-step), `fit` puts back what its
+start derived from `X`, as the class lists it in `_derived_from_X`:
+`n_features`, unless `_n_features_from_emissions` gives the number it set; for
+`GMMHMM` also the priors broadcast for the fit (`_broadcast_priors`); for
+`MultinomialHMM` the row totals of `X` it holds when built with
+`n_trials=None`. The categorical models list nothing. Then the error
+propagates.
 
 Once the start and `_check_X` have passed, `fit` gives the monitor the
 constructor built (`_own_monitor`) the model's `n_iter`, `tol` and `verbose`;
