@@ -1350,6 +1350,16 @@ class _AbstractHMM(BaseEstimator):
             raise ValueError(
                 f"n_components must be at least 1, got {self.n_components!r}"
             )
+        # Refuse an invalid number of iterations before anything is
+        # computed or written.
+        if (
+            isinstance(self.n_iter, bool)
+            or not isinstance(self.n_iter, numbers.Integral)
+            or self.n_iter < 0
+        ):
+            raise ValueError(
+                f"n_iter must be a non-negative integer, got {self.n_iter!r}"
+            )
         X = check_array(X)
         # Refuse invalid lengths before the start uses them, whatever
         # n_iter is; the split itself happens in each E-step.
