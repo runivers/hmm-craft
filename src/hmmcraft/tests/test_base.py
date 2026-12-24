@@ -1319,6 +1319,28 @@ def test_fit_n_components_not_integer_keeps_type_error(case, n_components):
         factory(n_components).fit(X)
 
 
+@pytest.mark.parametrize("n_iter", [-1, 1.5, 10.0, "10", None, True])
+@pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
+def test_fit_refuses_invalid_n_iter(case, n_iter):
+    """
+    ``fit`` refuses an ``n_iter`` that is not a whole number of at least 0
+    before it starts, naming ``n_iter`` and the value it got.
+    """
+    _, factory, X = case
+    model = factory(2)
+    model.set_params(n_iter=n_iter)
+    before = dict(vars(model))
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            f"n_iter must be a non-negative integer, got {n_iter!r}"
+        ),
+    ):
+        model.fit(X)
+    assert vars(model).keys() == before.keys()
+    assert all(vars(model)[k] is v for k, v in before.items())
+
+
 @pytest.mark.parametrize("case", MODEL_CASES, ids=MODEL_IDS)
 def test_one_state_model_fits(case):
     """A model with one state fits and scores a finite log-likelihood."""

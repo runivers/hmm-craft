@@ -7,6 +7,8 @@ The changes of hmm-craft, a fork of hmmlearn, come first. The entries from
 Unreleased
 ~~~~~~~~~~
 
+- Changed: ``fit`` refuses an ``n_iter`` that is not a whole number of at least 0,
+  naming it in the ``ValueError``.
 - Fixed: ``fit`` keeps, logging a warning, a ``transmat_`` or ``CategoricalHMM`` ``emissionprob_``
   row whose update is all zeros, as its expected counts are; such fits change; see DIFFERENCES.md.
 - Changed: fits are checked to equal the previous release's, not hmmlearn 0.3.3's, which stays a
